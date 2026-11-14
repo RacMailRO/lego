@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Canvas, useThree } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import {
   ContactShadows,
   Environment,
@@ -136,6 +136,16 @@ const MeasureOverlay: React.FC = () => {
   );
 };
 
+function MotorSimulationTicker() {
+  useFrame((_, delta) => {
+    const state = useStudioStore.getState();
+    if (state.editorMode === 'preview' && state.motorPlaying) {
+      state.stepMotors(Math.min(delta, 0.05));
+    }
+  });
+  return null;
+}
+
 export const Viewport3D: React.FC = () => {
   const parts = useStudioStore((s) => s.parts);
   const editorMode = useStudioStore((s) => s.editorMode);
@@ -143,6 +153,7 @@ export const Viewport3D: React.FC = () => {
   const selectedIds = useStudioStore((s) => s.selectedIds);
   const hoveredId = useStudioStore((s) => s.hoveredId);
   const viewportTheme = useStudioStore((s) => s.viewportTheme);
+  const modelLoadingProgress = useStudioStore((s) => s.modelLoadingProgress);
   const clearSelection = useStudioStore((s) => s.clearSelection);
   const orbitRef = useRef<OrbitControlsImpl | null>(null);
   const isGizmoDraggingRef = useRef(false);
@@ -265,6 +276,7 @@ export const Viewport3D: React.FC = () => {
         />
 
         {/* Scene Parts (InstancedMesh for bulk parts + individual interactive meshes for selection/hover) */}
+        <MotorSimulationTicker />
         <InstancedPartsGroup
           parts={instancedParts}
           onKinematicDragStart={(label) => {
@@ -311,7 +323,42 @@ export const Viewport3D: React.FC = () => {
         </>
       )}
 
-      {parts.length === 0 && (
+      {modelLoadingProgress && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/55 backdrop-blur-xs">
+          <div className="w-80 rounded-xl bg-[#15181d] border border-neutral-700/80 p-4 shadow-2xl space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-neutral-100 truncate">
+                Se încarcă: {modelLoadingProgress.name}
+              </span>
+              <span className="text-emerald-400 font-mono shrink-0 ml-2">
+                {modelLoadingProgress.total > 0
+                  ? Math.round((modelLoadingProgress.loaded / modelLoadingProgress.total) * 100)
+                  : 100}%
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-neutral-800 overflow-hidden">
+              <div
+                className="h-full bg-emerald-500 transition-all duration-150"
+                style={{
+                  width: `${
+                    modelLoadingProgress.total > 0
+                      ? (modelLoadingProgress.loaded / modelLoadingProgress.total) * 100
+                      : 100
+                  }%`,
+                }}
+              />
+            </div>
+            <div className="text-[11px] text-neutral-400 flex justify-between">
+              <span>Geometrie LDraw</span>
+              <span>
+                {modelLoadingProgress.loaded} / {modelLoadingProgress.total} fișiere
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {parts.length === 0 && !modelLoadingProgress && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="rounded-lg bg-neutral-900/75 border border-neutral-700/60 px-5 py-3 text-center backdrop-blur-sm">
             <p className="text-sm font-medium text-neutral-200">

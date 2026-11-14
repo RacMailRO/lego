@@ -233,6 +233,26 @@ export const PARTS_LIBRARY: PartDefinition[] = [
     geometrySpec: { kind: 'connector_perp' },
     asymmetric: true,
   },
+  {
+    id: 'motor-m',
+    name: 'Technic M-Motor',
+    category: 'Motors',
+    description: 'Motor electric Power Functions M (ax coaxial +X)',
+    defaultColor: '#6C6E68',
+    dimensions: [5, 3, 3],
+    connectionPoints: [
+      {
+        id: 'motor-output',
+        label: 'Axle Output (+X)',
+        kind: 'axle_bore',
+        defaultConnectionType: 'axial',
+        position: [2.4, 0, 0],
+        axis: [1, 0, 0],
+      },
+    ],
+    geometrySpec: { kind: 'motor' },
+    asymmetric: true,
+  },
   ...LDRAW_TECHNIC_PARTS,
 ];
 

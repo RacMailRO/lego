@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { PartDefinition } from '../core/types';
+import type { PartDefinition, PartInstance } from '../core/types';
+import { getPartDefinition } from '../parts/library';
 import { getPartGeometry } from './partGeometry';
 import { getCachedLDrawGeometry, loadLDrawPartGeometry } from '../ldraw/ldrawLoader';
 
@@ -139,5 +140,87 @@ export function getPartThumbnailAsync(part: PartDefinition): Promise<string> {
     });
 
   pendingThumbnails.set(key, promise);
+  return promise;
+}
+
+/**
+ * Renders a 256x256 studio thumbnail for an entire Technic model (preloading any LDraw geometries).
+ */
+export async function renderModelThumbnailAsync(
+  cacheKey: string,
+  parts: PartInstance[]
+): Promise<string> {
+  const cached = thumbnailCache.get(cacheKey);
+  if (cached) return cached;
+  const pending = pendingThumbnails.get(cacheKey);
+  if (pending) return pending;
+
+  const promise = (async () => {
+    const uniqueLdrawIds = new Set<string>();
+    for (const p of parts) {
+      const def = getPartDefinition(p.partId);
+      if (def?.geometrySpec.kind === 'ldraw' && !getCachedLDrawGeometry(def.geometrySpec.ldrawId)) {
+        uniqueLdrawIds.add(def.geometrySpec.ldrawId);
+      }
+    }
+    await Promise.all(
+      [...uniqueLdrawIds].map((id) => loadLDrawPartGeometry(id).catch(() => null))
+    );
+
+    const renderer = getRenderer(THUMBNAIL_SIZE);
+    const scene = new THREE.Scene();
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x475569, 0.8));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.85);
+    keyLight.position.set(8, 14, 10);
+    scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.9);
+    rimLight.position.set(-8, 4, -8);
+    scene.add(rimLight);
+
+    const group = new THREE.Group();
+    const materials: THREE.Material[] = [];
+    for (const p of parts) {
+      const def = getPartDefinition(p.partId);
+      if (!def) continue;
+      const geom =
+        def.geometrySpec.kind === 'ldraw'
+          ? getCachedLDrawGeometry(def.geometrySpec.ldrawId)
+          : getPartGeometry(def.geometrySpec);
+      if (!geom) continue;
+
+      const mat = new THREE.MeshStandardMaterial({
+        color: p.color || '#A0A5A9',
+        roughness: 0.36,
+        metalness: 0.06,
+        side: THREE.DoubleSide,
+      });
+      materials.push(mat);
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.position.set(p.position[0], p.position[1], p.position[2]);
+      mesh.quaternion.set(p.quaternion[0], p.quaternion[1], p.quaternion[2], p.quaternion[3]);
+      group.add(mesh);
+    }
+    scene.add(group);
+
+    const box = new THREE.Box3().setFromObject(group);
+    const center = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
+    const size = box.isEmpty() ? new THREE.Vector3(4, 4, 4) : box.getSize(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z, 1.5);
+
+    const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 400);
+    const dist = maxDim * 1.95;
+    camera.position.set(center.x + dist * 0.65, center.y + dist * 0.45, center.z + dist * 0.85);
+    camera.lookAt(center);
+
+    renderer.render(scene, camera);
+    const dataUrl = renderer.domElement.toDataURL('image/webp', 0.88);
+    for (const m of materials) m.dispose();
+    thumbnailCache.set(cacheKey, dataUrl);
+    return dataUrl;
+  })().finally(() => {
+    pendingThumbnails.delete(cacheKey);
+  });
+
+  pendingThumbnails.set(cacheKey, promise);
   return promise;
 }

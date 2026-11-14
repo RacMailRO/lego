@@ -180,7 +180,7 @@ export const InspectorPanel: React.FC = () => {
               <div className="text-[11px] font-medium text-neutral-400 mb-1.5">Culoare Technic</div>
               <div className="grid grid-cols-5 gap-1.5">
                 {TECHNIC_COLORS.map((c) => {
-                  const active = primary.color.toLowerCase() === c.hex.toLowerCase();
+                  const active = (primary.color ?? '').toLowerCase() === c.hex.toLowerCase();
                   return (
                     <button
                       key={c.id}

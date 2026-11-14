@@ -17,6 +17,8 @@ function specKey(spec: GeometrySpec): string {
       return `bush:${spec.length}`;
     case 'connector_perp':
       return 'connector_perp';
+    case 'motor':
+      return 'motor';
   }
 }
 
@@ -45,6 +47,9 @@ export function getPartGeometry(spec: GeometrySpec): THREE.BufferGeometry {
       break;
     case 'connector_perp':
       geom = createPerpConnectorGeometry();
+      break;
+    case 'motor':
+      geom = createMotorGeometry();
       break;
   }
 
@@ -307,6 +312,31 @@ function createPerpConnectorGeometry(): THREE.BufferGeometry {
   const merged = mergeGeometries([leftNonIdx, rightNonIdx], false);
   leftGeom.dispose();
   rightGeom.dispose();
+  merged.computeVertexNormals();
+  return merged;
+}
+
+/**
+ * Technic Power Functions M-Motor housing oriented along +X,
+ * with a coaxial front output hub centered at [2.4, 0, 0].
+ */
+function createMotorGeometry(): THREE.BufferGeometry {
+  // Main 3M x 3M x 4.4M housing body (x: -2.4 .. +2.0)
+  const body = new THREE.BoxGeometry(4.4, 2.86, 2.86);
+  body.translate(-0.2, 0, 0);
+  // Front cylindrical output collar (+X face, x: +2.0 .. +2.4)
+  const collar = new THREE.CylinderGeometry(0.68, 0.78, 0.4, 24);
+  collar.rotateZ(-Math.PI / 2);
+  collar.translate(2.2, 0, 0);
+  // Rear cable strain-relief block (-X face)
+  const rearCap = new THREE.BoxGeometry(0.35, 1.2, 1.4);
+  rearCap.translate(-2.55, -0.45, 0);
+
+  const parts = [body, collar, rearCap].map((g) => (g.index ? g.toNonIndexed() : g));
+  const merged = mergeGeometries(parts, false);
+  body.dispose();
+  collar.dispose();
+  rearCap.dispose();
   merged.computeVertexNormals();
   return merged;
 }

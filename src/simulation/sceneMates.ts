@@ -4,7 +4,7 @@
  */
 import type { Connection, ConnectionType, PartInstance, Vec3 } from '../core/types';
 import type { ExtractedConnector, ExtractedConnectorKind } from '../ldraw/connectorExtractor';
-import { connectorsToConnectionPoints, getCenteredConnectors } from '../ldraw/connectorRegistry';
+import { connectorsToConnectionPoints, getCenteredConnectors, getPartConnectors } from '../ldraw/connectorRegistry';
 import { getPartDefinition } from '../parts/library';
 import {
   detectMates,
@@ -37,7 +37,7 @@ export function getPartLocalConnectors(part: PartInstance): ExtractedConnector[]
   const def = getPartDefinition(part.partId);
   if (!def) return [];
   if (def.geometrySpec.kind === 'ldraw') {
-    return getCenteredConnectors(def.geometrySpec.ldrawId) ?? [];
+    return getCenteredConnectors(def.geometrySpec.ldrawId) ?? getPartConnectors(def.geometrySpec.ldrawId);
   }
   return def.connectionPoints
     .filter((pt) => PARAMETRIC_KINDS.has(pt.kind))

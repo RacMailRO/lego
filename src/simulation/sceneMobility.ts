@@ -115,20 +115,29 @@ function formatRatios(ratios: number[]): string {
 
 export function analyzeSceneMobility(parts: PartInstance[]): SceneMobilityReport {
   const t0 = now();
+  const partById = new Map(parts.map((p) => [p.id, p]));
   const mateParts: MatePart[] = parts.map((p) => ({
     id: p.id,
     position: p.position,
     quaternion: p.quaternion,
     connectors: getPartLocalConnectors(p),
   }));
-  const { mates, warnings: mateWarnings } = detectMates(mateParts);
+  const { mates: rawMates, warnings: mateWarnings } = detectMates(mateParts);
+  // A motor housing is fixed, but its output axle_bore spins freely around its axis to drive the attached axle.
+  const isMotor = (id: string): boolean => {
+    const p = partById.get(id);
+    return Boolean(p && (p.partId === 'motor-m' || p.mechanical?.rpm !== undefined));
+  };
+  const mates = rawMates.map((m) =>
+    m.joint === 'prismatic' && (isMotor(m.partAId) || isMotor(m.partBId))
+      ? { ...m, joint: 'revolute' as const }
+      : m
+  );
   const t1 = now();
 
   const mobilityParts = parts.map((p, i) => describePart(p, mateParts[i].connectors));
   const mobility = analyzeMobility(mobilityParts, mates, { rigidLinks: proximityLinks(parts, mates) });
   const t2 = now();
-
-  const partById = new Map(parts.map((p) => [p.id, p]));
   const nameOf = (id: string): string => partById.get(id)?.name ?? id;
   const weightOf = new Map(mobilityParts.map((p) => [p.id, p.weight ?? 1]));
 
@@ -150,6 +159,7 @@ export function analyzeSceneMobility(parts: PartInstance[]): SceneMobilityReport
       return {
         id: `mode-${m.id}`,
         name: `${verb}: ${nameOf(m.driverPartId)}`,
+        driverPartId: m.driverPartId,
         members: m.members.map((x) => ({
           partId: x.partId,
           name: nameOf(x.partId),
@@ -201,6 +211,7 @@ export function analyzeSceneMobility(parts: PartInstance[]): SceneMobilityReport
       movableIds: new Set(mobility.movingPartIds),
       assemblies,
       assemblyByPartId,
+      mates,
     },
     mobility,
     mates,

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Quat, Vec3 } from '../core/types';
 import type { AssemblyMode, MechanismAnalysis, MechanismAssembly } from './mechanismGraph';
+import { solveClosedLoopPoses } from './positionSolver';
 
 export interface RestPose {
   position: Vec3;
@@ -90,9 +91,13 @@ export function composePreviewPoses(
   const delta = new THREE.Quaternion();
   const axis = new THREE.Vector3();
   const pivot = new THREE.Vector3();
+  const drivenPartIds = new Set<string>();
 
   for (const mode of orderedModes(analysis)) {
     const value = values[mode.id] ?? 0;
+    if (value !== 0 && mode.driverPartId) {
+      drivenPartIds.add(mode.driverPartId);
+    }
     for (const member of mode.members) {
       const pose = poseOf(member.partId);
       if (!pose || value === 0) continue;
@@ -111,6 +116,11 @@ export function composePreviewPoses(
         pose.quaternion.premultiply(delta).normalize();
       }
     }
+  }
+
+  // Stage 4: refine closed kinematic loops (4-bar linkages, steering tie-rods) at large angles
+  if (analysis.mates && analysis.mates.length > 0 && poses.size > 0) {
+    solveClosedLoopPoses(poses, analysis.mates, analysis.anchoredIds, rest, drivenPartIds);
   }
 
   return Array.from(poses, ([id, pose]) => ({

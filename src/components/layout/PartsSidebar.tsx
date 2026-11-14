@@ -8,11 +8,28 @@ import {
   ChevronDown,
   ChevronRight,
   Box,
+  Boxes,
+  Save,
+  Trash2,
+  CheckCircle2,
+  AlertTriangle,
+  Car,
 } from 'lucide-react';
 import { PART_CATEGORIES, type PartCategory } from '../../core/constants';
 import type { PartDefinition } from '../../core/types';
 import { PARTS_LIBRARY } from '../../parts/library';
-import { getPartThumbnail, getPartThumbnailAsync } from '../../geometry/thumbnailGenerator';
+import {
+  getPartThumbnail,
+  getPartThumbnailAsync,
+  renderModelThumbnailAsync,
+} from '../../geometry/thumbnailGenerator';
+import {
+  deleteModelFromLibrary,
+  getModelLibraryEntries,
+  resolveModelProject,
+  saveModelToLibrary,
+  type ModelLibraryEntry,
+} from '../../models/modelLibrary';
 import { useStudioStore } from '../../store/useStudioStore';
 
 const PartThumbnailImg: React.FC<{ part: PartDefinition; className?: string }> = React.memo(
@@ -52,13 +69,85 @@ const PartThumbnailImg: React.FC<{ part: PartDefinition; className?: string }> =
   }
 );
 
+const MODEL_THUMB_CACHE_PREFIX = 'technic_studio_model_thumb_';
+
+const ModelThumbnailImg: React.FC<{ entry: ModelLibraryEntry }> = React.memo(({ entry }) => {
+  const [src, setSrc] = useState<string | null>(() => {
+    if (entry.thumbnail) return entry.thumbnail;
+    try {
+      return localStorage.getItem(`${MODEL_THUMB_CACHE_PREFIX}${entry.id}`);
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    if (entry.thumbnail) {
+      setSrc(entry.thumbnail);
+      return;
+    }
+    try {
+      const cached = localStorage.getItem(`${MODEL_THUMB_CACHE_PREFIX}${entry.id}`);
+      if (cached) {
+        setSrc(cached);
+        return;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const project = entry.project ?? (entry.mpdUrl ? await resolveModelProject(entry) : null);
+        if (!project || cancelled) return;
+        const url = await renderModelThumbnailAsync(
+          `model:${entry.id}:${entry.updatedAt}`,
+          project.scene.parts
+        );
+        if (!cancelled && url) {
+          setSrc(url);
+          try {
+            localStorage.setItem(`${MODEL_THUMB_CACHE_PREFIX}${entry.id}`, url);
+          } catch {
+            // Ignore quota errors
+          }
+        }
+      } catch {
+        // Keep fallback icon on error
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [entry]);
+
+  if (!src) {
+    return (
+      <div className="w-20 h-20 rounded bg-[#181b20] border border-neutral-800 flex items-center justify-center text-amber-400/80 shrink-0">
+        {entry.category === 'Vehicule' ? <Car className="w-8 h-8" /> : <Boxes className="w-8 h-8" />}
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={entry.name}
+      className="w-20 h-20 rounded bg-[#181b20] border border-neutral-800 object-contain shrink-0"
+    />
+  );
+});
+
 const PAGE_SIZE = 30;
 
 export const PartsSidebar: React.FC = () => {
   const [search, setSearch] = useState('');
   const [lengthFilter, setLengthFilter] = useState<string>('ALL');
   const [holesFilter, setHolesFilter] = useState<string>('ALL');
-  const [tab, setTab] = useState<'all' | 'favorites' | 'recent'>('all');
+  const [tab, setTab] = useState<'all' | 'favorites' | 'recent' | 'models'>('all');
+  const [models, setModels] = useState<ModelLibraryEntry[]>(() => getModelLibraryEntries());
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [loadingModelId, setLoadingModelId] = useState<string | null>(null);
   const [expandedCats, setExpandedCats] = useState<Set<PartCategory>>(
     () => new Set<PartCategory>(['Technic Beams', 'Pins', 'Axles'])
   );
@@ -72,6 +161,56 @@ export const PartsSidebar: React.FC = () => {
   const favoritePartIds = useStudioStore((s) => s.favoritePartIds);
   const recentPartIds = useStudioStore((s) => s.recentPartIds);
   const toggleFavoritePart = useStudioStore((s) => s.toggleFavoritePart);
+  const sceneParts = useStudioStore((s) => s.parts);
+  const toProjectData = useStudioStore((s) => s.toProjectData);
+  const loadModelWithProgress = useStudioStore((s) => s.loadModelWithProgress);
+  const setModelLoadingProgress = useStudioStore((s) => s.setModelLoadingProgress);
+
+  const handleSaveCurrentModel = async () => {
+    if (sceneParts.length === 0) return;
+    const project = toProjectData();
+    const thumb = await renderModelThumbnailAsync(
+      `custom:${project.id}:${Date.now()}`,
+      project.scene.parts
+    ).catch(() => undefined);
+    const { overlapCount } = saveModelToLibrary(project, thumb);
+    setModels(getModelLibraryEntries());
+    setSaveNotice(
+      overlapCount === 0
+        ? `Salvat "${project.name}" (0 coliziuni)`
+        : `Salvat "${project.name}" (${overlapCount} suprapuneri detectate)`
+    );
+    setTimeout(() => setSaveNotice(null), 4000);
+  };
+
+  const handleLoadModel = async (entry: ModelLibraryEntry) => {
+    if (loadingModelId) return;
+    setLoadingModelId(entry.id);
+    setModelLoadingProgress({ name: entry.name, loaded: 0, total: 1 });
+    await new Promise((r) => setTimeout(r, 16));
+    try {
+      const project = await resolveModelProject(entry);
+      await loadModelWithProgress(project);
+    } catch (err) {
+      setModelLoadingProgress(null);
+      alert(err instanceof Error ? err.message : 'Eroare la încărcarea modelului.');
+    } finally {
+      setLoadingModelId(null);
+    }
+  };
+
+  const handleDeleteModel = (id: string) => {
+    deleteModelFromLibrary(id);
+    setModels(getModelLibraryEntries());
+  };
+
+  const filteredModels = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return models;
+    return models.filter((m) =>
+      `${m.name} ${m.category} ${m.description}`.toLowerCase().includes(q)
+    );
+  }, [models, search]);
 
   const isFiltering =
     search.trim().length > 0 || lengthFilter !== 'ALL' || holesFilter !== 'ALL' || tab !== 'all';
@@ -161,7 +300,7 @@ export const PartsSidebar: React.FC = () => {
         </div>
 
         {/* Tabs */}
-        <div className="grid grid-cols-3 gap-1 mt-2">
+        <div className="grid grid-cols-4 gap-1 mt-2">
           <button
             onClick={() => setTab('all')}
             className={`flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium transition ${
@@ -170,7 +309,7 @@ export const PartsSidebar: React.FC = () => {
                 : 'bg-[#15181d] text-neutral-400 hover:text-neutral-200'
             }`}
           >
-            <Layers className="w-3 h-3" /> Toate
+            <Layers className="w-3 h-3" /> Piese
           </button>
           <button
             onClick={() => setTab('favorites')}
@@ -180,7 +319,7 @@ export const PartsSidebar: React.FC = () => {
                 : 'bg-[#15181d] text-neutral-400 hover:text-neutral-200'
             }`}
           >
-            <Star className="w-3 h-3" /> Favorite
+            <Star className="w-3 h-3" /> Fav
           </button>
           <button
             onClick={() => setTab('recent')}
@@ -190,12 +329,26 @@ export const PartsSidebar: React.FC = () => {
                 : 'bg-[#15181d] text-neutral-400 hover:text-neutral-200'
             }`}
           >
-            <Clock className="w-3 h-3" /> Recente
+            <Clock className="w-3 h-3" /> Rec
+          </button>
+          <button
+            onClick={() => {
+              setModels(getModelLibraryEntries());
+              setTab('models');
+            }}
+            className={`flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium transition ${
+              tab === 'models'
+                ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+                : 'bg-[#15181d] text-neutral-400 hover:text-neutral-200'
+            }`}
+          >
+            <Boxes className="w-3 h-3" /> Modele
           </button>
         </div>
 
-        {/* Numeric Filters */}
-        <div className="grid grid-cols-2 gap-1.5 mt-2">
+        {/* Numeric Filters (parts tabs only) */}
+        {tab !== 'models' && (
+          <div className="grid grid-cols-2 gap-1.5 mt-2">
           <select
             value={lengthFilter}
             onChange={(e) => setLengthFilter(e.target.value)}
@@ -222,9 +375,75 @@ export const PartsSidebar: React.FC = () => {
             ))}
           </select>
         </div>
+        )}
       </div>
 
-      {/* Category Accordion List */}
+      {tab === 'models' ? (
+        <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
+          <button
+            type="button"
+            disabled={sceneParts.length === 0}
+            onClick={handleSaveCurrentModel}
+            className="w-full py-1.5 px-2.5 rounded bg-purple-600 hover:bg-purple-500 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium text-white flex items-center justify-center gap-1.5 transition"
+            title="Verifică coliziunile la salvare și salvează modelul curent în librăria locală"
+          >
+            <Save className="w-3.5 h-3.5" /> Salvează modelul curent
+          </button>
+          {saveNotice && (
+            <div className="rounded px-2.5 py-1.5 text-[11px] bg-emerald-950/60 border border-emerald-500/40 text-emerald-200">
+              {saveNotice}
+            </div>
+          )}
+
+          {filteredModels.map((entry) => (
+            <div
+              key={entry.id}
+              onClick={() => handleLoadModel(entry)}
+              className="group rounded-lg bg-[#15181d] hover:bg-[#1a1f27] border border-neutral-800 hover:border-purple-500/50 p-2 flex gap-2.5 cursor-pointer transition"
+            >
+              <ModelThumbnailImg entry={entry} />
+              <div className="min-w-0 flex-1 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-start justify-between gap-1">
+                    <span className="text-xs font-semibold text-neutral-100 truncate">
+                      {entry.name}
+                    </span>
+                    {!entry.builtIn && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteModel(entry.id);
+                        }}
+                        className="text-neutral-500 hover:text-red-400 p-0.5"
+                        title="Șterge model"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-neutral-400 line-clamp-2 mt-0.5">
+                    {entry.description}
+                  </p>
+                </div>
+                <div className="flex items-center justify-between text-[10px] mt-1">
+                  <span className="text-amber-300 font-medium">{entry.partCount} piese</span>
+                  {entry.validatedClean ? (
+                    <span className="inline-flex items-center gap-0.5 text-emerald-400">
+                      <CheckCircle2 className="w-3 h-3" /> Validat
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-0.5 text-amber-400">
+                      <AlertTriangle className="w-3 h-3" /> {entry.overlapCount} suprap.
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+      /* Category Accordion List */
       <div className="flex-1 overflow-y-auto divide-y divide-neutral-800/80">
         {groupedByCategory.map(({ category, parts }) => {
           const isOpen = isFiltering || expandedCats.has(category);
@@ -342,6 +561,7 @@ export const PartsSidebar: React.FC = () => {
           </div>
         )}
       </div>
+      )}
 
       {/* Large Hover Preview Popover */}
       {hoverPreview && (

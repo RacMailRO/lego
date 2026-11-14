@@ -375,13 +375,22 @@ export function analyzeMobility(
     const assembly = collect(start, () => true, seenBodies);
     if (assembly.length < 2) continue;
 
-    // The base of each connected assembly: a part marked fixed, otherwise its largest body
-    const ground =
-      assembly.find(bodyIsFixed) ?? assembly.reduce((best, b) => (bodyWeight(b) > bodyWeight(best) ? b : best));
+    // The base of each connected assembly: all bodies marked fixed, otherwise its largest body
+    const fixedGrounds = assembly.filter(bodyIsFixed);
+    const groundSet = new Set<string>(
+      fixedGrounds.length > 0
+        ? fixedGrounds
+        : [assembly.reduce((best, b) => (bodyWeight(b) > bodyWeight(best) ? b : best))]
+    );
 
     // Distance of every body from the base, in joints
-    const depth = new Map<string, number>([[ground, 0]]);
-    for (let queue = [ground], head = 0; head < queue.length; head++) {
+    const depth = new Map<string, number>();
+    const queue: string[] = [];
+    for (const g of groundSet) {
+      depth.set(g, 0);
+      queue.push(g);
+    }
+    for (let head = 0; head < queue.length; head++) {
       const cur = queue[head];
       for (const next of neighbours.get(cur) ?? []) {
         if (depth.has(next)) continue;
@@ -391,10 +400,10 @@ export function analyzeMobility(
     }
 
     // Bodies that are linked without passing through the base are solved together
-    const seenFree = new Set<string>([ground]);
+    const seenFree = new Set<string>(groundSet);
     for (const first of assembly) {
       if (seenFree.has(first)) continue;
-      const group = collect(first, (b) => b !== ground, seenFree);
+      const group = collect(first, (b) => !groundSet.has(b), seenFree);
       group.sort((x, y) => bodyWeight(y) - bodyWeight(x) || (x < y ? -1 : 1));
 
       const nCols = group.length * 6;

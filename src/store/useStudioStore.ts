@@ -15,8 +15,18 @@ import type {
   Vec3,
 } from '../core/types';
 import { getPartDefinition } from '../parts/library';
-import { composePreviewPoses, type RestPose } from '../simulation/kinematicSolver';
+import { getCachedLDrawGeometry, loadLDrawPartGeometry } from '../ldraw/ldrawLoader';
+import { composePreviewPoses, getAssemblyModes, type RestPose } from '../simulation/kinematicSolver';
 import { analyzeMechanisms, type MechanismAnalysis } from '../simulation/mechanismGraph';
+import {
+  autoResolvePartOverlaps,
+  buildCollisionContext,
+  detectPoseCollisions,
+  findMotionLimits,
+  type CollisionContext,
+  type MotionLimits,
+} from '../simulation/collision';
+import { GEARBOX_SLIDING_PART_IDS } from '../simulation/gearboxDemo';
 import { pruneBrokenConnections } from '../snap/snapEngine';
 
 const MAX_HISTORY = 60;
@@ -80,6 +90,10 @@ export interface StudioState {
   previewSession: PreviewSession | null;
   /** Current value of each motion, keyed by mode id (radians, or studs for sliding motions) */
   previewModeValues: Record<string, number>;
+  motorPlaying: boolean;
+  motorRpm: number;
+  gearboxSlideX: number;
+  modelLoadingProgress: { name: string; loaded: number; total: number } | null;
   activeTool: ToolMode;
   snapEnabled: boolean;
   snapDistance: number;
@@ -109,6 +123,11 @@ export interface StudioState {
   syncPreviewSession: () => void;
   setPreviewModeValue: (modeId: string, value: number) => void;
   resetPreviewPose: () => void;
+  setMotorPlaying: (playing: boolean) => void;
+  setMotorRpm: (rpm: number) => void;
+  stepMotors: (dtSec: number) => void;
+  setGearboxSlideX: (slideX: number) => void;
+  autoResolveOverlaps: () => void;
   setIsolatedAssemblyId: (id: string | null) => void;
   setActiveTool: (tool: ToolMode) => void;
   applyKinematicTransforms: (
@@ -164,21 +183,52 @@ export interface StudioState {
   setProjectName: (name: string) => void;
   newProject: () => void;
   loadProject: (project: ProjectData) => void;
+  setModelLoadingProgress: (p: { name: string; loaded: number; total: number } | null) => void;
+  loadModelWithProgress: (project: ProjectData) => Promise<void>;
   toProjectData: () => ProjectData;
   markSaved: () => void;
 }
 
 export interface PreviewSession {
   rest: Map<string, RestPose>;
+  restParts: PartInstance[];
   analysis: MechanismAnalysis;
+  collisionContext: CollisionContext;
+  modeLimits: Map<string, MotionLimits>;
   partCount: number;
+  gearboxBaseX: Record<string, number>;
+}
+
+export function getPreviewModeLimits(session: PreviewSession, modeId: string): MotionLimits {
+  let cached = session.modeLimits.get(modeId);
+  if (!cached) {
+    cached = findMotionLimits(
+      (angleRad) => composePreviewPoses(session.analysis, session.rest, { [modeId]: angleRad }),
+      session.restParts,
+      session.collisionContext,
+      session.analysis.anchoredIds,
+      Math.PI
+    );
+    session.modeLimits.set(modeId, cached);
+  }
+  return cached;
 }
 
 function buildPreviewSession(parts: PartInstance[], connections: Connection[]): PreviewSession {
+  const analysis = analyzeMechanisms(parts, connections);
+  const gearboxBaseX: Record<string, number> = {};
+  for (const id of GEARBOX_SLIDING_PART_IDS) {
+    const p = parts.find((part) => part.id === id);
+    if (p) gearboxBaseX[id] = p.position[0];
+  }
   return {
     rest: new Map(parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }])),
-    analysis: analyzeMechanisms(parts, connections),
+    restParts: parts,
+    analysis,
+    collisionContext: buildCollisionContext(parts, analysis.mates ?? [], { checkRestOverlaps: false }),
+    modeLimits: new Map(),
     partCount: parts.length,
+    gearboxBaseX,
   };
 }
 
@@ -204,6 +254,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   isolatedAssemblyId: null,
   previewSession: null,
   previewModeValues: {},
+  motorPlaying: true,
+  motorRpm: 60,
+  gearboxSlideX: 0,
+  modelLoadingProgress: null,
   activeTool: 'move',
   snapEnabled: true,
   snapDistance: 0.75,
@@ -233,11 +287,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
               return rest ? { ...p, position: rest.position, quaternion: rest.quaternion } : p;
             })
           : s.parts;
+      const firstMotor = parts.find((p) => p.partId === 'motor-m' || p.mechanical?.rpm !== undefined);
       return {
         editorMode: mode,
         parts,
         previewSession: mode === 'preview' ? buildPreviewSession(parts, s.connections) : null,
         previewModeValues: {},
+        motorRpm: firstMotor?.mechanical?.rpm ?? s.motorRpm,
+        gearboxSlideX: 0,
         isolatedAssemblyId: mode === 'edit' ? null : s.isolatedAssemblyId,
         selectedIds: mode === 'preview' ? [] : s.selectedIds,
         hoveredId: null,
@@ -248,10 +305,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((s) => {
       if (s.editorMode !== 'preview') return s;
       if (s.previewSession && s.previewSession.partCount === s.parts.length) return s;
+      const firstMotor = s.parts.find((p) => p.partId === 'motor-m' || p.mechanical?.rpm !== undefined);
       // The scene was replaced or edited: its current pose becomes the new rest pose
       return {
         previewSession: buildPreviewSession(s.parts, s.connections),
         previewModeValues: {},
+        motorRpm: firstMotor?.mechanical?.rpm ?? s.motorRpm,
+        gearboxSlideX: 0,
         isolatedAssemblyId: null,
       };
     }),
@@ -259,7 +319,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((s) => {
       const session = s.previewSession;
       if (!session) return s;
-      const previewModeValues = { ...s.previewModeValues, [modeId]: value };
+      const limits = getPreviewModeLimits(session, modeId);
+      let clamped = value;
+      if (limits.boundedNeg && clamped < limits.minRad) clamped = limits.minRad;
+      if (limits.boundedPos && clamped > limits.maxRad) clamped = limits.maxRad;
+      const previewModeValues = { ...s.previewModeValues, [modeId]: clamped };
       const updates = new Map(
         composePreviewPoses(session.analysis, session.rest, previewModeValues).map((u) => [u.id, u])
       );
@@ -282,6 +346,121 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           return rest ? { ...p, position: rest.position, quaternion: rest.quaternion } : p;
         }),
       };
+    }),
+  setMotorPlaying: (playing) => set({ motorPlaying: playing }),
+  setMotorRpm: (rpm) => set({ motorRpm: rpm }),
+  stepMotors: (dtSec) =>
+    set((s) => {
+      if (s.editorMode !== 'preview' || !s.motorPlaying || Math.abs(s.motorRpm) < 0.01) return s;
+      const session = s.previewSession;
+      if (!session) return s;
+      const motors = session.restParts.filter(
+        (p) => p.partId === 'motor-m' || p.mechanical?.rpm !== undefined
+      );
+      if (motors.length === 0) return s;
+
+      const allModes = session.analysis.assemblies.flatMap(getAssemblyModes);
+      const nextValues = { ...s.previewModeValues };
+      let changed = false;
+      for (const motor of motors) {
+        const mate = (session.analysis.mates ?? []).find(
+          (m) => m.partAId === motor.id || m.partBId === motor.id
+        );
+        if (!mate) continue;
+        const drivenId = mate.partAId === motor.id ? mate.partBId : mate.partAId;
+        const mode = allModes.find((m) =>
+          m.members.some((r) => r.partId === drivenId && r.mode === 'rotate')
+        );
+        if (!mode) continue;
+        const drivenRatio = mode.members.find((r) => r.partId === drivenId)?.ratio ?? 1;
+        if (Math.abs(drivenRatio) < 1e-6) continue;
+        const dir = motor.mechanical?.direction ?? 1;
+        const dMotor = ((s.motorRpm * dir * 2 * Math.PI) / 60) * dtSec;
+        nextValues[mode.id] = (nextValues[mode.id] ?? 0) + dMotor / drivenRatio;
+        changed = true;
+      }
+      if (!changed) return s;
+
+      const updates = new Map(
+        composePreviewPoses(session.analysis, session.rest, nextValues).map((u) => [u.id, u])
+      );
+      return {
+        previewModeValues: nextValues,
+        parts: s.parts.map((p) => {
+          const u = updates.get(p.id);
+          return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
+        }),
+      };
+    }),
+  setGearboxSlideX: (slideX) =>
+    set((s) => {
+      const session = s.previewSession;
+      if (!session) return s;
+      let clamped = Math.max(0, Math.min(2.0, slideX));
+      // Soft mechanical detents at 0.0 (1:1), 1.0 (Neutru), and 2.0 (1:3)
+      for (const detent of [0, 1.0, 2.0]) {
+        if (Math.abs(clamped - detent) < 0.06) {
+          clamped = detent;
+          break;
+        }
+      }
+      const shiftedRestParts = session.restParts.map((p) => {
+        const baseX = session.gearboxBaseX[p.id];
+        if (baseX === undefined) return p;
+        return {
+          ...p,
+          position: [baseX + clamped, p.position[1], p.position[2]] as Vec3,
+        };
+      });
+      // Prevent sliding parts from intersecting the fixed frame beams
+      const slidingUpdates = shiftedRestParts
+        .filter((p) => session.gearboxBaseX[p.id] !== undefined)
+        .map((p) => ({ id: p.id, position: p.position, quaternion: p.quaternion }));
+      const col = detectPoseCollisions(
+        slidingUpdates,
+        session.restParts,
+        session.collisionContext,
+        session.analysis.anchoredIds
+      );
+      if (col.count > 0) return s;
+
+      const nextSession = buildPreviewSession(shiftedRestParts, s.connections);
+      // Preserve the original rest X positions so subsequent slides remain absolute
+      nextSession.gearboxBaseX = session.gearboxBaseX;
+
+      const updates = new Map(
+        composePreviewPoses(nextSession.analysis, nextSession.rest, s.previewModeValues).map((u) => [u.id, u])
+      );
+      return {
+        gearboxSlideX: clamped,
+        previewSession: nextSession,
+        parts: shiftedRestParts.map((p) => {
+          const u = updates.get(p.id);
+          return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
+        }),
+      };
+    }),
+  autoResolveOverlaps: () =>
+    set((s) => {
+      const session = s.previewSession;
+      const sourceParts = session ? session.restParts : s.parts;
+      const mates = session?.analysis.mates ?? [];
+      const { parts: resolved, resolvedCount } = autoResolvePartOverlaps(sourceParts, mates);
+      if (resolvedCount === 0) return s;
+      if (session) {
+        const nextSession = buildPreviewSession(resolved, s.connections);
+        const updates = new Map(
+          composePreviewPoses(nextSession.analysis, nextSession.rest, s.previewModeValues).map((u) => [u.id, u])
+        );
+        return {
+          previewSession: nextSession,
+          parts: resolved.map((p) => {
+            const u = updates.get(p.id);
+            return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
+          }),
+        };
+      }
+      return { parts: resolved };
     }),
   setIsolatedAssemblyId: (id) => set({ isolatedAssemblyId: id }),
   setActiveTool: (tool) => set({ activeTool: tool, measurePoints: [] }),
@@ -883,6 +1062,43 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     });
   },
 
+  setModelLoadingProgress: (p) => set({ modelLoadingProgress: p }),
+
+  loadModelWithProgress: async (project) => {
+    const uniqueLdrawIds = new Set<string>();
+    for (const p of project.scene.parts) {
+      const def = getPartDefinition(p.partId);
+      if (def?.geometrySpec.kind === 'ldraw' && !getCachedLDrawGeometry(def.geometrySpec.ldrawId)) {
+        uniqueLdrawIds.add(def.geometrySpec.ldrawId);
+      }
+    }
+    const missing = [...uniqueLdrawIds];
+    const total = missing.length;
+    if (total > 0) {
+      let loaded = 0;
+      set({ modelLoadingProgress: { name: project.name, loaded: 0, total } });
+      await new Promise((r) => setTimeout(r, 16));
+      await Promise.all(
+        missing.map((id) =>
+          loadLDrawPartGeometry(id)
+            .catch(() => null)
+            .finally(() => {
+              loaded++;
+              set({ modelLoadingProgress: { name: project.name, loaded, total } });
+            })
+        )
+      );
+    } else {
+      set({ modelLoadingProgress: { name: project.name, loaded: 1, total: 1 } });
+      await new Promise((r) => setTimeout(r, 16));
+    }
+
+    get().loadProject(project);
+    get().setEditorMode('preview');
+    set({ modelLoadingProgress: null });
+    setTimeout(() => get().triggerCamera('fit_model'), 100);
+  },
+
   loadProject: (project) => {
     set({
       projectId: project.id,
@@ -899,6 +1115,43 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       activeSnapCandidate: null,
       measurePoints: [],
     });
+  },
+
+  setModelLoadingProgress: (p) => set({ modelLoadingProgress: p }),
+
+  loadModelWithProgress: async (project) => {
+    const uniqueLdrawIds = new Set<string>();
+    for (const p of project.scene.parts) {
+      const def = getPartDefinition(p.partId);
+      if (def?.geometrySpec.kind === 'ldraw' && !getCachedLDrawGeometry(def.geometrySpec.ldrawId)) {
+        uniqueLdrawIds.add(def.geometrySpec.ldrawId);
+      }
+    }
+    const missing = [...uniqueLdrawIds];
+    const total = missing.length;
+    if (total > 0) {
+      let loaded = 0;
+      set({ modelLoadingProgress: { name: project.name, loaded: 0, total } });
+      await new Promise((r) => setTimeout(r, 16));
+      await Promise.all(
+        missing.map((id) =>
+          loadLDrawPartGeometry(id)
+            .catch(() => null)
+            .finally(() => {
+              loaded++;
+              set({ modelLoadingProgress: { name: project.name, loaded, total } });
+            })
+        )
+      );
+    } else {
+      set({ modelLoadingProgress: { name: project.name, loaded: 1, total: 1 } });
+      await new Promise((r) => setTimeout(r, 16));
+    }
+
+    get().loadProject(project);
+    get().setEditorMode('preview');
+    set({ modelLoadingProgress: null });
+    setTimeout(() => get().triggerCamera('fit_model'), 100);
   },
 
   toProjectData: () => {

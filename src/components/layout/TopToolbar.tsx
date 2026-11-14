@@ -23,7 +23,6 @@ import {
   Maximize2,
   History,
   AlignCenterHorizontal,
-  Car,
   Sun,
   Moon,
   Box,
@@ -45,14 +44,13 @@ export const TopToolbar: React.FC = () => {
     open: boolean;
     tab: 'open' | 'saveas' | 'versions';
   }>({ open: false, tab: 'open' });
-  const [loadingDemo, setLoadingDemo] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const projectName = useStudioStore((s) => s.projectName);
   const setProjectName = useStudioStore((s) => s.setProjectName);
   const newProject = useStudioStore((s) => s.newProject);
-  const loadProject = useStudioStore((s) => s.loadProject);
+  const loadModelWithProgress = useStudioStore((s) => s.loadModelWithProgress);
   const toProjectData = useStudioStore((s) => s.toProjectData);
   const markSaved = useStudioStore((s) => s.markSaved);
 
@@ -107,33 +105,15 @@ export const TopToolbar: React.FC = () => {
       if (/\.(mpd|ldr)$/i.test(file.name)) {
         const text = await file.text();
         const data = await importMPDToProject(text, file.name.replace(/\.(mpd|ldr)$/i, ''));
-        loadProject(data);
-        setTimeout(() => triggerCamera('fit_model'), 100);
+        await loadModelWithProgress(data);
       } else {
         const data = await importProjectFromJSON(file);
-        loadProject(data);
+        await loadModelWithProgress(data);
       }
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Eroare la import.');
     } finally {
       e.target.value = '';
-    }
-  };
-
-  const handleLoadDemo42122 = async () => {
-    if (loadingDemo) return;
-    setLoadingDemo(true);
-    try {
-      const res = await fetch('/ldraw/models/42122-1.mpd');
-      if (!res.ok) throw new Error('Nu am putut încărca modelul 42122-1.mpd');
-      const text = await res.text();
-      const project = await importMPDToProject(text, 'Jeep Wrangler (42122)');
-      loadProject(project);
-      setTimeout(() => triggerCamera('fit_model'), 120);
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Eroare la încărcarea modelului demo.');
-    } finally {
-      setLoadingDemo(false);
     }
   };
 
@@ -202,17 +182,6 @@ export const TopToolbar: React.FC = () => {
             title="Import JSON / MPD / LDR"
           >
             <Upload className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={handleLoadDemo42122}
-            disabled={loadingDemo}
-            className={iconBtn(false, loadingDemo)}
-            title="Încarcă model demo LDraw OMR: Jeep Wrangler (42122)"
-          >
-            <Car className="w-3.5 h-3.5 text-amber-400" />
-            <span className="text-[11px] font-medium text-amber-300">
-              {loadingDemo ? 'Se încarcă...' : '42122'}
-            </span>
           </button>
           <input
             ref={fileInputRef}

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Connection, PartInstance, Quat, Vec3 } from '../core/types';
+import type { Mate } from './mateDetector';
 import { getPartDefinition } from '../parts/library';
 import { getCachedLDrawGeometry } from '../ldraw/ldrawLoader';
 import { analyzeSceneMobility } from './sceneMobility';
@@ -42,6 +43,7 @@ export interface AssemblyMember {
 export interface AssemblyMode {
   id: string;
   name: string;
+  driverPartId?: string;
   members: AssemblyMember[];
   summary: string;
 }
@@ -65,6 +67,7 @@ export interface MechanismAnalysis {
   movableIds: Set<string>;
   assemblies: MechanismAssembly[];
   assemblyByPartId: Map<string, MechanismAssembly>;
+  mates?: Mate[];
 }
 
 const tempBox = new THREE.Box3();

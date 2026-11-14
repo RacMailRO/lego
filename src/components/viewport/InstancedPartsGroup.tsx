@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import type { ThreeEvent } from '@react-three/fiber';
+import { useThree, type ThreeEvent } from '@react-three/fiber';
 import type { PartInstance } from '../../core/types';
 import { getPartDefinition } from '../../parts/library';
 import { usePartGeometry, usePartPrintedGeometry } from '../../geometry/usePartGeometry';
@@ -39,6 +39,7 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
   const selectPart = useStudioStore((s) => s.selectPart);
   const setHoveredId = useStudioStore((s) => s.setHoveredId);
   const addMeasurePoint = useStudioStore((s) => s.addMeasurePoint);
+  const { camera, size } = useThree();
 
   const def = getPartDefinition(partId);
   const geometry = usePartGeometry(def?.geometrySpec);
@@ -189,17 +190,44 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
     const assembly = state.previewSession?.analysis.assemblyByPartId.get(inst.id);
     // Of the motions that move the grabbed part, drive the most local one
     const picked = assembly ? pickModeForPart(assembly, inst.id) : null;
-    if (!picked) return;
+    const isSlidingPart = state.previewSession?.gearboxBaseX[inst.id] !== undefined;
+    if (!picked && !isSlidingPart) return;
 
     e.stopPropagation();
     const startX = e.nativeEvent.clientX;
-    const startValue = state.previewModeValues[picked.mode.id] ?? 0;
-    onKinematicDragStart?.(picked.mode.name);
+    const startY = e.nativeEvent.clientY;
+    const startValue = picked ? (state.previewModeValues[picked.mode.id] ?? 0) : 0;
+    const startSlideX = state.gearboxSlideX;
+
+    // Project the +X shaft axis onto screen space so drag along the axis slides and perpendicular rotates
+    const p0 = new THREE.Vector3(...inst.position).project(camera);
+    const p1 = new THREE.Vector3(inst.position[0] + 1, inst.position[1], inst.position[2]).project(camera);
+    const ax = ((p1.x - p0.x) * size.width) / 2;
+    const ay = (-(p1.y - p0.y) * size.height) / 2;
+    const axisLen = Math.hypot(ax, ay) || 1;
+    const ux = ax / axisLen;
+    const uy = ay / axisLen;
+
+    let gesture: 'slide' | 'rotate' | null = isSlidingPart ? null : 'rotate';
+    onKinematicDragStart?.(isSlidingPart ? 'Ax culisant (glisare / rotire)' : picked!.mode.name);
 
     const onMove = (ev: PointerEvent) => {
-      // The grabbed part itself turns by this angle, whatever its ratio in the motion
-      const deltaAngle = (ev.clientX - startX) * 0.015;
-      useStudioStore.getState().setPreviewModeValue(picked.mode.id, startValue + deltaAngle / picked.ratio);
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!gesture && Math.hypot(dx, dy) > 4) {
+        const along0 = Math.abs(dx * ux + dy * uy);
+        const perp0 = Math.abs(dx * -uy + dy * ux);
+        gesture = !picked || along0 >= perp0 ? 'slide' : 'rotate';
+      }
+      if (gesture === 'slide') {
+        const along = dx * ux + dy * uy;
+        useStudioStore.getState().setGearboxSlideX(startSlideX + along * 0.012);
+      } else if (gesture === 'rotate' && picked) {
+        const perp = isSlidingPart ? dx * -uy + dy * ux : dx;
+        useStudioStore
+          .getState()
+          .setPreviewModeValue(picked.mode.id, startValue + (perp * 0.015) / picked.ratio);
+      }
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);

@@ -53,6 +53,7 @@ export type GeometrySpec =
   | { kind: 'axle'; length: number }
   | { kind: 'bush'; length: number }
   | { kind: 'connector_perp' }
+  | { kind: 'motor' }
   | { kind: 'ldraw'; ldrawId: string };
 
 export interface PartDefinition {
