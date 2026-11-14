@@ -1,0 +1,366 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Search,
+  Star,
+  Clock,
+  Layers,
+  Plus,
+  ChevronDown,
+  ChevronRight,
+  Box,
+} from 'lucide-react';
+import { PART_CATEGORIES, type PartCategory } from '../../core/constants';
+import type { PartDefinition } from '../../core/types';
+import { PARTS_LIBRARY } from '../../parts/library';
+import { getPartThumbnail, getPartThumbnailAsync } from '../../geometry/thumbnailGenerator';
+import { useStudioStore } from '../../store/useStudioStore';
+
+const PartThumbnailImg: React.FC<{ part: PartDefinition; className?: string }> = React.memo(
+  ({ part, className = 'w-20 h-20' }) => {
+    const [src, setSrc] = useState<string | null>(() => getPartThumbnail(part));
+
+    useEffect(() => {
+      const sync = getPartThumbnail(part);
+      if (sync) {
+        setSrc(sync);
+        return;
+      }
+      let cancelled = false;
+      getPartThumbnailAsync(part).then((url) => {
+        if (!cancelled && url) setSrc(url);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }, [part]);
+
+    if (!src) {
+      return (
+        <div className={`${className} flex items-center justify-center text-neutral-600`}>
+          <Box className="w-5 h-5 animate-pulse" />
+        </div>
+      );
+    }
+
+    return (
+      <img
+        src={src}
+        alt={part.name}
+        className={`${className} object-contain group-hover:scale-105 transition-transform`}
+      />
+    );
+  }
+);
+
+const PAGE_SIZE = 30;
+
+export const PartsSidebar: React.FC = () => {
+  const [search, setSearch] = useState('');
+  const [lengthFilter, setLengthFilter] = useState<string>('ALL');
+  const [holesFilter, setHolesFilter] = useState<string>('ALL');
+  const [tab, setTab] = useState<'all' | 'favorites' | 'recent'>('all');
+  const [expandedCats, setExpandedCats] = useState<Set<PartCategory>>(
+    () => new Set<PartCategory>(['Technic Beams', 'Pins', 'Axles'])
+  );
+  const [expandedLimits, setExpandedLimits] = useState<Record<string, number>>({});
+  const [hoverPreview, setHoverPreview] = useState<{
+    part: PartDefinition;
+    top: number;
+  } | null>(null);
+
+  const addPart = useStudioStore((s) => s.addPart);
+  const favoritePartIds = useStudioStore((s) => s.favoritePartIds);
+  const recentPartIds = useStudioStore((s) => s.recentPartIds);
+  const toggleFavoritePart = useStudioStore((s) => s.toggleFavoritePart);
+
+  const isFiltering =
+    search.trim().length > 0 || lengthFilter !== 'ALL' || holesFilter !== 'ALL' || tab !== 'all';
+
+  const filteredParts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return PARTS_LIBRARY.filter((p) => {
+      if (tab === 'favorites' && !favoritePartIds.includes(p.id)) return false;
+      if (tab === 'recent' && !recentPartIds.includes(p.id)) return false;
+      if (lengthFilter !== 'ALL' && p.lengthStuds !== Number(lengthFilter)) return false;
+      if (holesFilter !== 'ALL' && p.holeCount !== Number(holesFilter)) return false;
+      if (q) {
+        const hay = `${p.name} ${p.category} ${p.id} ${p.functionality.join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [search, lengthFilter, holesFilter, tab, favoritePartIds, recentPartIds]);
+
+  const groupedByCategory = useMemo(() => {
+    const map = new Map<PartCategory, PartDefinition[]>();
+    for (const cat of PART_CATEGORIES) {
+      map.set(cat, []);
+    }
+    for (const part of filteredParts) {
+      map.get(part.category)?.push(part);
+    }
+    return PART_CATEGORIES.map((cat) => ({
+      category: cat,
+      parts: map.get(cat) ?? [],
+    })).filter((g) => g.parts.length > 0);
+  }, [filteredParts]);
+
+  const representativeByCategory = useMemo(() => {
+    const map = new Map<PartCategory, PartDefinition>();
+    for (const cat of PART_CATEGORIES) {
+      const first = PARTS_LIBRARY.find((p) => p.category === cat);
+      if (first) map.set(cat, first);
+    }
+    return map;
+  }, []);
+
+  const availableLengths = useMemo(
+    () =>
+      Array.from(new Set(PARTS_LIBRARY.map((p) => p.lengthStuds)))
+        .filter((l) => l > 0 && l <= 24)
+        .sort((a, b) => a - b),
+    []
+  );
+  const availableHoles = useMemo(
+    () =>
+      Array.from(new Set(PARTS_LIBRARY.map((p) => p.holeCount)))
+        .filter((h) => h <= 20)
+        .sort((a, b) => a - b),
+    []
+  );
+
+  const toggleCategory = (cat: PartCategory) => {
+    setExpandedCats((prev) => {
+      const next = new Set(prev);
+      if (next.has(cat)) next.delete(cat);
+      else next.add(cat);
+      return next;
+    });
+  };
+
+  return (
+    <aside className="w-76 shrink-0 bg-[#1e2228] border-r border-neutral-800 flex flex-col h-full">
+      <div className="px-3 py-2.5 border-b border-neutral-800">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-xs font-semibold uppercase tracking-wider text-neutral-300">
+            Bibliotecă Piese
+          </span>
+          <span className="text-[11px] text-neutral-500">{filteredParts.length} piese</span>
+        </div>
+
+        {/* Search */}
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Caută piesă, cod LDraw, funcție..."
+            className="w-full bg-[#15181d] border border-neutral-700/70 rounded pl-8 pr-2.5 py-1.5 text-xs text-neutral-200 placeholder-neutral-500 focus:outline-none focus:border-blue-500"
+          />
+        </div>
+
+        {/* Tabs */}
+        <div className="grid grid-cols-3 gap-1 mt-2">
+          <button
+            onClick={() => setTab('all')}
+            className={`flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium transition ${
+              tab === 'all'
+                ? 'bg-blue-600/20 text-blue-400 border border-blue-500/40'
+                : 'bg-[#15181d] text-neutral-400 hover:text-neutral-200'
+            }`}
+          >
+            <Layers className="w-3 h-3" /> Toate
+          </button>
+          <button
+            onClick={() => setTab('favorites')}
+            className={`flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium transition ${
+              tab === 'favorites'
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                : 'bg-[#15181d] text-neutral-400 hover:text-neutral-200'
+            }`}
+          >
+            <Star className="w-3 h-3" /> Favorite
+          </button>
+          <button
+            onClick={() => setTab('recent')}
+            className={`flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium transition ${
+              tab === 'recent'
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                : 'bg-[#15181d] text-neutral-400 hover:text-neutral-200'
+            }`}
+          >
+            <Clock className="w-3 h-3" /> Recente
+          </button>
+        </div>
+
+        {/* Numeric Filters */}
+        <div className="grid grid-cols-2 gap-1.5 mt-2">
+          <select
+            value={lengthFilter}
+            onChange={(e) => setLengthFilter(e.target.value)}
+            className="bg-[#15181d] border border-neutral-700/70 rounded px-2 py-1 text-[11px] text-neutral-300 focus:outline-none focus:border-blue-500"
+          >
+            <option value="ALL">Lungime: Toate</option>
+            {availableLengths.map((l) => (
+              <option key={l} value={l}>
+                {l}M
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={holesFilter}
+            onChange={(e) => setHolesFilter(e.target.value)}
+            className="bg-[#15181d] border border-neutral-700/70 rounded px-2 py-1 text-[11px] text-neutral-300 focus:outline-none focus:border-blue-500"
+          >
+            <option value="ALL">Găuri: Toate</option>
+            {availableHoles.map((h) => (
+              <option key={h} value={h}>
+                {h} găuri
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Category Accordion List */}
+      <div className="flex-1 overflow-y-auto divide-y divide-neutral-800/80">
+        {groupedByCategory.map(({ category, parts }) => {
+          const isOpen = isFiltering || expandedCats.has(category);
+          const repPart = representativeByCategory.get(category);
+          const limit = expandedLimits[category] ?? PAGE_SIZE;
+          const visibleParts = parts.slice(0, limit);
+
+          return (
+            <div key={category} className="bg-[#1e2228]">
+              {/* Accordion Header */}
+              <button
+                type="button"
+                onClick={() => toggleCategory(category)}
+                className="w-full px-2.5 py-2 flex items-center justify-between hover:bg-[#252a32] transition text-left"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {isOpen ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                  )}
+                  {repPart && (
+                    <div className="w-7 h-7 rounded bg-[#111317] border border-neutral-800 flex items-center justify-center shrink-0 overflow-hidden">
+                      <PartThumbnailImg part={repPart} className="w-6 h-6" />
+                    </div>
+                  )}
+                  <span className="text-xs font-medium text-neutral-200 truncate">{category}</span>
+                </div>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#15181d] text-neutral-400 shrink-0">
+                  {parts.length}
+                </span>
+              </button>
+
+              {/* Accordion Body */}
+              {isOpen && (
+                <div className="px-2.5 pb-2.5 pt-1 bg-[#191c22]">
+                  <div className="grid grid-cols-2 gap-2">
+                    {visibleParts.map((part) => {
+                      const isFav = favoritePartIds.includes(part.id);
+                      return (
+                        <div
+                          key={part.id}
+                          onClick={() => addPart(part.id)}
+                          onMouseEnter={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setHoverPreview({
+                              part,
+                              top: Math.min(rect.top, window.innerHeight - 290),
+                            });
+                          }}
+                          onMouseLeave={() => setHoverPreview(null)}
+                          title={`Adaugă ${part.name} în scenă`}
+                          className="group relative bg-[#15181d] hover:bg-[#242933] border border-neutral-800 hover:border-blue-500/60 rounded-md p-2 cursor-pointer transition flex flex-col"
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFavoritePart(part.id);
+                            }}
+                            className={`absolute top-1.5 right-1.5 z-10 p-1 rounded transition ${
+                              isFav
+                                ? 'text-amber-400'
+                                : 'text-neutral-600 opacity-0 group-hover:opacity-100 hover:text-neutral-300'
+                            }`}
+                            title="Favorite"
+                          >
+                            <Star className="w-3 h-3" fill={isFav ? 'currentColor' : 'none'} />
+                          </button>
+
+                          <div className="aspect-square w-full flex items-center justify-center bg-[#111317] rounded mb-1.5 overflow-hidden">
+                            <PartThumbnailImg part={part} className="w-20 h-20" />
+                          </div>
+
+                          <div
+                            className="text-[11px] font-medium text-neutral-200 leading-tight line-clamp-2"
+                            title={part.name}
+                          >
+                            {part.name}
+                          </div>
+                          <div className="flex items-center justify-between mt-1 text-[10px] text-neutral-500">
+                            <span>{part.lengthStuds}M</span>
+                            <span className="inline-flex items-center gap-0.5 text-blue-400 opacity-0 group-hover:opacity-100 transition">
+                              <Plus className="w-2.5 h-2.5" /> Adaugă
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {parts.length > limit && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedLimits((prev) => ({
+                          ...prev,
+                          [category]: limit + 40,
+                        }))
+                      }
+                      className="w-full mt-2 py-1.5 rounded bg-[#15181d] hover:bg-[#252a32] border border-neutral-800 text-[11px] text-blue-400 font-medium transition"
+                    >
+                      Încarcă mai multe ({parts.length - limit} rămase)
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {groupedByCategory.length === 0 && (
+          <div className="py-10 text-center text-xs text-neutral-500">
+            Nicio piesă nu corespunde filtrelor.
+          </div>
+        )}
+      </div>
+
+      {/* Large Hover Preview Popover */}
+      {hoverPreview && (
+        <div
+          style={{ top: Math.max(56, hoverPreview.top) }}
+          className="fixed left-[312px] z-40 w-60 bg-[#181b20]/95 backdrop-blur-md border border-neutral-700 rounded-lg shadow-2xl p-3 pointer-events-none"
+        >
+          <div className="w-full aspect-square bg-[#111317] rounded-md border border-neutral-800 flex items-center justify-center mb-2.5 overflow-hidden">
+            <PartThumbnailImg part={hoverPreview.part} className="w-52 h-52" />
+          </div>
+          <div className="text-xs font-semibold text-neutral-100 leading-snug">
+            {hoverPreview.part.name}
+          </div>
+          <div className="text-[11px] text-neutral-400 mt-1">
+            {hoverPreview.part.category} • {hoverPreview.part.lengthStuds}M
+            {hoverPreview.part.holeCount > 0 ? ` • ${hoverPreview.part.holeCount} găuri` : ''}
+          </div>
+        </div>
+      )}
+    </aside>
+  );
+};

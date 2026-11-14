@@ -1,0 +1,93 @@
+import React, { useMemo } from 'react';
+import { CheckCircle2, AlertTriangle, Wrench, Play } from 'lucide-react';
+import { useStudioStore } from '../../store/useStudioStore';
+import { structuralValidator } from '../../simulation/simulationInterface';
+
+export const StatusBar: React.FC = () => {
+  const projectName = useStudioStore((s) => s.projectName);
+  const isDirty = useStudioStore((s) => s.isDirty);
+  const lastSavedAt = useStudioStore((s) => s.lastSavedAt);
+  const parts = useStudioStore((s) => s.parts);
+  const groups = useStudioStore((s) => s.groups);
+  const connections = useStudioStore((s) => s.connections);
+  const editorMode = useStudioStore((s) => s.editorMode);
+  const activeTool = useStudioStore((s) => s.activeTool);
+  const snapEnabled = useStudioStore((s) => s.snapEnabled);
+  const snapDistance = useStudioStore((s) => s.snapDistance);
+  const activeSnapCandidate = useStudioStore((s) => s.activeSnapCandidate);
+
+  const issues = useMemo(
+    () => structuralValidator.validateAssembly(parts, connections),
+    [parts, connections]
+  );
+
+  const toolLabel: Record<string, string> = {
+    select: 'Select',
+    move: 'Move (G)',
+    rotate: 'Rotate (R)',
+    measure: 'Measure (M)',
+  };
+
+  return (
+    <footer className="h-7 shrink-0 bg-[#15181d] border-t border-neutral-800 px-3 flex items-center justify-between text-[11px] text-neutral-400">
+      <div className="flex items-center gap-3">
+        {editorMode === 'preview' ? (
+          <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+            <Play className="w-3 h-3" /> Preview & Simulare
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 text-blue-400 font-medium">
+            <Wrench className="w-3 h-3" /> Construction Mode
+          </span>
+        )}
+        <span className="text-neutral-600">|</span>
+        <span>
+          {projectName}
+          {isDirty ? ' *' : ''}
+        </span>
+        {lastSavedAt && (
+          <span className="text-neutral-500">
+            Salvat: {new Date(lastSavedAt).toLocaleTimeString()}
+          </span>
+        )}
+      </div>
+
+      <div className="flex items-center gap-3">
+        {activeSnapCandidate && (
+          <span className="text-cyan-400 font-medium animate-pulse">
+            Snap: {activeSnapCandidate.connectionType.toUpperCase()} pregătit
+          </span>
+        )}
+        <span>
+          Instrument: <strong className="text-neutral-200">{toolLabel[activeTool]}</strong>
+        </span>
+        <span className="text-neutral-600">|</span>
+        <span>
+          Snap:{' '}
+          <strong className={snapEnabled ? 'text-cyan-400' : 'text-neutral-500'}>
+            {snapEnabled ? `ON (${snapDistance}M)` : 'OFF'}
+          </strong>
+        </span>
+        <span className="text-neutral-600">|</span>
+        <span>
+          Piese: <strong className="text-amber-300 font-semibold">{parts.length}</strong> • Grupuri:{' '}
+          <strong className="text-neutral-200">{groups.length}</strong> • Conexiuni:{' '}
+          <strong className="text-neutral-200">{connections.length}</strong>
+        </span>
+        <span className="text-neutral-600">|</span>
+        {issues.length === 0 ? (
+          <span className="inline-flex items-center gap-1 text-emerald-400">
+            <CheckCircle2 className="w-3 h-3" /> Validare OK
+          </span>
+        ) : (
+          <span
+            className="inline-flex items-center gap-1 text-amber-400"
+            title={issues.map((i) => i.message).join('\n')}
+          >
+            <AlertTriangle className="w-3 h-3" /> {issues[0].message}
+          </span>
+        )}
+      </div>
+    </footer>
+  );
+};

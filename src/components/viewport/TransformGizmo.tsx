@@ -1,0 +1,250 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { Line, TransformControls } from '@react-three/drei';
+import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
+import { useStudioStore } from '../../store/useStudioStore';
+import { findBestSnapCandidate } from '../../snap/snapEngine';
+import { getRotationPivotForSelection } from '../../snap/pivotSolver';
+
+interface TransformGizmoProps {
+  orbitRef: React.RefObject<OrbitControlsImpl | null>;
+  isGizmoDraggingRef: React.MutableRefObject<boolean>;
+}
+
+export const TransformGizmo: React.FC<TransformGizmoProps> = ({
+  orbitRef,
+  isGizmoDraggingRef,
+}) => {
+  const selectedIds = useStudioStore((s) => s.selectedIds);
+  const activeTool = useStudioStore((s) => s.activeTool);
+  const snapEnabled = useStudioStore((s) => s.snapEnabled);
+  const rotationStepDeg = useStudioStore((s) => s.rotationStepDeg);
+  const fineTransform = useStudioStore((s) => s.fineTransform);
+  const rotationPivotMode = useStudioStore((s) => s.rotationPivotMode);
+  const activePivotConnectionId = useStudioStore((s) => s.activePivotConnectionId);
+  const parts = useStudioStore((s) => s.parts);
+  const connections = useStudioStore((s) => s.connections);
+
+  const pushHistory = useStudioStore((s) => s.pushHistory);
+  const moveSelectionDelta = useStudioStore((s) => s.moveSelectionDelta);
+  const rotateSelectionDelta = useStudioStore((s) => s.rotateSelectionDelta);
+  const setActiveSnapCandidate = useStudioStore((s) => s.setActiveSnapCandidate);
+  const applySnapCandidate = useStudioStore((s) => s.applySnapCandidate);
+  const pruneConnections = useStudioStore((s) => s.pruneConnections);
+
+  const [pivotObj, setPivotObj] = useState<THREE.Group | null>(null);
+  const pivotRef = useRef<THREE.Group | null>(null);
+  const lastPosRef = useRef(new THREE.Vector3());
+  const lastQuatRef = useRef(new THREE.Quaternion());
+
+  const handlePivotRef = useCallback((el: THREE.Group | null) => {
+    pivotRef.current = el;
+    setPivotObj(el);
+  }, []);
+
+  const selectedParts = useMemo(
+    () => parts.filter((p) => selectedIds.includes(p.id)),
+    [parts, selectedIds]
+  );
+
+  const lockedAxes = useMemo(() => {
+    const locked = { x: false, y: false, z: false };
+    for (const p of selectedParts) {
+      if (p.lockedAxes.x) locked.x = true;
+      if (p.lockedAxes.y) locked.y = true;
+      if (p.lockedAxes.z) locked.z = true;
+    }
+    return locked;
+  }, [selectedParts]);
+
+  const pivotInfo = useMemo(() => {
+    if (selectedIds.length === 0) return null;
+    const mode = activeTool === 'rotate' ? rotationPivotMode : 'center';
+    return getRotationPivotForSelection(
+      selectedIds,
+      parts,
+      connections,
+      mode,
+      activePivotConnectionId
+    );
+  }, [selectedIds, parts, connections, activeTool, rotationPivotMode, activePivotConnectionId]);
+
+  const syncPivotToTarget = useCallback(() => {
+    if (!pivotRef.current) return;
+    const state = useStudioStore.getState();
+    const mode = state.activeTool === 'rotate' ? state.rotationPivotMode : 'center';
+    const info = getRotationPivotForSelection(
+      state.selectedIds,
+      state.parts,
+      state.connections,
+      mode,
+      state.activePivotConnectionId
+    );
+    if (!info) return;
+
+    const singlePart = state.selectedIds.length === 1
+      ? state.parts.find((p) => p.id === state.selectedIds[0])
+      : undefined;
+    const targetQuat = singlePart
+      ? new THREE.Quaternion(...singlePart.quaternion)
+      : new THREE.Quaternion(0, 0, 0, 1);
+
+    pivotRef.current.position.set(info.position[0], info.position[1], info.position[2]);
+    pivotRef.current.quaternion.copy(targetQuat);
+    lastPosRef.current.copy(pivotRef.current.position);
+    lastQuatRef.current.copy(targetQuat);
+  }, []);
+
+  // Sync pivot position & orientation ONLY when not actively dragging
+  useEffect(() => {
+    if (!pivotRef.current || isGizmoDraggingRef.current || !pivotInfo) return;
+    const singlePart = selectedParts.length === 1 ? selectedParts[0] : undefined;
+    const targetQuat = singlePart
+      ? new THREE.Quaternion(...singlePart.quaternion)
+      : new THREE.Quaternion(0, 0, 0, 1);
+
+    pivotRef.current.position.set(
+      pivotInfo.position[0],
+      pivotInfo.position[1],
+      pivotInfo.position[2]
+    );
+    pivotRef.current.quaternion.copy(targetQuat);
+    lastPosRef.current.copy(pivotRef.current.position);
+    lastQuatRef.current.copy(targetQuat);
+  }, [pivotInfo, selectedParts, pivotObj, isGizmoDraggingRef]);
+
+  const showGizmo =
+    selectedIds.length > 0 && (activeTool === 'move' || activeTool === 'rotate');
+
+  const mode = activeTool === 'rotate' ? 'rotate' : 'translate';
+
+  const handleMouseDown = useCallback(() => {
+    if (!pivotRef.current) return;
+    isGizmoDraggingRef.current = true;
+    pushHistory();
+    lastPosRef.current.copy(pivotRef.current.position);
+    lastQuatRef.current.copy(pivotRef.current.quaternion);
+    if (orbitRef.current) {
+      orbitRef.current.enabled = false;
+    }
+  }, [isGizmoDraggingRef, orbitRef, pushHistory]);
+
+  const handleMouseUp = useCallback(() => {
+    setTimeout(() => {
+      isGizmoDraggingRef.current = false;
+    }, 50);
+
+    if (orbitRef.current) {
+      orbitRef.current.enabled = true;
+    }
+    const candidate = useStudioStore.getState().activeSnapCandidate;
+    if (candidate) {
+      applySnapCandidate(candidate);
+    } else {
+      pruneConnections();
+    }
+
+    syncPivotToTarget();
+  }, [applySnapCandidate, isGizmoDraggingRef, orbitRef, pruneConnections, syncPivotToTarget]);
+
+  const handleObjectChange = useCallback(() => {
+    if (!pivotRef.current || !isGizmoDraggingRef.current) return;
+
+    const currentPos = pivotRef.current.position;
+    const currentQuat = pivotRef.current.quaternion;
+    const state = useStudioStore.getState();
+
+    if (state.activeTool === 'move') {
+      const delta = currentPos.clone().sub(lastPosRef.current);
+      if (delta.lengthSq() > 1e-10) {
+        moveSelectionDelta([delta.x, delta.y, delta.z], false);
+        lastPosRef.current.copy(currentPos);
+      }
+
+      if (state.snapEnabled) {
+        const latest = useStudioStore.getState();
+        const primary = latest.parts.find((p) => p.id === latest.selectedIds[0]);
+        if (primary) {
+          const candidate = findBestSnapCandidate(
+            primary,
+            latest.parts,
+            new Set(latest.selectedIds),
+            latest.snapDistance
+          );
+          setActiveSnapCandidate(candidate);
+        }
+      } else {
+        setActiveSnapCandidate(null);
+      }
+    } else if (state.activeTool === 'rotate') {
+      const deltaQuat = currentQuat.clone().multiply(lastQuatRef.current.clone().invert());
+      if (Math.abs(deltaQuat.w) < 0.9999999) {
+        rotateSelectionDelta(
+          [deltaQuat.x, deltaQuat.y, deltaQuat.z, deltaQuat.w],
+          [currentPos.x, currentPos.y, currentPos.z],
+          false
+        );
+        lastQuatRef.current.copy(currentQuat);
+      }
+    }
+  }, [isGizmoDraggingRef, moveSelectionDelta, rotateSelectionDelta, setActiveSnapCandidate]);
+
+  if (!showGizmo) return null;
+
+  const isJointPivot = activeTool === 'rotate' && Boolean(pivotInfo?.activeConnection);
+
+  return (
+    <>
+      <group ref={handlePivotRef} />
+
+      {/* Visual Pin/Joint Pivot Indicator when rotating around a connected pin */}
+      {isJointPivot && pivotInfo && (
+        <group>
+          <mesh position={pivotInfo.position}>
+            <sphereGeometry args={[0.14, 24, 24]} />
+            <meshBasicMaterial color="#f59e0b" />
+          </mesh>
+          {pivotInfo.axis && (
+            <Line
+              points={[
+                [
+                  pivotInfo.position[0] - pivotInfo.axis[0] * 1.4,
+                  pivotInfo.position[1] - pivotInfo.axis[1] * 1.4,
+                  pivotInfo.position[2] - pivotInfo.axis[2] * 1.4,
+                ],
+                [
+                  pivotInfo.position[0] + pivotInfo.axis[0] * 1.4,
+                  pivotInfo.position[1] + pivotInfo.axis[1] * 1.4,
+                  pivotInfo.position[2] + pivotInfo.axis[2] * 1.4,
+                ],
+              ]}
+              color="#f59e0b"
+              lineWidth={2}
+            />
+          )}
+        </group>
+      )}
+
+      {pivotObj && (
+        <TransformControls
+          object={pivotObj}
+          mode={mode}
+          space={selectedParts.length === 1 ? 'local' : 'world'}
+          size={0.85}
+          showX={!lockedAxes.x}
+          showY={!lockedAxes.y}
+          showZ={!lockedAxes.z}
+          translationSnap={mode === 'translate' && !snapEnabled && !fineTransform ? 0.5 : null}
+          rotationSnap={
+            mode === 'rotate' && !fineTransform
+              ? THREE.MathUtils.degToRad(rotationStepDeg)
+              : null
+          }
+          onMouseDown={handleMouseDown}
+          onMouseUp={handleMouseUp}
+          onObjectChange={handleObjectChange}
+        />
+      )}
+    </>
+  );
+};

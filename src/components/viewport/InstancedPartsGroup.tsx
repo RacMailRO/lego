@@ -1,0 +1,307 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import * as THREE from 'three';
+import type { ThreeEvent } from '@react-three/fiber';
+import type { PartInstance } from '../../core/types';
+import { getPartDefinition } from '../../parts/library';
+import { usePartGeometry, usePartPrintedGeometry } from '../../geometry/usePartGeometry';
+import { useStudioStore } from '../../store/useStudioStore';
+import { buildKinematicDragPlan } from '../../simulation/kinematicSolver';
+
+interface InstancedBatchProps {
+  partId: string;
+  isTransparent: boolean;
+  instances: PartInstance[];
+  onKinematicDragStart?: (label: string) => void;
+  onKinematicDragEnd?: () => void;
+}
+
+const dummy = new THREE.Object3D();
+const tempColor = new THREE.Color();
+const edgesCache = new WeakMap<THREE.BufferGeometry, THREE.EdgesGeometry>();
+
+function getCachedEdgesGeometry(geom: THREE.BufferGeometry): THREE.EdgesGeometry {
+  let cached = edgesCache.get(geom);
+  if (!cached) {
+    cached = new THREE.EdgesGeometry(geom, 28);
+    edgesCache.set(geom, cached);
+  }
+  return cached;
+}
+
+const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
+  ({ partId, isTransparent, instances, onKinematicDragStart, onKinematicDragEnd }) => {
+  const meshRef = useRef<THREE.InstancedMesh>(null);
+  const printedRef = useRef<THREE.InstancedMesh>(null);
+  const linesRef = useRef<THREE.LineSegments>(null);
+  const editorMode = useStudioStore((s) => s.editorMode);
+  const activeTool = useStudioStore((s) => s.activeTool);
+  const showEdges = useStudioStore((s) => s.showEdges);
+  const selectPart = useStudioStore((s) => s.selectPart);
+  const setHoveredId = useStudioStore((s) => s.setHoveredId);
+  const addMeasurePoint = useStudioStore((s) => s.addMeasurePoint);
+  const applyKinematicTransforms = useStudioStore((s) => s.applyKinematicTransforms);
+
+  const def = getPartDefinition(partId);
+  const geometry = usePartGeometry(def?.geometrySpec);
+  const printedGeometry = usePartPrintedGeometry(def?.geometrySpec);
+
+  const instancedEdgeGeo = useMemo(() => {
+    if (!geometry || !showEdges) return null;
+    const baseEdges = getCachedEdgesGeometry(geometry);
+    const ig = new THREE.InstancedBufferGeometry();
+    ig.index = baseEdges.index;
+    ig.attributes.position = baseEdges.attributes.position;
+    ig.instanceCount = instances.length;
+    return ig;
+  }, [geometry, showEdges, instances.length]);
+
+  const edgeMaterial = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      vertexShader: `
+        attribute mat4 instanceMatrix;
+        attribute vec4 instanceEdgeColor;
+        varying vec4 vEdgeColor;
+        varying float vFade;
+        void main() {
+          vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+          float camDist = length(mvPos.xyz);
+          vFade = mix(0.04, 1.0, smoothstep(30.0, 5.5, camDist));
+          vEdgeColor = instanceEdgeColor;
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        varying vec4 vEdgeColor;
+        varying float vFade;
+        void main() {
+          float alpha = vEdgeColor.a * vFade;
+          if (alpha < 0.01) discard;
+          gl_FragColor = vec4(vEdgeColor.rgb, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      instancedEdgeGeo?.dispose();
+    };
+  }, [instancedEdgeGeo]);
+
+  useEffect(() => {
+    return () => {
+      edgeMaterial.dispose();
+    };
+  }, [edgeMaterial]);
+
+  useLayoutEffect(() => {
+    const mesh = meshRef.current;
+    if (!mesh) return;
+
+    const edgeColors = instancedEdgeGeo ? new Float32Array(instances.length * 4) : null;
+
+    for (let i = 0; i < instances.length; i++) {
+      const inst = instances[i];
+      dummy.position.set(inst.position[0], inst.position[1], inst.position[2]);
+      dummy.quaternion.set(
+        inst.quaternion[0],
+        inst.quaternion[1],
+        inst.quaternion[2],
+        inst.quaternion[3]
+      );
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+      printedRef.current?.setMatrixAt(i, dummy.matrix);
+
+      tempColor.set(inst.color);
+      mesh.setColorAt(i, tempColor);
+
+      if (edgeColors) {
+        const lum = 0.2126 * tempColor.r + 0.7152 * tempColor.g + 0.0722 * tempColor.b;
+        const base = i * 4;
+        if (lum < 0.14) {
+          // Dark parts (black tires, dark fenders): light silver-white semi-transparent edge
+          edgeColors[base] = 0.85;
+          edgeColors[base + 1] = 0.89;
+          edgeColors[base + 2] = 0.95;
+          edgeColors[base + 3] = 0.30;
+        } else {
+          // Light/medium parts: dark semi-transparent edge
+          edgeColors[base] = 0.04;
+          edgeColors[base + 1] = 0.055;
+          edgeColors[base + 2] = 0.085;
+          edgeColors[base + 3] = 0.45;
+        }
+      }
+    }
+
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+
+    if (printedRef.current) {
+      printedRef.current.instanceMatrix.needsUpdate = true;
+      printedRef.current.computeBoundingSphere();
+    }
+
+    if (instancedEdgeGeo && edgeColors) {
+      instancedEdgeGeo.setAttribute('instanceMatrix', mesh.instanceMatrix);
+      instancedEdgeGeo.setAttribute(
+        'instanceEdgeColor',
+        new THREE.InstancedBufferAttribute(edgeColors, 4)
+      );
+      instancedEdgeGeo.instanceCount = instances.length;
+    }
+  }, [instances, instancedEdgeGeo]);
+
+  if (!def || !geometry || instances.length === 0) return null;
+
+  const handleClick = (e: ThreeEvent<MouseEvent>) => {
+    if (editorMode === 'preview') return;
+    e.stopPropagation();
+    if (activeTool === 'measure') {
+      addMeasurePoint([e.point.x, e.point.y, e.point.z]);
+      return;
+    }
+    if (e.instanceId === undefined) return;
+    const inst = instances[e.instanceId];
+    if (!inst) return;
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    selectPart(inst.id, additive);
+  };
+
+  const handlePointerOver = (e: ThreeEvent<PointerEvent>) => {
+    if (editorMode === 'preview') return;
+    e.stopPropagation();
+    if (e.instanceId === undefined) return;
+    const inst = instances[e.instanceId];
+    if (inst) setHoveredId(inst.id);
+  };
+
+  const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
+    if (editorMode !== 'preview' || e.button !== 0 || e.instanceId === undefined) return;
+    const inst = instances[e.instanceId];
+    if (!inst) return;
+
+    const state = useStudioStore.getState();
+    const plan = buildKinematicDragPlan(inst.id, state.parts, state.connections);
+    if (!plan) return;
+
+    e.stopPropagation();
+    const startX = e.nativeEvent.clientX;
+    onKinematicDragStart?.(plan.label);
+
+    const onMove = (ev: PointerEvent) => {
+      const deltaAngle = (ev.clientX - startX) * 0.015;
+      applyKinematicTransforms(plan.applyAngle(deltaAngle));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      onKinematicDragEnd?.();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  return (
+    <group>
+      <instancedMesh
+        ref={meshRef}
+        key={`${partId}:${isTransparent ? 't' : 'o'}:${instances.length}`}
+        args={[geometry, undefined, instances.length]}
+        castShadow
+        receiveShadow
+        frustumCulled={false}
+        onClick={handleClick}
+        onPointerOver={handlePointerOver}
+        onPointerDown={handlePointerDown}
+      >
+        <meshStandardMaterial
+          roughness={isTransparent ? 0.08 : 0.28}
+          metalness={isTransparent ? 0.1 : 0.04}
+          side={THREE.DoubleSide}
+          polygonOffset
+          polygonOffsetFactor={1}
+          polygonOffsetUnits={1}
+          transparent={isTransparent}
+          opacity={isTransparent ? 0.55 : 1.0}
+          depthWrite={!isTransparent}
+        />
+      </instancedMesh>
+      {printedGeometry && (
+        <instancedMesh
+          ref={printedRef}
+          key={`${partId}:printed:${instances.length}`}
+          args={[printedGeometry, undefined, instances.length]}
+          castShadow
+          receiveShadow
+          frustumCulled={false}
+          onClick={handleClick}
+          onPointerOver={handlePointerOver}
+          onPointerDown={handlePointerDown}
+        >
+          <meshStandardMaterial
+            vertexColors
+            roughness={0.28}
+            metalness={0.04}
+            side={THREE.DoubleSide}
+            polygonOffset
+            polygonOffsetFactor={1}
+            polygonOffsetUnits={1}
+          />
+        </instancedMesh>
+      )}
+      {showEdges && instancedEdgeGeo && (
+        <lineSegments
+          ref={linesRef}
+          geometry={instancedEdgeGeo}
+          material={edgeMaterial}
+          frustumCulled={false}
+        />
+      )}
+    </group>
+  );
+});
+
+interface InstancedPartsGroupProps {
+  parts: PartInstance[];
+  onKinematicDragStart?: (label: string) => void;
+  onKinematicDragEnd?: () => void;
+}
+
+export const InstancedPartsGroup: React.FC<InstancedPartsGroupProps> = ({
+  parts,
+  onKinematicDragStart,
+  onKinematicDragEnd,
+}) => {
+  const batches = useMemo(() => {
+    const map = new Map<string, { partId: string; isTransparent: boolean; list: PartInstance[] }>();
+    for (const p of parts) {
+      const isTrans = (p.opacity ?? 1) < 1;
+      const key = `${p.partId}:${isTrans ? 't' : 'o'}`;
+      const entry = map.get(key);
+      if (entry) entry.list.push(p);
+      else map.set(key, { partId: p.partId, isTransparent: isTrans, list: [p] });
+    }
+    return Array.from(map.entries());
+  }, [parts]);
+
+  return (
+    <group>
+      {batches.map(([key, entry]) => (
+        <InstancedBatch
+          key={key}
+          partId={entry.partId}
+          isTransparent={entry.isTransparent}
+          instances={entry.list}
+          onKinematicDragStart={onKinematicDragStart}
+          onKinematicDragEnd={onKinematicDragEnd}
+        />
+      ))}
+    </group>
+  );
+};

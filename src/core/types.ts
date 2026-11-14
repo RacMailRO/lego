@@ -1,0 +1,165 @@
+import type { PartCategory } from './constants';
+
+export type Vec3 = [number, number, number];
+/** Quaternion [x, y, z, w] */
+export type Quat = [number, number, number, number];
+export type EditorMode = 'edit' | 'preview';
+
+/**
+ * Extensible connector types for the Snap & Mechanical Simulation systems.
+ */
+export type ConnectionType =
+  | 'rigid'
+  | 'axial'
+  | 'rotational'
+  | 'sliding'
+  | 'pin'
+  | 'gear'
+  | 'ball'
+  | 'universal';
+
+/**
+ * Geometric socket/plug kind used to validate physical compatibility.
+ */
+export type ConnectorKind =
+  | 'pin_hole'      // Standard 4.8mm circular Technic hole
+  | 'pin_male'      // Standard 4.8mm friction/non-friction pin end
+  | 'axle_bore'     // Cross-shaped axle socket
+  | 'axle_shaft'    // Cross-shaped axle shaft
+  | 'gear_mesh'     // Gear tooth pitch circle (for future Faza 3)
+  | 'ball_socket'
+  | 'ball_stud';
+
+export interface ConnectionPoint {
+  id: string;
+  label: string;
+  kind: ConnectorKind;
+  /** Default mechanical connection type created when mated */
+  defaultConnectionType: ConnectionType;
+  /** Local position relative to part origin */
+  position: Vec3;
+  /** Local unit axis vector (direction of hole/pin/axle) */
+  axis: Vec3;
+  /** Local reference up vector for roll alignment */
+  up: Vec3;
+  /** Whether mating works from either side along the axis (e.g. a through-hole) */
+  bidirectional?: boolean;
+}
+
+export type GeometrySpec =
+  | { kind: 'beam'; holes: number }
+  | { kind: 'pin'; length: number }
+  | { kind: 'axle'; length: number }
+  | { kind: 'bush'; length: number }
+  | { kind: 'connector_perp' }
+  | { kind: 'ldraw'; ldrawId: string };
+
+export interface PartDefinition {
+  id: string;
+  name: string;
+  category: PartCategory;
+  /** Physical bounding dimensions in stud pitch units [x, y, z] */
+  dimensions: Vec3;
+  /** Length in studs (for filtering) */
+  lengthStuds: number;
+  /** Number of holes (for filtering) */
+  holeCount: number;
+  /** Functionality tags (for filtering/search) */
+  functionality: string[];
+  /** Approximate mass in grams (for mechanical simulation) */
+  massGrams: number;
+  /** Default Technic color hex */
+  defaultColor: string;
+  /** Accepted mechanical connection types */
+  supportedConnections: ConnectionType[];
+  /** Primary rotation axes in local space, if applicable */
+  rotationAxes: Vec3[];
+  /** Geometric connection points in local space */
+  connectionPoints: ConnectionPoint[];
+  /** Parametric geometry specification */
+  geometrySpec: GeometrySpec;
+  /** Whether the part is asymmetric under reflection */
+  asymmetric?: boolean;
+}
+
+export interface PartInstance {
+  id: string;
+  partId: string;
+  name: string;
+  position: Vec3;
+  quaternion: Quat;
+  color: string;
+  opacity?: number;
+  groupId: string | null;
+  lockedAxes: { x: boolean; y: boolean; z: boolean };
+  /** Optional mechanical metadata for future simulation */
+  mechanical?: {
+    fixed?: boolean;
+    rpm?: number;
+    direction?: 1 | -1;
+  };
+}
+
+export interface GroupInstance {
+  id: string;
+  name: string;
+  partIds: string[];
+  /** Subassembly flag if saved/marked as reusable */
+  isSubassembly?: boolean;
+}
+
+export interface Connection {
+  id: string;
+  type: ConnectionType;
+  partAId: string;
+  pointAId: string;
+  partBId: string;
+  pointBId: string;
+}
+
+export interface SnapCandidate {
+  /** World-space target position for the active part */
+  targetPosition: Vec3;
+  /** World-space target quaternion for the active part */
+  targetQuaternion: Quat;
+  /** Distance between the two mating points before snap */
+  distance: number;
+  /** Source point on the moving part */
+  movingPartId: string;
+  movingPointId: string;
+  movingWorldPos: Vec3;
+  /** Target point on the stationary part */
+  targetPartId: string;
+  targetPointId: string;
+  targetWorldPos: Vec3;
+  /** Resulting mechanical connection type */
+  connectionType: ConnectionType;
+}
+
+export type ToolMode = 'select' | 'move' | 'rotate' | 'measure';
+export type StudioMode = 'construction' | 'simulation';
+export type MirrorAxis = 'x' | 'y' | 'z';
+export type CameraPreset = 'reset' | 'front' | 'side' | 'top' | 'iso' | 'fit_selection' | 'fit_model';
+
+export interface SceneSnapshot {
+  parts: PartInstance[];
+  groups: GroupInstance[];
+  connections: Connection[];
+}
+
+export interface ProjectData {
+  version: string;
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  scene: SceneSnapshot;
+}
+
+export interface ProjectVersionEntry {
+  versionId: string;
+  projectId: string;
+  savedAt: string;
+  label: string;
+  data: ProjectData;
+}
