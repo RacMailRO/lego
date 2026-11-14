@@ -15,6 +15,8 @@ export const StatusBar: React.FC = () => {
   const snapEnabled = useStudioStore((s) => s.snapEnabled);
   const snapDistance = useStudioStore((s) => s.snapDistance);
   const activeSnapCandidate = useStudioStore((s) => s.activeSnapCandidate);
+  const problemsPanelOpen = useStudioStore((s) => s.problemsPanelOpen);
+  const setProblemsPanelOpen = useStudioStore((s) => s.setProblemsPanelOpen);
 
   const issues = useMemo(
     () => structuralValidator.validateAssembly(parts, connections),
@@ -76,16 +78,23 @@ export const StatusBar: React.FC = () => {
         </span>
         <span className="text-neutral-600">|</span>
         {issues.length === 0 ? (
-          <span className="inline-flex items-center gap-1 text-emerald-400">
+          <button
+            type="button"
+            onClick={() => setProblemsPanelOpen(!problemsPanelOpen)}
+            className="inline-flex items-center gap-1 text-emerald-400 hover:underline"
+            title="Deschide/închide panelul de probleme (suprapuneri & piese neconectate)"
+          >
             <CheckCircle2 className="w-3 h-3" /> Validare OK
-          </span>
+          </button>
         ) : (
-          <span
-            className="inline-flex items-center gap-1 text-amber-400"
-            title={issues.map((i) => i.message).join('\n')}
+          <button
+            type="button"
+            onClick={() => setProblemsPanelOpen(!problemsPanelOpen)}
+            className="inline-flex items-center gap-1 text-amber-400 hover:underline"
+            title={`${issues.map((i) => i.message).join('\n')}\nClick pentru a deschide panelul de probleme`}
           >
             <AlertTriangle className="w-3 h-3" /> {issues[0].message}
-          </span>
+          </button>
         )}
       </div>
     </footer>

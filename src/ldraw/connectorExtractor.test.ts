@@ -197,4 +197,22 @@ describe.skipIf(!hasLibrary)('connector extraction (real LDraw library)', () => 
     expect(all.map((c) => c.kind)).toEqual(['pin_male', 'ball_stud']);
     expect(all[1].radius).toBe(0.4);
   });
+
+  it('2739a steering link: two ball sockets at ±3 studs', async () => {
+    const sockets = ofKind(await extract('2739a'), 'ball_socket');
+    expect(sockets).toHaveLength(2);
+  });
+
+  it('6571 steering arm: two towball sockets and pin holes', async () => {
+    const all = await extract('6571');
+    const sockets = ofKind(all, 'ball_socket');
+    expect(sockets).toHaveLength(2);
+    expect(sockets.map((s) => s.origin[1]).sort((a, b) => a - b)).toEqual([-1, 1]);
+  });
+
+  it('2853 crankshaft: main axle bore extracted from axl5hol9/axlehol0', async () => {
+    const all = await extract('2853a');
+    const bores = ofKind(all, 'axle_bore');
+    expect(bores.length).toBeGreaterThanOrEqual(1);
+  });
 });

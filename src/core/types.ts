@@ -106,6 +106,8 @@ export interface GroupInstance {
   id: string;
   name: string;
   partIds: string[];
+  /** Optional parent group ID for nested scene hierarchy */
+  parentId?: string | null;
   /** Subassembly flag if saved/marked as reusable */
   isSubassembly?: boolean;
 }

@@ -32,6 +32,18 @@ import {
 } from '../../models/modelLibrary';
 import { useStudioStore } from '../../store/useStudioStore';
 
+interface PartVariantGroup {
+  base: PartDefinition;
+  variants: PartDefinition[];
+}
+
+function getBaseLdrawId(part: PartDefinition): string {
+  if (part.geometrySpec.kind !== 'ldraw') return part.id;
+  const raw = part.geometrySpec.ldrawId;
+  const m = raw.match(/^(.+?)(?:d\d+[a-z]*|p[s]?\d+[a-z]*)$/i);
+  return (m ? m[1] : raw).toLowerCase();
+}
+
 const PartThumbnailImg: React.FC<{ part: PartDefinition; className?: string }> = React.memo(
   ({ part, className = 'w-20 h-20' }) => {
     const [src, setSrc] = useState<string | null>(() => getPartThumbnail(part));
@@ -152,10 +164,24 @@ export const PartsSidebar: React.FC = () => {
     () => new Set<PartCategory>(['Technic Beams', 'Pins', 'Axles'])
   );
   const [expandedLimits, setExpandedLimits] = useState<Record<string, number>>({});
+  const [expandedVariantId, setExpandedVariantId] = useState<string | null>(null);
   const [hoverPreview, setHoverPreview] = useState<{
     part: PartDefinition;
+    variants: PartDefinition[];
     top: number;
   } | null>(null);
+  const hoverTimerRef = React.useRef<number | null>(null);
+
+  const scheduleHidePreview = () => {
+    if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = window.setTimeout(() => setHoverPreview(null), 120);
+  };
+  const cancelHidePreview = () => {
+    if (hoverTimerRef.current) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
 
   const addPart = useStudioStore((s) => s.addPart);
   const favoritePartIds = useStudioStore((s) => s.favoritePartIds);
@@ -218,6 +244,7 @@ export const PartsSidebar: React.FC = () => {
   const filteredParts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return PARTS_LIBRARY.filter((p) => {
+      if (p.geometrySpec.kind !== 'ldraw') return false;
       if (tab === 'favorites' && !favoritePartIds.includes(p.id)) return false;
       if (tab === 'recent' && !recentPartIds.includes(p.id)) return false;
       if (lengthFilter !== 'ALL' && p.lengthStuds !== Number(lengthFilter)) return false;
@@ -238,16 +265,37 @@ export const PartsSidebar: React.FC = () => {
     for (const part of filteredParts) {
       map.get(part.category)?.push(part);
     }
-    return PART_CATEGORIES.map((cat) => ({
-      category: cat,
-      parts: map.get(cat) ?? [],
-    })).filter((g) => g.parts.length > 0);
+    return PART_CATEGORIES.map((cat) => {
+      const rawParts = map.get(cat) ?? [];
+      const byBase = new Map<string, PartDefinition[]>();
+      for (const p of rawParts) {
+        const key = getBaseLdrawId(p);
+        const list = byBase.get(key);
+        if (list) list.push(p);
+        else byBase.set(key, [p]);
+      }
+      const groups: PartVariantGroup[] = [];
+      for (const [baseKey, variants] of byBase) {
+        const baseIdx = variants.findIndex(
+          (v) => v.geometrySpec.kind === 'ldraw' && v.geometrySpec.ldrawId.toLowerCase() === baseKey
+        );
+        const ordered =
+          baseIdx > 0
+            ? [variants[baseIdx], ...variants.slice(0, baseIdx), ...variants.slice(baseIdx + 1)]
+            : variants;
+        groups.push({ base: ordered[0], variants: ordered });
+      }
+      return {
+        category: cat,
+        parts: groups,
+      };
+    }).filter((g) => g.parts.length > 0);
   }, [filteredParts]);
 
   const representativeByCategory = useMemo(() => {
     const map = new Map<PartCategory, PartDefinition>();
     for (const cat of PART_CATEGORIES) {
-      const first = PARTS_LIBRARY.find((p) => p.category === cat);
+      const first = PARTS_LIBRARY.find((p) => p.category === cat && p.geometrySpec.kind === 'ldraw');
       if (first) map.set(cat, first);
     }
     return map;
@@ -481,56 +529,114 @@ export const PartsSidebar: React.FC = () => {
               {isOpen && (
                 <div className="px-2.5 pb-2.5 pt-1 bg-[#191c22]">
                   <div className="grid grid-cols-2 gap-2">
-                    {visibleParts.map((part) => {
+                    {visibleParts.map(({ base: part, variants }) => {
                       const isFav = favoritePartIds.includes(part.id);
+                      const hasVariants = variants.length > 1;
+                      const isExpanded = expandedVariantId === part.id;
                       return (
-                        <div
-                          key={part.id}
-                          onClick={() => addPart(part.id)}
-                          onMouseEnter={(e) => {
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            setHoverPreview({
-                              part,
-                              top: Math.min(rect.top, window.innerHeight - 290),
-                            });
-                          }}
-                          onMouseLeave={() => setHoverPreview(null)}
-                          title={`Adaugă ${part.name} în scenă`}
-                          className="group relative bg-[#15181d] hover:bg-[#242933] border border-neutral-800 hover:border-blue-500/60 rounded-md p-2 cursor-pointer transition flex flex-col"
-                        >
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleFavoritePart(part.id);
-                            }}
-                            className={`absolute top-1.5 right-1.5 z-10 p-1 rounded transition ${
-                              isFav
-                                ? 'text-amber-400'
-                                : 'text-neutral-600 opacity-0 group-hover:opacity-100 hover:text-neutral-300'
-                            }`}
-                            title="Favorite"
-                          >
-                            <Star className="w-3 h-3" fill={isFav ? 'currentColor' : 'none'} />
-                          </button>
-
-                          <div className="aspect-square w-full flex items-center justify-center bg-[#111317] rounded mb-1.5 overflow-hidden">
-                            <PartThumbnailImg part={part} className="w-20 h-20" />
-                          </div>
-
+                        <React.Fragment key={part.id}>
                           <div
-                            className="text-[11px] font-medium text-neutral-200 leading-tight line-clamp-2"
-                            title={part.name}
+                            onClick={() => addPart(part.id)}
+                            onMouseEnter={(e) => {
+                              cancelHidePreview();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setHoverPreview({
+                                part,
+                                variants,
+                                top: Math.min(rect.top, window.innerHeight - (hasVariants ? 380 : 290)),
+                              });
+                            }}
+                            onMouseLeave={scheduleHidePreview}
+                            title={`Adaugă ${part.name} în scenă`}
+                            className="group relative bg-[#15181d] hover:bg-[#242933] border border-neutral-800 hover:border-blue-500/60 rounded-md p-2 cursor-pointer transition flex flex-col"
                           >
-                            {part.name}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleFavoritePart(part.id);
+                              }}
+                              className={`absolute top-1.5 right-1.5 z-10 p-1 rounded transition ${
+                                isFav
+                                  ? 'text-amber-400'
+                                  : 'text-neutral-600 opacity-0 group-hover:opacity-100 hover:text-neutral-300'
+                              }`}
+                              title="Favorite"
+                            >
+                              <Star className="w-3 h-3" fill={isFav ? 'currentColor' : 'none'} />
+                            </button>
+
+                            <div className="aspect-square w-full flex items-center justify-center bg-[#111317] rounded mb-1.5 overflow-hidden">
+                              <PartThumbnailImg part={part} className="w-20 h-20" />
+                            </div>
+
+                            <div
+                              className="text-[11px] font-medium text-neutral-200 leading-tight line-clamp-2"
+                              title={part.name}
+                            >
+                              {part.name}
+                            </div>
+                            <div className="flex items-center justify-between mt-1 text-[10px] text-neutral-500 gap-1">
+                              <span>{part.lengthStuds}M</span>
+                              {hasVariants ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setExpandedVariantId(isExpanded ? null : part.id);
+                                  }}
+                                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-medium transition ${
+                                    isExpanded
+                                      ? 'bg-blue-600 text-white'
+                                      : 'bg-amber-500/15 text-amber-300 hover:bg-amber-500/30'
+                                  }`}
+                                  title="Vezi variantele cu stickere / printuri"
+                                  data-testid={`variants-badge-${part.id}`}
+                                >
+                                  +{variants.length - 1} stickere
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-2.5 h-2.5" />
+                                  ) : (
+                                    <ChevronRight className="w-2.5 h-2.5" />
+                                  )}
+                                </button>
+                              ) : (
+                                <span className="inline-flex items-center gap-0.5 text-blue-400 opacity-0 group-hover:opacity-100 transition">
+                                  <Plus className="w-2.5 h-2.5" /> Adaugă
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <div className="flex items-center justify-between mt-1 text-[10px] text-neutral-500">
-                            <span>{part.lengthStuds}M</span>
-                            <span className="inline-flex items-center gap-0.5 text-blue-400 opacity-0 group-hover:opacity-100 transition">
-                              <Plus className="w-2.5 h-2.5" /> Adaugă
-                            </span>
-                          </div>
-                        </div>
+
+                          {hasVariants && isExpanded && (
+                            <div
+                              className="col-span-2 rounded-md bg-[#111317] border border-amber-500/30 p-2 space-y-1.5"
+                              data-testid={`variants-drawer-${part.id}`}
+                            >
+                              <div className="text-[10px] font-medium text-amber-300">
+                                Variante & Stickere ({variants.length})
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5 max-h-60 overflow-y-auto">
+                                {variants.map((v) => (
+                                  <button
+                                    key={v.id}
+                                    type="button"
+                                    onClick={() => addPart(v.id)}
+                                    className="flex flex-col items-center text-left p-1.5 rounded bg-[#181b20] hover:bg-[#242933] border border-neutral-800 hover:border-blue-500/60 transition"
+                                    title={v.name}
+                                  >
+                                    <div className="w-full aspect-square bg-[#0e1014] rounded flex items-center justify-center mb-1 overflow-hidden">
+                                      <PartThumbnailImg part={v} className="w-16 h-16" />
+                                    </div>
+                                    <div className="w-full text-[10px] text-neutral-200 leading-tight line-clamp-2">
+                                      {v.name}
+                                    </div>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </React.Fragment>
                       );
                     })}
                   </div>
@@ -567,7 +673,11 @@ export const PartsSidebar: React.FC = () => {
       {hoverPreview && (
         <div
           style={{ top: Math.max(56, hoverPreview.top) }}
-          className="fixed left-[312px] z-40 w-60 bg-[#181b20]/95 backdrop-blur-md border border-neutral-700 rounded-lg shadow-2xl p-3 pointer-events-none"
+          onMouseEnter={cancelHidePreview}
+          onMouseLeave={scheduleHidePreview}
+          className={`fixed left-[312px] z-40 ${
+            hoverPreview.variants.length > 1 ? 'w-72 pointer-events-auto' : 'w-60 pointer-events-none'
+          } bg-[#181b20]/95 backdrop-blur-md border border-neutral-700 rounded-lg shadow-2xl p-3`}
         >
           <div className="w-full aspect-square bg-[#111317] rounded-md border border-neutral-800 flex items-center justify-center mb-2.5 overflow-hidden">
             <PartThumbnailImg part={hoverPreview.part} className="w-52 h-52" />
@@ -579,6 +689,29 @@ export const PartsSidebar: React.FC = () => {
             {hoverPreview.part.category} • {hoverPreview.part.lengthStuds}M
             {hoverPreview.part.holeCount > 0 ? ` • ${hoverPreview.part.holeCount} găuri` : ''}
           </div>
+          {hoverPreview.variants.length > 1 && (
+            <div className="mt-2.5 pt-2 border-t border-neutral-800">
+              <div className="text-[10px] font-medium text-amber-300 mb-1.5">
+                Variante & Stickere ({hoverPreview.variants.length}) — click pentru a adăuga:
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 max-h-40 overflow-y-auto">
+                {hoverPreview.variants.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => addPart(v.id)}
+                    className="p-1 rounded bg-[#111317] hover:bg-[#242933] border border-neutral-800 hover:border-blue-500/60 flex flex-col items-center transition"
+                    title={v.name}
+                  >
+                    <PartThumbnailImg part={v} className="w-14 h-14" />
+                    <span className="text-[9px] text-neutral-300 truncate w-full text-center mt-0.5">
+                      {v.geometrySpec.kind === 'ldraw' ? v.geometrySpec.ldrawId : v.id}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </aside>

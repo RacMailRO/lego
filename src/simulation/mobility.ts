@@ -375,12 +375,13 @@ export function analyzeMobility(
     const assembly = collect(start, () => true, seenBodies);
     if (assembly.length < 2) continue;
 
-    // The base of each connected assembly: all bodies marked fixed, otherwise its largest body
+    // The base of each connected assembly: all bodies marked fixed, otherwise the most connected / largest body
     const fixedGrounds = assembly.filter(bodyIsFixed);
+    const groundScore = (b: string): number => (neighbours.get(b)?.length ?? 0) * 1000 + bodyWeight(b);
     const groundSet = new Set<string>(
       fixedGrounds.length > 0
         ? fixedGrounds
-        : [assembly.reduce((best, b) => (bodyWeight(b) > bodyWeight(best) ? b : best))]
+        : [assembly.reduce((best, b) => (groundScore(b) > groundScore(best) ? b : best))]
     );
 
     // Distance of every body from the base, in joints
@@ -421,8 +422,19 @@ export function analyzeMobility(
         const cb = column.get(b);
         if (ca === undefined && cb === undefined) continue;
         if (joint.type === 'gear') hasGearJoint = true;
-        const wa = ca !== undefined ? constraintVectors(joint, bodyCentre.get(a)!) : null;
-        const wb = cb !== undefined ? constraintVectors(joint, bodyCentre.get(b)!) : null;
+        const isChain = joint.type === 'gear' && joint.gear?.kind === 'chain';
+        const wa =
+          ca !== undefined
+            ? isChain
+              ? [[joint.axis[0] * joint.gear!.teethA, joint.axis[1] * joint.gear!.teethA, joint.axis[2] * joint.gear!.teethA, 0, 0, 0]]
+              : constraintVectors(joint, bodyCentre.get(a)!)
+            : null;
+        const wb =
+          cb !== undefined
+            ? isChain
+              ? [[joint.axis[0] * joint.gear!.teethB, joint.axis[1] * joint.gear!.teethB, joint.axis[2] * joint.gear!.teethB, 0, 0, 0]]
+              : constraintVectors(joint, bodyCentre.get(b)!)
+            : null;
         const count = (wa ?? wb ?? []).length;
         for (let r = 0; r < count; r++) {
           const cols: number[] = [];

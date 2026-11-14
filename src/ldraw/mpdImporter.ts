@@ -129,7 +129,8 @@ function parseMPDText(text: string): {
  */
 export async function importMPDToProject(
   mpdText: string,
-  fallbackName = 'Model LDraw'
+  fallbackName = 'Model LDraw',
+  onProgress?: (loaded: number, total: number) => void
 ): Promise<ProjectData> {
   const { title, placements, embeddedDatFiles } = parseMPDText(mpdText);
 
@@ -142,14 +143,23 @@ export async function importMPDToProject(
   const uniquePartIds = Array.from(new Set(placements.map((p) => p.ldrawId)));
   const uniqueColors = Array.from(new Set(placements.map((p) => p.colorCode)));
 
+  const total = Math.max(uniquePartIds.length, 1);
+  let loaded = 0;
+  onProgress?.(0, total);
+
   // Preload geometries in batches of 16
   for (let i = 0; i < uniquePartIds.length; i += 16) {
     const batch = uniquePartIds.slice(i, i + 16);
     await Promise.all(
       batch.map((id) =>
-        loadLDrawPartGeometry(id).catch(() => {
-          // Ignore missing optional subparts
-        })
+        loadLDrawPartGeometry(id)
+          .catch(() => {
+            // Ignore missing optional subparts
+          })
+          .finally(() => {
+            loaded++;
+            onProgress?.(loaded, total);
+          })
       )
     );
   }

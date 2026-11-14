@@ -91,6 +91,7 @@ export const TopToolbar: React.FC = () => {
   const viewportTheme = useStudioStore((s) => s.viewportTheme);
   const setViewportTheme = useStudioStore((s) => s.setViewportTheme);
   const triggerCamera = useStudioStore((s) => s.triggerCamera);
+  const setModelLoadingProgress = useStudioStore((s) => s.setModelLoadingProgress);
 
   const handleSave = async () => {
     const data = toProjectData();
@@ -101,16 +102,21 @@ export const TopToolbar: React.FC = () => {
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const baseName = file.name.replace(/\.(mpd|ldr|json)$/i, '');
+    setModelLoadingProgress({ name: baseName, loaded: 0, total: 1 });
     try {
       if (/\.(mpd|ldr)$/i.test(file.name)) {
         const text = await file.text();
-        const data = await importMPDToProject(text, file.name.replace(/\.(mpd|ldr)$/i, ''));
+        const data = await importMPDToProject(text, baseName, (loaded, total) => {
+          setModelLoadingProgress({ name: baseName, loaded, total });
+        });
         await loadModelWithProgress(data);
       } else {
         const data = await importProjectFromJSON(file);
         await loadModelWithProgress(data);
       }
     } catch (err) {
+      setModelLoadingProgress(null);
       alert(err instanceof Error ? err.message : 'Eroare la import.');
     } finally {
       e.target.value = '';

@@ -123,6 +123,123 @@ export function composePreviewPoses(
     solveClosedLoopPoses(poses, analysis.mates, analysis.anchoredIds, rest, drivenPartIds);
   }
 
+  // Stage 5: advance chain/tread loops along their closed polyline driven by coupled sprockets
+  if (analysis.chainLoops && analysis.chainLoops.length > 0) {
+    const posA = new THREE.Vector3();
+    const posB = new THREE.Vector3();
+    const quatA = new THREE.Quaternion();
+    const quatB = new THREE.Quaternion();
+    for (const loop of analysis.chainLoops) {
+      const n = loop.links.length;
+      if (n < 2 || loop.totalLength <= 1e-6) continue;
+      const drivers =
+        loop.drivers && loop.drivers.length > 0
+          ? loop.drivers
+          : [{ modeId: loop.modeId, ratio: loop.driverRatio }];
+      let totalAngle = 0;
+      for (const d of drivers) {
+        totalAngle += (values[d.modeId] ?? 0) * d.ratio;
+      }
+      if (Math.abs(totalAngle) < 1e-9) continue;
+      const travel = totalAngle * loop.pitchRadius * loop.directionSign;
+
+      for (let i = 0; i < n; i++) {
+        const sRaw = (loop.arcLengths[i] + travel) % loop.totalLength;
+        const s = sRaw < 0 ? sRaw + loop.totalLength : sRaw;
+
+        // Find segment [segIdx, nextIdx] containing arc length s
+        let segIdx = 0;
+        while (segIdx + 1 < n && loop.arcLengths[segIdx + 1] <= s) {
+          segIdx++;
+        }
+        const nextIdx = (segIdx + 1) % n;
+        const sStart = loop.arcLengths[segIdx];
+        const sEnd = nextIdx === 0 ? loop.totalLength : loop.arcLengths[nextIdx];
+        const segLen = Math.max(1e-6, sEnd - sStart);
+        const t = Math.min(1, Math.max(0, (s - sStart) / segLen));
+
+        const linkA = loop.links[segIdx];
+        const linkB = loop.links[nextIdx];
+        const pose = poseOf(loop.links[i].partId);
+        if (!pose) continue;
+
+        posA.set(...linkA.position);
+        posB.set(...linkB.position);
+        pose.position.copy(posA).lerp(posB, t);
+
+        quatA.set(...linkA.quaternion);
+        quatB.set(...linkB.quaternion);
+        pose.quaternion.copy(quatA).slerp(quatB, t).normalize();
+      }
+    }
+  }
+
+  // Stage 6: analytical slider-crank constraint (piston 2851 slides along cylinder axis, rod 2852 tracks it)
+  if (analysis.sliderCranks && analysis.sliderCranks.length > 0) {
+    const cylAxis = new THREE.Vector3();
+    const pinRest = new THREE.Vector3();
+    const ballRest = new THREE.Vector3();
+    const rodRestPos = new THREE.Vector3();
+    const rodRestQuat = new THREE.Quaternion();
+    const rodRestQuatInv = new THREE.Quaternion();
+    const pinOffsetLocal = new THREE.Vector3();
+    const pinNow = new THREE.Vector3();
+    const dVec = new THREE.Vector3();
+    const ballNow = new THREE.Vector3();
+    const vRestDir = new THREE.Vector3();
+    const vCurDir = new THREE.Vector3();
+    const vNowDir = new THREE.Vector3();
+    const qAlign = new THREE.Quaternion();
+    const rodDeltaQ = new THREE.Quaternion();
+    const pinOffsetCur = new THREE.Vector3();
+
+    for (const sc of analysis.sliderCranks) {
+      const rodPose = poses.get(sc.rodPartId);
+      const restRod = rest.get(sc.rodPartId);
+      const restPiston = rest.get(sc.pistonPartId);
+      if (!rodPose || !restRod || !restPiston) continue;
+
+      cylAxis.set(...sc.cylinderAxis).normalize();
+      pinRest.set(...sc.crankPinRest);
+      ballRest.set(...sc.pistonBallRest);
+      const rodLen = pinRest.distanceTo(ballRest);
+      if (rodLen < 1e-4) continue;
+
+      rodRestPos.set(...restRod.position);
+      rodRestQuat.set(...restRod.quaternion);
+      rodRestQuatInv.copy(rodRestQuat).invert();
+
+      pinOffsetLocal.copy(pinRest).sub(rodRestPos).applyQuaternion(rodRestQuatInv);
+      pinNow.copy(pinOffsetLocal).applyQuaternion(rodPose.quaternion).add(rodPose.position);
+
+      dVec.copy(pinRest).sub(ballRest);
+      const sign = -dVec.dot(cylAxis) >= 0 ? 1 : -1;
+
+      dVec.copy(pinNow).sub(ballRest);
+      const dPar = dVec.dot(cylAxis);
+      const dPerp2 = dVec.lengthSq() - dPar * dPar;
+      const disc = Math.max(0, rodLen * rodLen - dPerp2);
+      const t = dPar + sign * Math.sqrt(disc);
+
+      const pistonPose = poseOf(sc.pistonPartId);
+      if (pistonPose) {
+        pistonPose.position.set(...restPiston.position).addScaledVector(cylAxis, t);
+        pistonPose.quaternion.set(...restPiston.quaternion);
+      }
+
+      ballNow.copy(ballRest).addScaledVector(cylAxis, t);
+      vRestDir.copy(ballRest).sub(pinRest).normalize();
+      rodDeltaQ.copy(rodPose.quaternion).multiply(rodRestQuatInv);
+      vCurDir.copy(vRestDir).applyQuaternion(rodDeltaQ).normalize();
+      vNowDir.copy(ballNow).sub(pinNow).normalize();
+
+      qAlign.setFromUnitVectors(vCurDir, vNowDir);
+      rodPose.quaternion.premultiply(qAlign).normalize();
+      pinOffsetCur.copy(pinOffsetLocal).applyQuaternion(rodPose.quaternion);
+      rodPose.position.copy(pinNow).sub(pinOffsetCur);
+    }
+  }
+
   return Array.from(poses, ([id, pose]) => ({
     id,
     position: [pose.position.x, pose.position.y, pose.position.z] as Vec3,

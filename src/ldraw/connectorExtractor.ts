@@ -198,10 +198,10 @@ interface PrimitiveSpec {
  * `inverted` is the BFC inversion parity: an axle perimeter drawn inverted is a hole.
  */
 function classifyPrimitive(base: string, inverted: boolean): PrimitiveSpec | null {
-  if (/^peghole\d?$/.test(base)) return { kind: 'pin_hole', axisIndex: 1, holeEnd: true };
+  if (/^peghole\d?$|^npeghol\d*$/.test(base)) return { kind: 'pin_hole', axisIndex: 1, holeEnd: true };
   if (base === 'beamhole' || /^connhol(e|2|3)$/.test(base)) return { kind: 'pin_hole', axisIndex: 1 };
   // "Axle Hole ... Perimeter" variants (reduced, semi-reduced, rounded) are always holes
-  if (/^(axlehole|axlehol[4567]|axl[234]hole|axl3hol6|axl[235]hol8)$/.test(base)) {
+  if (/^(axlehole|axlehol[0245679]|axl\d*hol\w*)$/.test(base)) {
     return { kind: 'axle_bore', axisIndex: 1 };
   }
   // The plain "Axle Perimeter" is the cross profile itself: a shaft, or a hole when inverted
@@ -214,7 +214,7 @@ function classifyPrimitive(base: string, inverted: boolean): PrimitiveSpec | nul
   if (/^confric\d*$/.test(base)) return { kind: 'pin_male', axisIndex: 1, friction: true };
   if (/^tooth/.test(base)) return { kind: 'tooth', axisIndex: 1 };
   if (base === 'joint8ball') return { kind: 'ball_stud', axisIndex: 1, radius: 8 };
-  if (/^joint8socket\d$/.test(base) || base === 'steerend') {
+  if (/^joint8socket\d$/.test(base) || base === 'steerend' || base === '2739as01') {
     return { kind: 'ball_socket', axisIndex: 1, radius: 8 };
   }
   if (/^stud(2|2a|a|el|6|6a|9|p01)?$/.test(base) || /^stud2?-logo\d?$/.test(base)) {
@@ -338,6 +338,15 @@ export function createConnectorExtractor(readFile: LDrawFileReader): ConnectorEx
     }
     if (spec.holeEnd) {
       out.holeEnds.push({ p: origin, d: norm(td(W, unit)) });
+      return;
+    }
+    if (baseName(refName) === 'axlehol0') {
+      out.segments.push({
+        kind: 'axle_bore',
+        a: tp(W, [0, 0, 0]),
+        b: tp(W, [0, 1, 0]),
+        source: 'primitive',
+      });
       return;
     }
 
@@ -722,6 +731,14 @@ function buildConnectors(
       stops: { neg: Boolean(s.collar), pos: false },
       source: 'primitive',
     });
+  }
+
+  if (/Steering Arm 3H with Towball Sockets/i.test(description)) {
+    raw.balls.push({ kind: 'ball_socket', p: [0, -20, 0], r: 8 });
+    raw.balls.push({ kind: 'ball_socket', p: [0, 20, 0], r: 8 });
+  }
+  if (/Technic Engine Piston/i.test(description)) {
+    raw.balls.push({ kind: 'ball_socket', p: [0, 0, 0], r: 8 });
   }
 
   const seenBalls: V3[] = [];

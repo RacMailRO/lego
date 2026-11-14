@@ -62,12 +62,35 @@ export interface MechanismAssembly {
   modes?: AssemblyMode[];
 }
 
+export interface ChainLoop {
+  id: string;
+  links: Array<{ partId: string; position: Vec3; quaternion: Quat }>;
+  arcLengths: number[];
+  totalLength: number;
+  modeId: string;
+  driverPartId: string;
+  driverRatio: number;
+  drivers?: Array<{ modeId: string; ratio: number }>;
+  pitchRadius: number;
+  directionSign: 1 | -1;
+}
+
+export interface SliderCrank {
+  rodPartId: string;
+  pistonPartId: string;
+  crankPinRest: Vec3;
+  pistonBallRest: Vec3;
+  cylinderAxis: Vec3;
+}
+
 export interface MechanismAnalysis {
   anchoredIds: Set<string>;
   movableIds: Set<string>;
   assemblies: MechanismAssembly[];
   assemblyByPartId: Map<string, MechanismAssembly>;
   mates?: Mate[];
+  chainLoops?: ChainLoop[];
+  sliderCranks?: SliderCrank[];
 }
 
 const tempBox = new THREE.Box3();
@@ -107,7 +130,7 @@ export function classifyKinematicRole(
     return 'hub';
   }
   if (
-    /gear|bevel|knob|32270|94925|32498|32198|6589|10928|3647|3648|3649|4019|6588|87407|18575|32072|44874|99009|99010/.test(
+    /gear|bevel|knob|32270|94925|32498|32198|6589|10928|3647|3648|3649|4019|6588|87407|18575|32072|44874|99010/.test(
       text
     )
   ) {

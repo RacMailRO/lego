@@ -1,16 +1,36 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import * as THREE from 'three';
-import { Lock, Unlock, Link2, Unlink, Box, FolderOpen } from 'lucide-react';
+import {
+  Lock,
+  Unlock,
+  Link2,
+  Unlink,
+  Box,
+  FolderOpen,
+  FolderPlus,
+  ChevronRight,
+  ChevronDown,
+  Eye,
+  EyeOff,
+  Network,
+  Pencil,
+} from 'lucide-react';
 import { TECHNIC_COLORS } from '../../core/constants';
 import { getPartDefinition } from '../../parts/library';
 import { useStudioStore } from '../../store/useStudioStore';
-import type { Quat, Vec3 } from '../../core/types';
+import type { GroupInstance, Quat, Vec3 } from '../../core/types';
+import { MechanismMapPanel } from '../viewport/MechanismMapPanel';
+import { ProblemsPanel } from './ProblemsPanel';
 
 export const InspectorPanel: React.FC = () => {
   const parts = useStudioStore((s) => s.parts);
   const groups = useStudioStore((s) => s.groups);
   const connections = useStudioStore((s) => s.connections);
   const selectedIds = useStudioStore((s) => s.selectedIds);
+  const hiddenPartIds = useStudioStore((s) => s.hiddenPartIds);
+  const editorMode = useStudioStore((s) => s.editorMode);
+  const previewSession = useStudioStore((s) => s.previewSession);
+  const problemsPanelOpen = useStudioStore((s) => s.problemsPanelOpen);
 
   const selectPart = useStudioStore((s) => s.selectPart);
   const setPartTransform = useStudioStore((s) => s.setPartTransform);
@@ -20,6 +40,24 @@ export const InspectorPanel: React.FC = () => {
   const removeConnection = useStudioStore((s) => s.removeConnection);
   const activePivotConnectionId = useStudioStore((s) => s.activePivotConnectionId);
   const setActivePivotConnectionId = useStudioStore((s) => s.setActivePivotConnectionId);
+  const groupSelection = useStudioStore((s) => s.groupSelection);
+  const selectGroup = useStudioStore((s) => s.selectGroup);
+  const renameGroup = useStudioStore((s) => s.renameGroup);
+  const setGroupParent = useStudioStore((s) => s.setGroupParent);
+  const movePartsToGroup = useStudioStore((s) => s.movePartsToGroup);
+  const autoGroupConnectedParts = useStudioStore((s) => s.autoGroupConnectedParts);
+  const togglePartVisibility = useStudioStore((s) => s.togglePartVisibility);
+  const hideSelectedParts = useStudioStore((s) => s.hideSelectedParts);
+  const showAllParts = useStudioStore((s) => s.showAllParts);
+  const toggleGroupVisibility = useStudioStore((s) => s.toggleGroupVisibility);
+
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [hierarchySearch, setHierarchySearch] = useState('');
+  const [showAllRootParts, setShowAllRootParts] = useState(false);
+
+  const hiddenSet = useMemo(() => new Set(hiddenPartIds), [hiddenPartIds]);
 
   const selectedParts = useMemo(
     () => parts.filter((p) => selectedIds.includes(p.id)),
@@ -260,55 +298,294 @@ export const InspectorPanel: React.FC = () => {
 
         {/* Scene Hierarchy */}
         <div className="pt-2 border-t border-neutral-800">
-          <div className="text-[11px] font-medium text-neutral-400 mb-1.5">
-            Ierarhie Scenă (<span className="text-amber-300 font-semibold">{parts.length} piese</span>, {groups.length} grupuri)
-          </div>
-          <div className="space-y-1 max-h-48 overflow-y-auto">
-            {groups.map((g) => {
-              const isSelected = g.partIds.some((pid) => selectedIds.includes(pid));
-              return (
+          <div className="flex items-center justify-between gap-1 mb-1.5">
+            <div className="text-[11px] font-medium text-neutral-400 truncate">
+              Ierarhie (<span className="text-amber-300 font-semibold">{parts.length}</span>, {groups.length} gr.)
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {selectedIds.length > 0 && (
                 <button
-                  key={g.id}
                   type="button"
-                  onClick={() => g.partIds[0] && selectPart(g.partIds[0], false)}
-                  className={`w-full flex items-center justify-between px-2 py-1 rounded text-left text-[11px] transition ${
-                    isSelected
-                      ? 'bg-blue-600/25 text-blue-300 border border-blue-500/40'
-                      : 'bg-[#15181d] text-neutral-300 hover:bg-[#242933]'
-                  }`}
+                  onClick={hideSelectedParts}
+                  className="p-1 rounded bg-[#15181d] hover:bg-neutral-700 text-neutral-300 transition"
+                  title="Ascunde selecția (H)"
+                  data-testid="hide-selected-btn"
                 >
-                  <span className="inline-flex items-center gap-1.5 truncate">
-                    <FolderOpen className="w-3 h-3 text-amber-400 shrink-0" />
-                    {g.name}
-                  </span>
-                  <span className="text-[10px] text-neutral-500">{g.partIds.length}</span>
+                  <EyeOff className="w-3 h-3" />
                 </button>
-              );
-            })}
+              )}
+              {hiddenPartIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={showAllParts}
+                  className="px-1.5 py-0.5 rounded bg-amber-600/25 hover:bg-amber-600/40 text-amber-300 text-[10px] font-medium transition inline-flex items-center gap-1"
+                  title="Arată toate piesele ascunse (Alt+H)"
+                  data-testid="show-all-parts-btn"
+                >
+                  <Eye className="w-3 h-3" />
+                  {hiddenPartIds.length}
+                </button>
+              )}
+              {selectedIds.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={groupSelection}
+                  className="p-1 rounded bg-blue-600/25 hover:bg-blue-600/40 text-blue-300 transition"
+                  title="Grupează piesele selectate (Ctrl+G)"
+                  data-testid="group-selection-btn"
+                >
+                  <FolderPlus className="w-3 h-3" />
+                </button>
+              )}
+              {parts.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={autoGroupConnectedParts}
+                  className="px-1.5 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 text-[10px] font-medium transition inline-flex items-center gap-1"
+                  title="Creează automat grupuri din piesele conectate / ansambluri"
+                  data-testid="auto-group-btn"
+                >
+                  <Network className="w-3 h-3" />
+                  Auto
+                </button>
+              )}
+            </div>
+          </div>
 
-            {parts
-              .filter((p) => !p.groupId)
-              .map((p) => {
+          {parts.length > 8 && (
+            <input
+              type="text"
+              value={hierarchySearch}
+              onChange={(e) => setHierarchySearch(e.target.value)}
+              placeholder="Caută piesă sau grup..."
+              className="w-full mb-1.5 px-2 py-1 rounded bg-[#15181d] border border-neutral-800 text-[11px] text-neutral-200 placeholder-neutral-500 focus:outline-none focus:border-blue-500/60"
+            />
+          )}
+
+          <div className="space-y-1 max-h-72 overflow-y-auto pr-0.5">
+            {(() => {
+              const q = hierarchySearch.trim().toLowerCase();
+              const renderPartRow = (p: (typeof parts)[number], depth: number) => {
                 const isSelected = selectedIds.includes(p.id);
+                const isHidden = hiddenSet.has(p.id);
                 return (
-                  <button
+                  <div
                     key={p.id}
-                    type="button"
-                    onClick={(e) => selectPart(p.id, e.shiftKey || e.ctrlKey)}
-                    className={`w-full flex items-center gap-1.5 px-2 py-1 rounded text-left text-[11px] transition ${
+                    style={{ paddingLeft: `${depth * 12 + 6}px` }}
+                    className={`group flex items-center justify-between gap-1 pr-1.5 py-1 rounded text-[11px] transition ${
                       isSelected
                         ? 'bg-blue-600/25 text-blue-300 border border-blue-500/40'
                         : 'bg-[#15181d] text-neutral-300 hover:bg-[#242933]'
-                    }`}
+                    } ${isHidden ? 'opacity-45' : ''}`}
                   >
-                    <Box className="w-3 h-3 text-neutral-500 shrink-0" />
-                    <span className="truncate">{p.name}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={(e) => selectPart(p.id, e.shiftKey || e.ctrlKey)}
+                      className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                    >
+                      <Box className="w-3 h-3 text-neutral-500 shrink-0" />
+                      <span className="truncate">{p.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        togglePartVisibility([p.id]);
+                      }}
+                      className={`p-0.5 rounded transition shrink-0 ${
+                        isHidden
+                          ? 'text-amber-400 hover:bg-neutral-700'
+                          : 'text-neutral-500 opacity-0 group-hover:opacity-100 hover:text-neutral-200 hover:bg-neutral-700'
+                      }`}
+                      title={isHidden ? 'Arată piesa' : 'Ascunde piesa'}
+                      data-testid={`toggle-part-vis-${p.id}`}
+                    >
+                      {isHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    </button>
+                  </div>
                 );
-              })}
+              };
+
+              const renderGroupNode = (g: GroupInstance, depth: number): React.ReactNode => {
+                const childGroups = groups.filter((cg) => (cg.parentId ?? null) === g.id);
+                const directParts = parts.filter((p) => p.groupId === g.id);
+                const filteredDirectParts = q
+                  ? directParts.filter((p) => p.name.toLowerCase().includes(q))
+                  : directParts;
+                const groupMatches = !q || g.name.toLowerCase().includes(q) || filteredDirectParts.length > 0;
+                if (!groupMatches && childGroups.length === 0) return null;
+
+                const isExpanded = q ? true : Boolean(expandedGroups[g.id]);
+                const allGroupPartIds = directParts.map((p) => p.id);
+                const isSelected = allGroupPartIds.some((pid) => selectedIds.includes(pid));
+                const allHidden =
+                  allGroupPartIds.length > 0 && allGroupPartIds.every((pid) => hiddenSet.has(pid));
+
+                return (
+                  <div key={g.id} className="space-y-0.5">
+                    <div
+                      style={{ paddingLeft: `${depth * 12 + 4}px` }}
+                      className={`group flex items-center justify-between gap-1 pr-1.5 py-1 rounded text-[11px] transition ${
+                        isSelected
+                          ? 'bg-blue-600/25 text-blue-300 border border-blue-500/40'
+                          : 'bg-[#15181d] text-neutral-300 hover:bg-[#242933]'
+                      } ${allHidden ? 'opacity-50' : ''}`}
+                    >
+                      <div className="flex items-center gap-1 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedGroups((prev) => ({ ...prev, [g.id]: !prev[g.id] }))
+                          }
+                          className="p-0.5 rounded hover:bg-neutral-700 text-neutral-400 shrink-0"
+                          title={isExpanded ? 'Restrânge grupul' : 'Extinde grupul'}
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="w-3 h-3" />
+                          ) : (
+                            <ChevronRight className="w-3 h-3" />
+                          )}
+                        </button>
+                        {renamingGroupId === g.id ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            value={renameValue}
+                            onChange={(e) => setRenameValue(e.target.value)}
+                            onBlur={() => {
+                              renameGroup(g.id, renameValue);
+                              setRenamingGroupId(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                renameGroup(g.id, renameValue);
+                                setRenamingGroupId(null);
+                              } else if (e.key === 'Escape') {
+                                setRenamingGroupId(null);
+                              }
+                            }}
+                            className="flex-1 min-w-0 px-1 py-0.5 rounded bg-neutral-900 border border-blue-500 text-[11px] text-neutral-100 focus:outline-none"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => selectGroup(g.id, e.shiftKey || e.ctrlKey)}
+                            onDoubleClick={() => {
+                              setRenamingGroupId(g.id);
+                              setRenameValue(g.name);
+                            }}
+                            className="inline-flex items-center gap-1.5 min-w-0 flex-1 text-left truncate"
+                            title={`${g.name} (Click: selectează tot grupul, Dublu-click: redenumește)`}
+                          >
+                            <FolderOpen className="w-3 h-3 text-amber-400 shrink-0" />
+                            <span className="truncate">{g.name}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {selectedIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => movePartsToGroup(selectedIds, g.id)}
+                            className="px-1 py-0.5 rounded text-[9px] text-emerald-300 opacity-0 group-hover:opacity-100 hover:bg-emerald-600/30 transition"
+                            title="Mută piesele selectate în acest grup"
+                          >
+                            +Mută
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingGroupId(g.id);
+                            setRenameValue(g.name);
+                          }}
+                          className="p-0.5 rounded text-neutral-500 opacity-0 group-hover:opacity-100 hover:text-neutral-200 hover:bg-neutral-700 transition"
+                          title="Redenumește grupul"
+                        >
+                          <Pencil className="w-2.5 h-2.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleGroupVisibility(g.id)}
+                          className={`p-0.5 rounded transition ${
+                            allHidden
+                              ? 'text-amber-400 hover:bg-neutral-700'
+                              : 'text-neutral-500 opacity-0 group-hover:opacity-100 hover:text-neutral-200 hover:bg-neutral-700'
+                          }`}
+                          title={allHidden ? 'Arată grupul' : 'Ascunde grupul'}
+                          data-testid={`toggle-group-vis-${g.id}`}
+                        >
+                          {allHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                        </button>
+                        <span className="text-[10px] text-neutral-500 pl-0.5">{directParts.length}</span>
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="space-y-0.5">
+                        {groups.length > 1 && (
+                          <div
+                            style={{ paddingLeft: `${(depth + 1) * 12 + 4}px` }}
+                            className="flex items-center gap-1 pr-1.5 py-0.5 text-[10px] text-neutral-500"
+                          >
+                            <span>Părinte:</span>
+                            <select
+                              value={g.parentId ?? ''}
+                              onChange={(e) => setGroupParent(g.id, e.target.value || null)}
+                              className="flex-1 min-w-0 bg-[#15181d] border border-neutral-800 rounded px-1 py-0.5 text-[10px] text-neutral-300"
+                            >
+                              <option value="">(Rădăcină)</option>
+                              {groups
+                                .filter((other) => other.id !== g.id)
+                                .map((other) => (
+                                  <option key={other.id} value={other.id}>
+                                    {other.name}
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+                        )}
+                        {childGroups.map((cg) => renderGroupNode(cg, depth + 1))}
+                        {filteredDirectParts.map((p) => renderPartRow(p, depth + 1))}
+                      </div>
+                    )}
+                  </div>
+                );
+              };
+
+              const rootGroups = groups.filter((g) => !g.parentId);
+              const rootParts = parts.filter((p) => !p.groupId);
+              const filteredRootParts = q
+                ? rootParts.filter((p) => p.name.toLowerCase().includes(q))
+                : rootParts;
+              const visibleRootParts =
+                showAllRootParts || q ? filteredRootParts : filteredRootParts.slice(0, 80);
+
+              return (
+                <>
+                  {rootGroups.map((g) => renderGroupNode(g, 0))}
+                  {visibleRootParts.map((p) => renderPartRow(p, 0))}
+                  {!q && !showAllRootParts && filteredRootParts.length > 80 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllRootParts(true)}
+                      className="w-full py-1 text-center text-[10px] text-blue-400 hover:text-blue-300"
+                    >
+                      Arată toate cele {filteredRootParts.length} piese negrupate…
+                    </button>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </div>
       </div>
+
+      {problemsPanelOpen && <ProblemsPanel />}
+      {editorMode === 'preview' && previewSession?.analysis && (
+        <MechanismMapPanel analysis={previewSession.analysis} />
+      )}
     </aside>
   );
 };

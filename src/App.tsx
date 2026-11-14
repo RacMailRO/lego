@@ -85,6 +85,12 @@ export function App() {
         state.clearMeasurePoints();
         return;
       }
+      if (!ctrl && e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        if (e.altKey) state.showAllParts();
+        else state.hideSelectedParts();
+        return;
+      }
 
       // Single-key tool shortcuts
       switch (e.key.toLowerCase()) {

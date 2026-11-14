@@ -14,12 +14,14 @@ import {
 } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { useStudioStore } from '../../store/useStudioStore';
+import { getPartDefinition } from '../../parts/library';
+import { getCachedLDrawGeometry } from '../../ldraw/ldrawLoader';
 import { PartMesh } from './PartMesh';
 import { InstancedPartsGroup } from './InstancedPartsGroup';
 import { TransformGizmo } from './TransformGizmo';
 import { ConnectorOverlay } from './ConnectorOverlay';
 import { SnapOverlay } from './SnapOverlay';
-import { MechanismMapPanel } from './MechanismMapPanel';
+import { CollisionXRayOverlay } from './CollisionXRayOverlay';
 
 const CameraController: React.FC<{
   orbitRef: React.RefObject<OrbitControlsImpl | null>;
@@ -152,6 +154,7 @@ export const Viewport3D: React.FC = () => {
   const isolatedAssemblyId = useStudioStore((s) => s.isolatedAssemblyId);
   const selectedIds = useStudioStore((s) => s.selectedIds);
   const hoveredId = useStudioStore((s) => s.hoveredId);
+  const hiddenPartIds = useStudioStore((s) => s.hiddenPartIds);
   const viewportTheme = useStudioStore((s) => s.viewportTheme);
   const modelLoadingProgress = useStudioStore((s) => s.modelLoadingProgress);
   const clearSelection = useStudioStore((s) => s.clearSelection);
@@ -170,29 +173,59 @@ export const Viewport3D: React.FC = () => {
   }, [editorMode, parts.length, syncPreviewSession]);
 
   const { instancedParts, interactiveParts } = useMemo(() => {
+    const hiddenSet = new Set(hiddenPartIds);
+    const visibleParts = hiddenSet.size > 0 ? parts.filter((p) => !hiddenSet.has(p.id)) : parts;
     if (editorMode === 'preview') {
       if (isolatedAssemblyId && mechanismAnalysis) {
         const asm = mechanismAnalysis.assemblies.find((a) => a.id === isolatedAssemblyId);
         if (asm) {
           const isoSet = new Set(asm.partIds);
           return {
-            instancedParts: parts.filter((p) => isoSet.has(p.id)),
+            instancedParts: visibleParts.filter((p) => isoSet.has(p.id)),
             interactiveParts: [] as typeof parts,
           };
         }
       }
-      return { instancedParts: parts, interactiveParts: [] as typeof parts };
+      return { instancedParts: visibleParts, interactiveParts: [] as typeof parts };
     }
     const activeSet = new Set(selectedIds);
     if (hoveredId) activeSet.add(hoveredId);
     const instanced: typeof parts = [];
     const interactive: typeof parts = [];
-    for (const p of parts) {
+    for (const p of visibleParts) {
       if (activeSet.has(p.id)) interactive.push(p);
       else instanced.push(p);
     }
     return { instancedParts: instanced, interactiveParts: interactive };
-  }, [parts, selectedIds, hoveredId, editorMode, isolatedAssemblyId, mechanismAnalysis]);
+  }, [parts, hiddenPartIds, selectedIds, hoveredId, editorMode, isolatedAssemblyId, mechanismAnalysis]);
+
+  const groundY = useMemo(() => {
+    if (parts.length === 0) return 0;
+    let minY = Infinity;
+    for (const p of parts) {
+      const def = getPartDefinition(p.partId);
+      const geom =
+        def?.geometrySpec.kind === 'ldraw'
+          ? getCachedLDrawGeometry(def.geometrySpec.ldrawId)
+          : null;
+      let hx = (def?.dimensions[0] ?? 1) * 0.5;
+      let hy = (def?.dimensions[1] ?? 1) * 0.5;
+      let hz = (def?.dimensions[2] ?? 1) * 0.5;
+      if (geom?.boundingBox) {
+        hx = (geom.boundingBox.max.x - geom.boundingBox.min.x) * 0.5;
+        hy = (geom.boundingBox.max.y - geom.boundingBox.min.y) * 0.5;
+        hz = (geom.boundingBox.max.z - geom.boundingBox.min.z) * 0.5;
+      }
+      const [qx, qy, qz, qw] = p.quaternion;
+      const ryx = Math.abs(2 * (qx * qy + qw * qz));
+      const ryy = Math.abs(1 - 2 * (qx * qx + qz * qz));
+      const ryz = Math.abs(2 * (qy * qz - qw * qx));
+      const halfWorldY = ryx * hx + ryy * hy + ryz * hz;
+      const bottom = p.position[1] - halfWorldY;
+      if (bottom < minY) minY = bottom;
+    }
+    return Number.isFinite(minY) ? minY : 0;
+  }, [parts]);
 
   return (
     <div className={`relative w-full h-full select-none ${isLight ? 'bg-[#eef2f6]' : 'bg-[#181b20]'}`}>
@@ -254,7 +287,7 @@ export const Viewport3D: React.FC = () => {
 
         {/* Modular 1-Stud Pitch Grid */}
         <Grid
-          position={[0, -0.01, 0]}
+          position={[0, groundY - 0.01, 0]}
           args={[60, 60]}
           cellSize={1}
           cellThickness={0.6}
@@ -268,7 +301,7 @@ export const Viewport3D: React.FC = () => {
         />
 
         <ContactShadows
-          position={[0, -0.005, 0]}
+          position={[0, groundY - 0.005, 0]}
           opacity={0.35}
           scale={36}
           blur={1.8}
@@ -297,6 +330,7 @@ export const Viewport3D: React.FC = () => {
         <SnapOverlay />
         <ConnectorOverlay />
         <MeasureOverlay />
+        <CollisionXRayOverlay />
         {editorMode === 'edit' && (
           <TransformGizmo orbitRef={orbitRef} isGizmoDraggingRef={isGizmoDraggingRef} />
         )}
@@ -310,17 +344,14 @@ export const Viewport3D: React.FC = () => {
       </Canvas>
 
       {editorMode === 'preview' && parts.length > 0 && (
-        <>
-          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-10">
-            <div className="rounded-full bg-emerald-950/85 border border-emerald-500/40 px-3.5 py-1 text-xs text-emerald-200 shadow-lg backdrop-blur-sm flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              {activeMechanismLabel
-                ? `Simulare activă: ${activeMechanismLabel}`
-                : 'Mod Preview — trage de piesele mobile sau izolează un ansamblu'}
-            </div>
+        <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-10">
+          <div className="rounded-full bg-emerald-950/85 border border-emerald-500/40 px-3.5 py-1 text-xs text-emerald-200 shadow-lg backdrop-blur-sm flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            {activeMechanismLabel
+              ? `Simulare activă: ${activeMechanismLabel}`
+              : 'Mod Preview — trage de piesele mobile sau izolează un ansamblu'}
           </div>
-          {mechanismAnalysis && <MechanismMapPanel analysis={mechanismAnalysis} />}
-        </>
+        </div>
       )}
 
       {modelLoadingProgress && (

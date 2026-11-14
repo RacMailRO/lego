@@ -211,9 +211,13 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
     let gesture: 'slide' | 'rotate' | null = isSlidingPart ? null : 'rotate';
     onKinematicDragStart?.(isSlidingPart ? 'Ax culisant (glisare / rotire)' : picked!.mode.name);
 
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
+    let rafId = 0;
+    let pendingDx = 0;
+    let pendingDy = 0;
+    const flushMove = () => {
+      rafId = 0;
+      const dx = pendingDx;
+      const dy = pendingDy;
       if (!gesture && Math.hypot(dx, dy) > 4) {
         const along0 = Math.abs(dx * ux + dy * uy);
         const perp0 = Math.abs(dx * -uy + dy * ux);
@@ -229,7 +233,18 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
           .setPreviewModeValue(picked.mode.id, startValue + (perp * 0.015) / picked.ratio);
       }
     };
+    const onMove = (ev: PointerEvent) => {
+      pendingDx = ev.clientX - startX;
+      pendingDy = ev.clientY - startY;
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(flushMove);
+      }
+    };
     const onUp = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        flushMove();
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       onKinematicDragEnd?.();

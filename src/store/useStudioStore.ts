@@ -23,6 +23,8 @@ import {
   buildCollisionContext,
   detectPoseCollisions,
   findMotionLimits,
+  probeBoundaryCollisions,
+  type BoundaryCollisionProbe,
   type CollisionContext,
   type MotionLimits,
 } from '../simulation/collision';
@@ -77,6 +79,7 @@ export interface StudioState {
   // Selection & Clipboard
   selectedIds: string[];
   hoveredId: string | null;
+  hiddenPartIds: string[];
   clipboard: SceneSnapshot | null;
 
   // Editor Tools & Settings
@@ -90,6 +93,12 @@ export interface StudioState {
   previewSession: PreviewSession | null;
   /** Current value of each motion, keyed by mode id (radians, or studs for sliding motions) */
   previewModeValues: Record<string, number>;
+  /** Exact colliding parts & ghost pose when a simulation motion hits a collision or limit */
+  previewCollisionDebug: BoundaryCollisionProbe | null;
+  previewCollisionCount: number;
+  /** X-Ray highlight for a selected overlap pair or unconnected part in the Problems panel */
+  inspectedIssue: { movingIds: string[]; obstacleIds: string[] } | null;
+  problemsPanelOpen: boolean;
   motorPlaying: boolean;
   motorRpm: number;
   gearboxSlideX: number;
@@ -128,6 +137,8 @@ export interface StudioState {
   stepMotors: (dtSec: number) => void;
   setGearboxSlideX: (slideX: number) => void;
   autoResolveOverlaps: () => void;
+  setInspectedIssue: (issue: { movingIds: string[]; obstacleIds: string[] } | null) => void;
+  setProblemsPanelOpen: (open: boolean) => void;
   setIsolatedAssemblyId: (id: string | null) => void;
   setActiveTool: (tool: ToolMode) => void;
   applyKinematicTransforms: (
@@ -170,9 +181,18 @@ export interface StudioState {
   removeConnection: (connectionId: string) => void;
   pruneConnections: () => void;
 
-  // Groups, Copy/Paste, Duplicate, Mirror
+  // Groups, Visibility, Copy/Paste, Duplicate, Mirror
   groupSelection: () => void;
   ungroupSelection: () => void;
+  selectGroup: (groupId: string, additive?: boolean) => void;
+  renameGroup: (groupId: string, name: string) => void;
+  setGroupParent: (groupId: string, parentId: string | null) => void;
+  movePartsToGroup: (partIds: string[], targetGroupId: string | null) => void;
+  autoGroupConnectedParts: () => void;
+  togglePartVisibility: (partIds: string[]) => void;
+  hideSelectedParts: () => void;
+  showAllParts: () => void;
+  toggleGroupVisibility: (groupId: string) => void;
   copySelection: () => void;
   pasteClipboard: () => void;
   duplicateSelection: () => void;
@@ -195,6 +215,8 @@ export interface PreviewSession {
   analysis: MechanismAnalysis;
   collisionContext: CollisionContext;
   modeLimits: Map<string, MotionLimits>;
+  modeBaselineOverlaps: Map<string, Set<string> | undefined>;
+  boundaryProbeCache: Map<string, BoundaryCollisionProbe | null>;
   partCount: number;
   gearboxBaseX: Record<string, number>;
 }
@@ -227,6 +249,8 @@ function buildPreviewSession(parts: PartInstance[], connections: Connection[]): 
     analysis,
     collisionContext: buildCollisionContext(parts, analysis.mates ?? [], { checkRestOverlaps: false }),
     modeLimits: new Map(),
+    modeBaselineOverlaps: new Map(),
+    boundaryProbeCache: new Map(),
     partCount: parts.length,
     gearboxBaseX,
   };
@@ -248,12 +272,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   selectedIds: [],
   hoveredId: null,
+  hiddenPartIds: [],
   clipboard: null,
 
   editorMode: 'edit',
   isolatedAssemblyId: null,
   previewSession: null,
   previewModeValues: {},
+  previewCollisionDebug: null,
+  previewCollisionCount: 0,
+  inspectedIssue: null,
+  problemsPanelOpen: false,
   motorPlaying: true,
   motorRpm: 60,
   gearboxSlideX: 0,
@@ -270,7 +299,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   viewportTheme: 'dark',
   activeSnapCandidate: null,
 
-  favoritePartIds: ['beam-5m', 'pin-2m', 'axle-4m'],
+  favoritePartIds: ['ldraw-32316', 'ldraw-2780', 'ldraw-3705'],
   recentPartIds: [],
 
   measurePoints: [],
@@ -293,6 +322,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         parts,
         previewSession: mode === 'preview' ? buildPreviewSession(parts, s.connections) : null,
         previewModeValues: {},
+        previewCollisionDebug: null,
+        previewCollisionCount: 0,
         motorRpm: firstMotor?.mechanical?.rpm ?? s.motorRpm,
         gearboxSlideX: 0,
         isolatedAssemblyId: mode === 'edit' ? null : s.isolatedAssemblyId,
@@ -310,6 +341,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       return {
         previewSession: buildPreviewSession(s.parts, s.connections),
         previewModeValues: {},
+        previewCollisionDebug: null,
+        previewCollisionCount: 0,
         motorRpm: firstMotor?.mechanical?.rpm ?? s.motorRpm,
         gearboxSlideX: 0,
         isolatedAssemblyId: null,
@@ -323,12 +356,80 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       let clamped = value;
       if (limits.boundedNeg && clamped < limits.minRad) clamped = limits.minRad;
       if (limits.boundedPos && clamped > limits.maxRad) clamped = limits.maxRad;
+
+      const atNeg = limits.boundedNeg && value <= limits.minRad + 0.02;
+      const atPos = limits.boundedPos && value >= limits.maxRad - 0.02;
+      const prevClamped = s.previewModeValues[modeId] ?? 0;
+      if (Math.abs(clamped - prevClamped) < 1e-6) {
+        if (atNeg && session.boundaryProbeCache.has(`${modeId}:-1`) && s.previewCollisionDebug) return s;
+        if (atPos && session.boundaryProbeCache.has(`${modeId}:1`) && s.previewCollisionDebug) return s;
+        if (!atNeg && !atPos && s.previewCollisionDebug === null) return s;
+      }
+
       const previewModeValues = { ...s.previewModeValues, [modeId]: clamped };
-      const updates = new Map(
-        composePreviewPoses(session.analysis, session.rest, previewModeValues).map((u) => [u.id, u])
+      const composed = composePreviewPoses(session.analysis, session.rest, previewModeValues);
+      const updates = new Map(composed.map((u) => [u.id, u]));
+
+      let previewCollisionDebug: BoundaryCollisionProbe | null = null;
+      let previewCollisionCount = 0;
+
+      const hasOtherActiveModes = Object.entries(s.previewModeValues).some(
+        ([k, v]) => k !== modeId && Math.abs(v) > 1e-4
       );
+      const evaluateMode = (angleRad: number) =>
+        composePreviewPoses(session.analysis, session.rest, { ...s.previewModeValues, [modeId]: angleRad });
+
+      if (hasOtherActiveModes) {
+        if (!session.modeBaselineOverlaps.has(modeId)) {
+          const baselineRes = detectPoseCollisions(
+            evaluateMode(0),
+            session.restParts,
+            session.collisionContext,
+            session.analysis.anchoredIds
+          );
+          session.modeBaselineOverlaps.set(modeId, baselineRes.collidingPairs);
+        }
+        const curRes = detectPoseCollisions(
+          composed,
+          session.restParts,
+          session.collisionContext,
+          session.analysis.anchoredIds,
+          session.modeBaselineOverlaps.get(modeId)
+        );
+        previewCollisionCount = curRes.count;
+        if (curRes.count > 0 && curRes.movingCollidingIds && curRes.obstacleCollidingIds) {
+          previewCollisionDebug = {
+            movingIds: Array.from(curRes.movingCollidingIds),
+            obstacleIds: Array.from(curRes.obstacleCollidingIds),
+            ghostUpdates: [],
+          };
+        }
+      }
+
+      if (!previewCollisionDebug && (atNeg || atPos)) {
+        const dir: 1 | -1 = atNeg ? -1 : 1;
+        const boundaryRad = atNeg ? limits.minRad : limits.maxRad;
+        const cacheKey = `${modeId}:${dir}`;
+        if (!session.boundaryProbeCache.has(cacheKey)) {
+          session.boundaryProbeCache.set(
+            cacheKey,
+            probeBoundaryCollisions(
+              evaluateMode,
+              boundaryRad,
+              dir,
+              session.restParts,
+              session.collisionContext,
+              session.analysis.anchoredIds
+            )
+          );
+        }
+        previewCollisionDebug = session.boundaryProbeCache.get(cacheKey) ?? null;
+      }
+
       return {
         previewModeValues,
+        previewCollisionDebug,
+        previewCollisionCount,
         parts: s.parts.map((p) => {
           const u = updates.get(p.id);
           return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
@@ -341,6 +442,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       if (!session) return s;
       return {
         previewModeValues: {},
+        previewCollisionDebug: null,
+        previewCollisionCount: 0,
         parts: s.parts.map((p) => {
           const rest = session.rest.get(p.id);
           return rest ? { ...p, position: rest.position, quaternion: rest.quaternion } : p;
@@ -422,7 +525,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         session.collisionContext,
         session.analysis.anchoredIds
       );
-      if (col.count > 0) return s;
+      if (col.count > 0) {
+        const movingIds = col.movingCollidingIds ? Array.from(col.movingCollidingIds) : [];
+        const obstacleIds = col.obstacleCollidingIds ? Array.from(col.obstacleCollidingIds) : [];
+        const movingSet = col.movingCollidingIds ?? new Set<string>();
+        return {
+          previewCollisionDebug: {
+            movingIds,
+            obstacleIds,
+            ghostUpdates: slidingUpdates.filter((u) => movingSet.has(u.id)),
+          },
+        };
+      }
 
       const nextSession = buildPreviewSession(shiftedRestParts, s.connections);
       // Preserve the original rest X positions so subsequent slides remain absolute
@@ -433,6 +547,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       );
       return {
         gearboxSlideX: clamped,
+        previewCollisionDebug: null,
         previewSession: nextSession,
         parts: shiftedRestParts.map((p) => {
           const u = updates.get(p.id);
@@ -454,15 +569,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         );
         return {
           previewSession: nextSession,
+          previewCollisionDebug: null,
           parts: resolved.map((p) => {
             const u = updates.get(p.id);
             return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
           }),
         };
       }
-      return { parts: resolved };
+      return { parts: resolved, previewCollisionDebug: null };
     }),
   setIsolatedAssemblyId: (id) => set({ isolatedAssemblyId: id }),
+  setInspectedIssue: (issue) => set({ inspectedIssue: issue }),
+  setProblemsPanelOpen: (open) => set({ problemsPanelOpen: open }),
   setActiveTool: (tool) => set({ activeTool: tool, measurePoints: [] }),
   applyKinematicTransforms: (updates) =>
     set((s) => {
@@ -863,6 +981,231 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     });
   },
 
+  selectGroup: (groupId, additive = false) => {
+    const s = get();
+    const collectGroupPartIds = (gid: string): string[] => {
+      const g = s.groups.find((gr) => gr.id === gid);
+      const direct = g ? g.partIds : [];
+      const childIds = s.groups.filter((gr) => gr.parentId === gid).flatMap((c) => collectGroupPartIds(c.id));
+      return [...direct, ...childIds];
+    };
+    const hiddenSet = new Set(s.hiddenPartIds);
+    const ids = collectGroupPartIds(groupId).filter((id) => !hiddenSet.has(id));
+    if (ids.length === 0) return;
+    if (additive) {
+      const merged = Array.from(new Set([...s.selectedIds, ...ids]));
+      set({ selectedIds: merged });
+    } else {
+      set({ selectedIds: ids });
+    }
+  },
+
+  renameGroup: (groupId, name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    set((s) => ({
+      groups: s.groups.map((g) => (g.id === groupId ? { ...g, name: trimmed } : g)),
+      isDirty: true,
+    }));
+  },
+
+  setGroupParent: (groupId, parentId) => {
+    const s = get();
+    if (groupId === parentId) return;
+    // Prevent cycles: parentId cannot be a descendant of groupId
+    let cur = parentId;
+    while (cur) {
+      if (cur === groupId) return;
+      cur = s.groups.find((g) => g.id === cur)?.parentId ?? null;
+    }
+    s.pushHistory();
+    set({
+      groups: s.groups.map((g) => (g.id === groupId ? { ...g, parentId } : g)),
+      isDirty: true,
+    });
+  },
+
+  movePartsToGroup: (partIds, targetGroupId) => {
+    const s = get();
+    if (partIds.length === 0) return;
+    s.pushHistory();
+    const moveSet = new Set(partIds);
+    const updatedGroups = s.groups.map((g) => {
+      const filtered = g.partIds.filter((pid) => !moveSet.has(pid));
+      if (targetGroupId && g.id === targetGroupId) {
+        return { ...g, partIds: Array.from(new Set([...filtered, ...partIds])) };
+      }
+      return { ...g, partIds: filtered };
+    });
+    set({
+      parts: s.parts.map((p) => (moveSet.has(p.id) ? { ...p, groupId: targetGroupId } : p)),
+      groups: updatedGroups,
+      isDirty: true,
+    });
+  },
+
+  autoGroupConnectedParts: () => {
+    const s = get();
+    if (s.parts.length < 2) return;
+    s.pushHistory();
+
+    const analysis = analyzeMechanisms(s.parts, s.connections);
+    const adj = new Map<string, Set<string>>();
+    for (const p of s.parts) adj.set(p.id, new Set());
+    for (const c of s.connections) {
+      adj.get(c.partAId)?.add(c.partBId);
+      adj.get(c.partBId)?.add(c.partAId);
+    }
+    for (const m of analysis.mates ?? []) {
+      adj.get(m.partAId)?.add(m.partBId);
+      adj.get(m.partBId)?.add(m.partAId);
+    }
+
+    const visited = new Set<string>();
+    const components: string[][] = [];
+    for (const p of s.parts) {
+      if (visited.has(p.id)) continue;
+      const comp: string[] = [];
+      const queue = [p.id];
+      visited.add(p.id);
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        comp.push(cur);
+        for (const nb of adj.get(cur) ?? []) {
+          if (!visited.has(nb)) {
+            visited.add(nb);
+            queue.push(nb);
+          }
+        }
+      }
+      components.push(comp);
+    }
+
+    const newGroups: GroupInstance[] = [];
+    const partToGroup = new Map<string, string>();
+    const multiPartComps = components.filter((c) => c.length >= 2);
+
+    if (multiPartComps.length === 1 && analysis.assemblies.length > 0) {
+      // Single connected model: create groups per mobile mechanism assembly + fixed chassis
+      const assigned = new Set<string>();
+      for (const asm of analysis.assemblies) {
+        const gid = crypto.randomUUID();
+        const ids = asm.partIds.filter((id) => !assigned.has(id));
+        if (ids.length === 0) continue;
+        ids.forEach((id) => {
+          assigned.add(id);
+          partToGroup.set(id, gid);
+        });
+        newGroups.push({ id: gid, name: asm.name, partIds: ids, parentId: null });
+      }
+      const remaining = multiPartComps[0].filter((id) => !assigned.has(id));
+      if (remaining.length > 0) {
+        const chassisId = crypto.randomUUID();
+        remaining.forEach((id) => partToGroup.set(id, chassisId));
+        newGroups.push({
+          id: chassisId,
+          name: 'Șasiu / Structură fixă',
+          partIds: remaining,
+          parentId: null,
+        });
+      }
+    } else {
+      let idx = 1;
+      for (const comp of multiPartComps) {
+        const compSet = new Set(comp);
+        const subAsms = analysis.assemblies.filter((a) => a.partIds.some((id) => compSet.has(id)));
+        const rootId = crypto.randomUUID();
+        if (subAsms.length > 0) {
+          const assigned = new Set<string>();
+          newGroups.push({
+            id: rootId,
+            name: `Ansamblu conectat ${idx++}`,
+            partIds: [],
+            parentId: null,
+          });
+          for (const asm of subAsms) {
+            const ids = asm.partIds.filter((id) => compSet.has(id) && !assigned.has(id));
+            if (ids.length === 0) continue;
+            const sgid = crypto.randomUUID();
+            ids.forEach((id) => {
+              assigned.add(id);
+              partToGroup.set(id, sgid);
+            });
+            newGroups.push({ id: sgid, name: asm.name, partIds: ids, parentId: rootId });
+          }
+          const rest = comp.filter((id) => !assigned.has(id));
+          rest.forEach((id) => partToGroup.set(id, rootId));
+          const root = newGroups.find((g) => g.id === rootId);
+          if (root) root.partIds = rest;
+        } else {
+          comp.forEach((id) => partToGroup.set(id, rootId));
+          newGroups.push({
+            id: rootId,
+            name: `Grup conectat ${idx++}`,
+            partIds: comp,
+            parentId: null,
+          });
+        }
+      }
+    }
+
+    set({
+      groups: newGroups,
+      parts: s.parts.map((p) => ({ ...p, groupId: partToGroup.get(p.id) ?? null })),
+      isDirty: true,
+    });
+  },
+
+  togglePartVisibility: (partIds) =>
+    set((s) => {
+      if (partIds.length === 0) return s;
+      const hidden = new Set(s.hiddenPartIds);
+      const anyVisible = partIds.some((id) => !hidden.has(id));
+      for (const id of partIds) {
+        if (anyVisible) hidden.add(id);
+        else hidden.delete(id);
+      }
+      return {
+        hiddenPartIds: Array.from(hidden),
+        selectedIds: anyVisible ? s.selectedIds.filter((id) => !hidden.has(id)) : s.selectedIds,
+      };
+    }),
+
+  hideSelectedParts: () =>
+    set((s) => {
+      if (s.selectedIds.length === 0) return s;
+      const hidden = new Set(s.hiddenPartIds);
+      s.selectedIds.forEach((id) => hidden.add(id));
+      return {
+        hiddenPartIds: Array.from(hidden),
+        selectedIds: [],
+      };
+    }),
+
+  showAllParts: () => set({ hiddenPartIds: [] }),
+
+  toggleGroupVisibility: (groupId) =>
+    set((s) => {
+      const collect = (gid: string): string[] => {
+        const g = s.groups.find((gr) => gr.id === gid);
+        const direct = g ? g.partIds : [];
+        const children = s.groups.filter((gr) => gr.parentId === gid).flatMap((c) => collect(c.id));
+        return [...direct, ...children];
+      };
+      const ids = collect(groupId);
+      if (ids.length === 0) return s;
+      const hidden = new Set(s.hiddenPartIds);
+      const anyVisible = ids.some((id) => !hidden.has(id));
+      for (const id of ids) {
+        if (anyVisible) hidden.add(id);
+        else hidden.delete(id);
+      }
+      return {
+        hiddenPartIds: Array.from(hidden),
+        selectedIds: anyVisible ? s.selectedIds.filter((id) => !hidden.has(id)) : s.selectedIds,
+      };
+    }),
+
   copySelection: () => {
     const s = get();
     if (s.selectedIds.length === 0) return;
@@ -1057,6 +1400,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       past: [],
       future: [],
       selectedIds: [],
+      hiddenPartIds: [],
       activeSnapCandidate: null,
       measurePoints: [],
     });
@@ -1112,6 +1456,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       past: [],
       future: [],
       selectedIds: [],
+      hiddenPartIds: [],
       activeSnapCandidate: null,
       measurePoints: [],
     });

@@ -23,7 +23,7 @@ export type JointType =
   /** Meshing teeth: couples the motion of two gears (or a pinion and a rack). */
   | 'gear';
 
-export type GearMeshKind = 'parallel' | 'perpendicular' | 'worm' | 'rack';
+export type GearMeshKind = 'parallel' | 'perpendicular' | 'worm' | 'rack' | 'chain';
 
 export interface MatePart {
   id: string;

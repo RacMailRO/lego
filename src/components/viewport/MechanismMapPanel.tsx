@@ -2,8 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Eye, EyeOff, Cog, Lock, Move, AlertTriangle, CheckCircle2, RotateCcw, Play, Pause, Zap } from 'lucide-react';
 import { getPreviewModeLimits, useStudioStore } from '../../store/useStudioStore';
 import { type MechanismAnalysis } from '../../simulation/mechanismGraph';
-import { detectPoseCollisions } from '../../simulation/collision';
 import { getAssemblyModes } from '../../simulation/kinematicSolver';
+import { getPartDefinition } from '../../parts/library';
 
 interface MechanismMapPanelProps {
   analysis: MechanismAnalysis;
@@ -24,7 +24,22 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
   const setMotorRpm = useStudioStore((s) => s.setMotorRpm);
   const setGearboxSlideX = useStudioStore((s) => s.setGearboxSlideX);
   const autoResolveOverlaps = useStudioStore((s) => s.autoResolveOverlaps);
+  const previewCollisionDebug = useStudioStore((s) => s.previewCollisionDebug);
+  const collisionCount = useStudioStore((s) => s.previewCollisionCount);
   const restOverlapCount = previewSession?.collisionContext.restOverlaps.size ?? 0;
+
+  const collisionDebugNames = useMemo(() => {
+    if (!previewCollisionDebug) return null;
+    const partMap = new Map(parts.map((p) => [p.id, p]));
+    const labelFor = (id: string) => {
+      const p = partMap.get(id);
+      if (!p) return id;
+      return getPartDefinition(p.partId)?.name ?? p.partId;
+    };
+    const moving = Array.from(new Set(previewCollisionDebug.movingIds.map(labelFor)));
+    const obstacle = Array.from(new Set(previewCollisionDebug.obstacleIds.map(labelFor)));
+    return { moving, obstacle };
+  }, [previewCollisionDebug, parts]);
 
   const hasMotor = useMemo(
     () => parts.some((p) => p.partId === 'motor-m' || p.mechanical?.rpm !== undefined),
@@ -66,24 +81,9 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
   const valueDeg = activeMode ? Math.round(((modeValues[activeMode.id] ?? 0) * 180) / Math.PI) : 0;
   const anyDisplaced = Object.values(modeValues).some((v) => v !== 0);
 
-  // Exact OBB collisions of the parts currently displaced by the active motion against the fixed base
-  const collisionCount = useMemo(() => {
-    if (!activeMode || !previewSession || (modeValues[activeMode.id] ?? 0) === 0) return 0;
-    const moved = new Set(activeMode.members.map((m) => m.partId));
-    const updates = parts
-      .filter((p) => moved.has(p.id))
-      .map((p) => ({ id: p.id, position: p.position, quaternion: p.quaternion }));
-    return detectPoseCollisions(
-      updates,
-      previewSession.restParts,
-      previewSession.collisionContext,
-      analysis.anchoredIds
-    ).count;
-  }, [activeMode, modeValues, parts, previewSession, analysis.anchoredIds]);
-
   return (
-    <div className="absolute top-14 left-3 z-10 w-72 max-h-[70vh] flex flex-col rounded-lg bg-[#15181d]/92 border border-neutral-700/70 shadow-xl backdrop-blur-md text-xs text-neutral-200 overflow-hidden">
-      <div className="px-3 py-2 border-b border-neutral-800 flex items-center justify-between bg-[#1b1f26]/90">
+    <div className="border-t border-neutral-800 flex flex-col max-h-[45vh] bg-[#15181d] text-xs text-neutral-200 overflow-hidden shrink-0">
+      <div className="px-3 py-2 border-b border-neutral-800 flex items-center justify-between bg-[#1b1f26]">
         <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
           <Cog className="w-3.5 h-3.5" />
           <span>Harta Mecanisme (DOF)</span>
@@ -307,6 +307,20 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
               </span>
             )}
           </div>
+          {collisionDebugNames && (
+            <div
+              className="rounded border border-orange-500/40 bg-orange-950/30 px-2 py-1 text-[10px] space-y-0.5"
+              data-testid="collision-xray-legend"
+            >
+              <div className="font-semibold text-orange-300">X-Ray coliziune activ:</div>
+              <div className="text-amber-200 truncate" title={collisionDebugNames.moving.join(', ')}>
+                Mobil (portocaliu): {collisionDebugNames.moving.join(', ')}
+              </div>
+              <div className="text-red-300 truncate" title={collisionDebugNames.obstacle.join(', ')}>
+                Obstacol (roșu): {collisionDebugNames.obstacle.join(', ')}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

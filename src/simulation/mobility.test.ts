@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { composePreviewPoses } from './kinematicSolver';
 import type { JointType, Mate } from './mateDetector';
+import type { MechanismAnalysis } from './mechanismGraph';
 import { analyzeMobility, type Mechanism, type MobilityPart } from './mobility';
 
 type V3 = [number, number, number];
@@ -334,5 +336,115 @@ describe('analyzeMobility: gears', () => {
       [true, false],
       [false, true],
     ]);
+  });
+
+  it('chain loop: advances links along closed polyline proportionally to sprocket angle', () => {
+    const idQ = [0, 0, 0, 1] as const;
+    const links = [
+      { partId: 'c0', position: [0, 0, 0] as V3, quaternion: [...idQ] as [number, number, number, number] },
+      { partId: 'c1', position: [1, 0, 0] as V3, quaternion: [...idQ] as [number, number, number, number] },
+      { partId: 'c2', position: [1, 1, 0] as V3, quaternion: [...idQ] as [number, number, number, number] },
+      { partId: 'c3', position: [0, 1, 0] as V3, quaternion: [...idQ] as [number, number, number, number] },
+    ];
+    const rest = new Map(links.map((l) => [l.partId, { position: l.position, quaternion: l.quaternion }]));
+    const analysis: MechanismAnalysis = {
+      anchoredIds: new Set(),
+      movableIds: new Set(links.map((l) => l.partId)),
+      assemblies: [],
+      assemblyByPartId: new Map(),
+      chainLoops: [
+        {
+          id: 'chain-1',
+          links,
+          arcLengths: [0, 1, 2, 3],
+          totalLength: 4,
+          modeId: 'mode-sprocket',
+          driverPartId: 'sprocket',
+          driverRatio: 1,
+          pitchRadius: 1,
+          directionSign: 1,
+        },
+      ],
+    };
+
+    const poses = composePreviewPoses(analysis, rest, { 'mode-sprocket': 1 });
+    const byId = new Map(poses.map((p) => [p.id, p]));
+    expect(byId.get('c0')?.position).toEqual([1, 0, 0]);
+    expect(byId.get('c1')?.position).toEqual([1, 1, 0]);
+    expect(byId.get('c2')?.position).toEqual([0, 1, 0]);
+    expect(byId.get('c3')?.position).toEqual([0, 0, 0]);
+
+    // Multi-mode driver summation: driving via a secondary mode in `drivers` also advances the chain
+    analysis.chainLoops![0].drivers = [
+      { modeId: 'mode-sprocket', ratio: 1 },
+      { modeId: 'mode-crank', ratio: 2 },
+    ];
+    const poses2 = composePreviewPoses(analysis, rest, { 'mode-crank': 1 });
+    const byId2 = new Map(poses2.map((p) => [p.id, p]));
+    expect(byId2.get('c0')?.position).toEqual([1, 1, 0]);
+    expect(byId2.get('c1')?.position).toEqual([0, 1, 0]);
+  });
+
+  it('chain coupling mate: two sprockets rotate in the same direction', () => {
+    const result = analyzeMobility(
+      [frame, part('s1', [0, 0, 0], { weight: 2 }), part('s2', [0, 0, 5])],
+      [
+        mate('revolute', 's1', 'frame', [0, 0, 0], X),
+        mate('revolute', 's2', 'frame', [0, 0, 5], X),
+        mate('gear', 's1', 's2', [0, 0, 0], X, { kind: 'chain', teethA: 16, teethB: 16, tangent: X }),
+      ]
+    );
+    expect(result.dof).toBe(1);
+    const mech = result.mechanisms[0];
+    expect(signedRatio(mech, 's2', X) / signedRatio(mech, 's1', X)).toBeCloseTo(1);
+  });
+
+  it('slider-crank: piston slides along cylinder axis and rod stays attached', () => {
+    const idQ = [0, 0, 0, 1] as [number, number, number, number];
+    const rest = new Map([
+      ['rod', { position: [0, 1, 0] as V3, quaternion: [...idQ] as [number, number, number, number] }],
+      ['piston', { position: [0, 2, 0] as V3, quaternion: [...idQ] as [number, number, number, number] }],
+    ]);
+    const analysis: MechanismAnalysis = {
+      anchoredIds: new Set(),
+      movableIds: new Set(['rod', 'piston']),
+      assemblies: [
+        {
+          id: 'asm-crank',
+          name: 'Crank',
+          kind: 'hinge',
+          partIds: ['rod', 'piston'],
+          members: [{ partId: 'rod', mode: 'rotate', axis: X, pivot: [0, 0, 0], ratio: 1 }],
+          gearRatioSummary: '1 DOF',
+          dof: 1,
+          modes: [
+            {
+              id: 'mode-crank',
+              name: 'Rotire',
+              members: [{ partId: 'rod', mode: 'rotate', axis: X, pivot: [0, 0, 0], ratio: 1 }],
+              summary: '1.00x',
+            },
+          ],
+        },
+      ],
+      assemblyByPartId: new Map(),
+      sliderCranks: [
+        {
+          rodPartId: 'rod',
+          pistonPartId: 'piston',
+          crankPinRest: [0, 0, 0.5],
+          pistonBallRest: [0, 2, 0],
+          cylinderAxis: Y,
+        },
+      ],
+    };
+
+    const poses = composePreviewPoses(analysis, rest, { 'mode-crank': Math.PI / 2 });
+    const byId = new Map(poses.map((p) => [p.id, p]));
+    const pistonPos = byId.get('piston')!.position;
+    // Piston only moves along Y (X and Z remain 0)
+    expect(pistonPos[0]).toBeCloseTo(0);
+    expect(pistonPos[2]).toBeCloseTo(0);
+    expect(pistonPos[1]).not.toBeCloseTo(2);
   });
 });
