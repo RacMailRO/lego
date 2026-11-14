@@ -1,0 +1,658 @@
+/**
+ * Mobility analysis: how many independent motions an assembly has, which parts take part in
+ * each, and how they move relative to each other.
+ *
+ * Method: every mate contributes linear constraints on the body twists (angular + linear
+ * velocity). The motions the assembly allows are exactly the null space of that constraint
+ * matrix. Unlike the Gruebler count this is correct for redundant constraints (several
+ * parallel pins) and for closed loops, and the null vectors are the motion modes themselves.
+ *
+ * Pure module: works on ids, positions and mates only.
+ */
+import { invertMatrix, nullSpace, type SparseRow } from './linalg';
+import type { Mate } from './mateDetector';
+
+type V3 = [number, number, number];
+
+export interface MobilityPart {
+  id: string;
+  position: V3;
+  /**
+   * A part made only of collinear pin ends. It cannot transmit torque, so it is merged into
+   * one of the parts it sits in instead of becoming a body with a meaningless spin freedom.
+   */
+  plainPin?: boolean;
+  /**
+   * Small part that is symmetric about its only connector axis (axle, bush). A motion that
+   * only spins such parts is real but uninteresting and is reported as passive.
+   */
+  slender?: boolean;
+  /** Forces the body containing this part to be the fixed base of its assembly. */
+  fixed?: boolean;
+  /** Relative size, used to pick the base (largest body) and the driver of each motion. */
+  weight?: number;
+}
+
+export interface MobilityOptions {
+  /**
+   * An axle in a cross hole can slide but is held by friction. true (default) treats the
+   * pair as rigid; false keeps the sliding freedom.
+   */
+  lockAxlesInCrossHoles?: boolean;
+  /**
+   * An axle in a round hole can also slide; in a real build bushes and neighbouring parts
+   * stop it. true (default) ignores that sliding and keeps only the rotation.
+   */
+  ignoreAxialSliding?: boolean;
+  /**
+   * Singular values below this are treated as zero. It must exceed the misalignment of
+   * redundant constraints (LDraw rotations are stored with 3 decimals) and stay below the
+   * stiffness of real constraints on the half-stud grid.
+   */
+  tolerance?: number;
+  /** Pairs of parts known to be rigidly attached without a detectable mate (e.g. tyre on rim). */
+  rigidLinks?: Array<[string, string]>;
+}
+
+export interface MechanismMember {
+  partId: string;
+  mode: 'rotate' | 'translate';
+  /** A point on the rotation axis (world). Unused for translation. */
+  pivot: V3;
+  /** Rotation axis or translation direction (world, unit). */
+  axis: V3;
+  /** Angular speed (or linear speed in studs) per unit speed of the driver. */
+  ratio: number;
+}
+
+export interface Mechanism {
+  id: string;
+  /** Mechanisms that share a component are coupled through common moving parts. */
+  componentId: number;
+  /**
+   * The part carried by the joint that drives this motion. Ratios are per radian (or per
+   * stud, for a sliding joint) of that joint, with the other driving joints of the
+   * component held still.
+   */
+  driverPartId: string;
+  driverKind: 'rotate' | 'slide';
+  partIds: string[];
+  members: MechanismMember[];
+  /** Only small axisymmetric parts spin about their own axis. */
+  passive: boolean;
+  hasGear: boolean;
+}
+
+export interface MobilityResult {
+  /** Rigid bodies: groups of parts that cannot move relative to each other. */
+  bodies: string[][];
+  mechanisms: Mechanism[];
+  /** Number of non-passive degrees of freedom. */
+  dof: number;
+  passiveDof: number;
+  anchoredPartIds: string[];
+  movingPartIds: string[];
+  /**
+   * Per analysed sub-assembly: the largest singular value treated as zero and the smallest
+   * one kept. A small gap between them means the tolerance decided the result. `lowest`
+   * lists the zero singular values plus the next twelve, for diagnosis.
+   */
+  spectrumGaps: Array<{ bodies: number; largestZero: number; smallestKept: number; lowest: number[] }>;
+  warnings: string[];
+}
+
+const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const scl = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
+const len = (a: V3): number => Math.hypot(a[0], a[1], a[2]);
+const cross = (a: V3, b: V3): V3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const normalize = (a: V3): V3 => {
+  const l = len(a);
+  return l > 1e-12 ? scl(a, 1 / l) : [0, 0, 0];
+};
+
+/** Two unit vectors perpendicular to `axis` and to each other. */
+function perpendiculars(axis: V3): [V3, V3] {
+  const ref: V3 = Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const u = normalize(cross(axis, ref));
+  return [u, cross(axis, u)];
+}
+
+/** Linear advance of a LEGO worm per radian: one 1 mm-module tooth (pi mm) per turn = 0.5 mm. */
+const WORM_ADVANCE_PER_RADIAN = 0.0625;
+
+/**
+ * Default singular-value threshold. On the 42122 model the values treated as zero are at most
+ * 0.001 (misaligned redundant constraints) and the smallest real constraint is 0.03, so 0.01
+ * sits in the middle of that gap.
+ */
+const DEFAULT_TOLERANCE = 0.01;
+
+/** Twists smaller than this fraction of a mode's largest twist are numerical leakage. */
+const MOTION_FLOOR = 0.005;
+
+/** Largest number of unknowns solved in one piece (6 per body); beyond this the solve is too slow. */
+const MAX_UNKNOWNS = 720;
+
+type EffectiveJoint = 'revolute' | 'cylindrical' | 'prismatic' | 'fixed' | 'spherical' | 'gear';
+
+interface Joint {
+  type: EffectiveJoint;
+  partA: string;
+  partB: string;
+  point: V3;
+  axis: V3;
+  gear?: Mate['gear'];
+}
+
+/**
+ * Constraint vectors of a joint for one of its two bodies. Each vector w (angular part first,
+ * then linear) multiplies that body's twist, taken at the body's own reference point `c`;
+ * the constraint is wA . twistA - wB . twistB = 0. Expressing each twist at its own body
+ * keeps lever arms short, so singular values reflect the joint geometry and not how far
+ * the body is from some global origin.
+ */
+function constraintVectors(joint: Joint, c: V3): number[][] {
+  const p = sub(joint.point, c);
+  const pointRow = (n: V3): number[] => [...cross(p, n), ...n];
+  const angularRow = (u: V3): number[] => [...u, 0, 0, 0];
+  const X: V3 = [1, 0, 0];
+  const Y: V3 = [0, 1, 0];
+  const Z: V3 = [0, 0, 1];
+
+  switch (joint.type) {
+    case 'fixed':
+      return [pointRow(X), pointRow(Y), pointRow(Z), angularRow(X), angularRow(Y), angularRow(Z)];
+    case 'spherical':
+      return [pointRow(X), pointRow(Y), pointRow(Z)];
+    case 'revolute': {
+      const [u, w] = perpendiculars(joint.axis);
+      return [pointRow(X), pointRow(Y), pointRow(Z), angularRow(u), angularRow(w)];
+    }
+    case 'cylindrical': {
+      const [u, w] = perpendiculars(joint.axis);
+      return [pointRow(u), pointRow(w), angularRow(u), angularRow(w)];
+    }
+    case 'prismatic': {
+      const [u, w] = perpendiculars(joint.axis);
+      return [pointRow(u), pointRow(w), angularRow(X), angularRow(Y), angularRow(Z)];
+    }
+    case 'gear': {
+      const g = joint.gear;
+      if (!g) return [];
+      // The two pitch surfaces have the same velocity along the tangent at the pitch point
+      const row = pointRow(g.tangent);
+      if (g.kind === 'worm' && g.wormAxis) {
+        // A worm also feeds the gear along its own axis as it turns
+        row[0] += WORM_ADVANCE_PER_RADIAN * g.wormAxis[0];
+        row[1] += WORM_ADVANCE_PER_RADIAN * g.wormAxis[1];
+        row[2] += WORM_ADVANCE_PER_RADIAN * g.wormAxis[2];
+      }
+      return [row];
+    }
+  }
+}
+
+/** The relative motion one joint allows, evaluated for every null vector of a sub-assembly. */
+interface JointCoordinate {
+  values: number[];
+  kind: 'rotate' | 'slide';
+  a: string;
+  b: string;
+  /** Joints from the base to the nearer of the two bodies. */
+  depth: number;
+  /** Size of the body the joint carries. */
+  weight: number;
+}
+
+class UnionFind {
+  private parent = new Map<string, string>();
+  find(x: string): string {
+    let root = x;
+    for (let p = this.parent.get(root); p !== undefined && p !== root; p = this.parent.get(root)) root = p;
+    for (let cur = x; cur !== root; ) {
+      const next = this.parent.get(cur) ?? root;
+      this.parent.set(cur, root);
+      cur = next;
+    }
+    return root;
+  }
+  union(a: string, b: string): boolean {
+    const ra = this.find(a);
+    const rb = this.find(b);
+    if (ra === rb) return false;
+    this.parent.set(rb, ra);
+    return true;
+  }
+}
+
+export function analyzeMobility(
+  parts: MobilityPart[],
+  mates: Mate[],
+  options: MobilityOptions = {}
+): MobilityResult {
+  const lockAxles = options.lockAxlesInCrossHoles ?? true;
+  const ignoreSliding = options.ignoreAxialSliding ?? true;
+  const tolerance = options.tolerance ?? DEFAULT_TOLERANCE;
+  const warnings: string[] = [];
+  const spectrumGaps: MobilityResult['spectrumGaps'] = [];
+
+  const partById = new Map(parts.map((p) => [p.id, p]));
+  const uf = new UnionFind();
+  for (const [a, b] of options.rigidLinks ?? []) {
+    if (partById.has(a) && partById.has(b)) uf.union(a, b);
+  }
+
+  // --- 1. Joints, with plain pins replaced by direct hinges between the parts they join ---
+  const joints: Joint[] = [];
+  const pinMates = new Map<string, Mate[]>();
+  for (const m of mates) {
+    if (!partById.has(m.partAId) || !partById.has(m.partBId)) continue;
+    const pinId = partById.get(m.partAId)?.plainPin
+      ? m.partAId
+      : partById.get(m.partBId)?.plainPin
+        ? m.partBId
+        : null;
+    if (pinId && m.joint === 'revolute') {
+      const list = pinMates.get(pinId) ?? [];
+      list.push(m);
+      pinMates.set(pinId, list);
+      continue;
+    }
+    let type: EffectiveJoint = m.joint;
+    if (type === 'prismatic' && lockAxles) type = 'fixed';
+    if (type === 'cylindrical' && ignoreSliding) type = 'revolute';
+    joints.push({ type, partA: m.partAId, partB: m.partBId, point: m.point, axis: m.axis, gear: m.gear });
+  }
+  for (const [pinId, list] of pinMates) {
+    const hostOf = (m: Mate) => (m.partAId === pinId ? m.partBId : m.partAId);
+    const firstHost = hostOf(list[0]);
+    uf.union(firstHost, pinId);
+    for (const m of list) {
+      const host = hostOf(m);
+      if (host === firstHost) continue;
+      joints.push({ type: 'revolute', partA: firstHost, partB: host, point: m.point, axis: m.axis });
+    }
+  }
+
+  // --- 2. Rigid bodies: merge two bodies when their mutual joints leave no relative motion ---
+  for (let changed = true; changed; ) {
+    changed = false;
+    const byPair = new Map<string, Joint[]>();
+    for (const j of joints) {
+      const a = uf.find(j.partA);
+      const b = uf.find(j.partB);
+      if (a === b) continue;
+      const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+      const list = byPair.get(key) ?? [];
+      list.push(j);
+      byPair.set(key, list);
+    }
+    for (const list of byPair.values()) {
+      const a = uf.find(list[0].partA);
+      const b = uf.find(list[0].partB);
+      if (a === b) continue;
+      if (list.some((j) => j.type === 'fixed')) {
+        changed = uf.union(a, b) || changed;
+        continue;
+      }
+      // Relative twist of the pair, taken at one of their joints
+      const rows: SparseRow[] = [];
+      for (const j of list) {
+        for (const w of constraintVectors(j, list[0].point)) rows.push({ cols: [0, 1, 2, 3, 4, 5], vals: w });
+      }
+      if (rows.length >= 6 && nullSpace(rows, 6, tolerance).basis.length === 0) {
+        changed = uf.union(a, b) || changed;
+      }
+    }
+  }
+
+  const bodyParts = new Map<string, string[]>();
+  for (const p of parts) {
+    const root = uf.find(p.id);
+    const list = bodyParts.get(root) ?? [];
+    list.push(p.id);
+    bodyParts.set(root, list);
+  }
+  // Each body's twist is expressed at the body's own centre
+  const bodyCentre = new Map<string, V3>();
+  for (const [root, ids] of bodyParts) {
+    const c: V3 = [0, 0, 0];
+    for (const id of ids) {
+      const pos = partById.get(id)!.position;
+      c[0] += pos[0] / ids.length;
+      c[1] += pos[1] / ids.length;
+      c[2] += pos[2] / ids.length;
+    }
+    bodyCentre.set(root, c);
+  }
+  const bodyWeight = (root: string): number =>
+    (bodyParts.get(root) ?? []).reduce((s, id) => s + (partById.get(id)?.weight ?? 1), 0);
+  const bodyIsFixed = (root: string): boolean =>
+    (bodyParts.get(root) ?? []).some((id) => partById.get(id)?.fixed);
+
+  // --- 3. Body graph ---
+  const bodyJoints: Array<{ a: string; b: string; joint: Joint }> = [];
+  const neighbours = new Map<string, Set<string>>();
+  for (const j of joints) {
+    const a = uf.find(j.partA);
+    const b = uf.find(j.partB);
+    if (a === b) continue;
+    bodyJoints.push({ a, b, joint: j });
+    if (!neighbours.has(a)) neighbours.set(a, new Set());
+    if (!neighbours.has(b)) neighbours.set(b, new Set());
+    neighbours.get(a)!.add(b);
+    neighbours.get(b)!.add(a);
+  }
+
+  const collect = (start: string, allowed: (body: string) => boolean, seen: Set<string>): string[] => {
+    const group: string[] = [];
+    const queue = [start];
+    seen.add(start);
+    while (queue.length > 0) {
+      const cur = queue.pop()!;
+      group.push(cur);
+      for (const next of neighbours.get(cur) ?? []) {
+        if (seen.has(next) || !allowed(next)) continue;
+        seen.add(next);
+        queue.push(next);
+      }
+    }
+    return group;
+  };
+
+  const mechanisms: Mechanism[] = [];
+  const moving = new Set<string>();
+  const seenBodies = new Set<string>();
+  let componentId = 0;
+
+  for (const start of bodyParts.keys()) {
+    if (seenBodies.has(start)) continue;
+    const assembly = collect(start, () => true, seenBodies);
+    if (assembly.length < 2) continue;
+
+    // The base of each connected assembly: a part marked fixed, otherwise its largest body
+    const ground =
+      assembly.find(bodyIsFixed) ?? assembly.reduce((best, b) => (bodyWeight(b) > bodyWeight(best) ? b : best));
+
+    // Distance of every body from the base, in joints
+    const depth = new Map<string, number>([[ground, 0]]);
+    for (let queue = [ground], head = 0; head < queue.length; head++) {
+      const cur = queue[head];
+      for (const next of neighbours.get(cur) ?? []) {
+        if (depth.has(next)) continue;
+        depth.set(next, depth.get(cur)! + 1);
+        queue.push(next);
+      }
+    }
+
+    // Bodies that are linked without passing through the base are solved together
+    const seenFree = new Set<string>([ground]);
+    for (const first of assembly) {
+      if (seenFree.has(first)) continue;
+      const group = collect(first, (b) => b !== ground, seenFree);
+      group.sort((x, y) => bodyWeight(y) - bodyWeight(x) || (x < y ? -1 : 1));
+
+      const nCols = group.length * 6;
+      if (nCols > MAX_UNKNOWNS) {
+        warnings.push(
+          `Subansamblu cu ${group.length} corpuri mobile: prea mare pentru analiză, tratat ca fix.`
+        );
+        continue;
+      }
+      const column = new Map(group.map((b, i) => [b, i * 6]));
+      const rows: SparseRow[] = [];
+      let hasGearJoint = false;
+      for (const { a, b, joint } of bodyJoints) {
+        const ca = column.get(a);
+        const cb = column.get(b);
+        if (ca === undefined && cb === undefined) continue;
+        if (joint.type === 'gear') hasGearJoint = true;
+        const wa = ca !== undefined ? constraintVectors(joint, bodyCentre.get(a)!) : null;
+        const wb = cb !== undefined ? constraintVectors(joint, bodyCentre.get(b)!) : null;
+        const count = (wa ?? wb ?? []).length;
+        for (let r = 0; r < count; r++) {
+          const cols: number[] = [];
+          const vals: number[] = [];
+          for (let k = 0; k < 6; k++) {
+            if (wa && ca !== undefined && wa[r][k] !== 0) {
+              cols.push(ca + k);
+              vals.push(wa[r][k]);
+            }
+            if (wb && cb !== undefined && wb[r][k] !== 0) {
+              cols.push(cb + k);
+              vals.push(-wb[r][k]);
+            }
+          }
+          if (cols.length > 0) rows.push({ cols, vals });
+        }
+      }
+
+      const { basis, singularValues } = nullSpace(rows, nCols, tolerance);
+      const kept = singularValues.find((s) => s >= tolerance);
+      if (basis.length > 0 || (kept !== undefined && kept < tolerance * 4)) {
+        spectrumGaps.push({
+          bodies: group.length,
+          lowest: singularValues.slice(0, basis.length + 12),
+          largestZero: basis.length > 0 ? singularValues[basis.length - 1] : 0,
+          smallestKept: kept ?? Infinity,
+        });
+      }
+      if (basis.length === 0) continue;
+
+      const k = basis.length;
+      // Motions found in this group, with the bodies each one moves
+      const groupModes: Array<{ mechanism: Mechanism; bodies: Set<string> }> = [];
+
+      // Twist of a body in a null vector, with the linear velocity taken at point `p`
+      const twistAt = (vec: Float64Array, body: string, p: V3): { omega: V3; velocity: V3 } => {
+        const col = column.get(body);
+        if (col === undefined) return { omega: [0, 0, 0], velocity: [0, 0, 0] };
+        const omega: V3 = [vec[col], vec[col + 1], vec[col + 2]];
+        const atCentre: V3 = [vec[col + 3], vec[col + 4], vec[col + 5]];
+        return { omega, velocity: add(atCentre, cross(omega, sub(p, bodyCentre.get(body)!))) };
+      };
+
+      // --- Joint coordinates: the relative motion each joint allows, measured per null vector ---
+      const coordinates: JointCoordinate[] = [];
+      for (const { a, b, joint } of bodyJoints) {
+        if (!column.has(a) && !column.has(b)) continue;
+        const freedoms: Array<['rotate' | 'slide', V3]> =
+          joint.type === 'revolute'
+            ? [['rotate', joint.axis]]
+            : joint.type === 'cylindrical'
+              ? [
+                  ['rotate', joint.axis],
+                  ['slide', joint.axis],
+                ]
+              : joint.type === 'prismatic'
+                ? [['slide', joint.axis]]
+                : joint.type === 'spherical'
+                  ? [
+                      ['rotate', [1, 0, 0]],
+                      ['rotate', [0, 1, 0]],
+                      ['rotate', [0, 0, 1]],
+                    ]
+                  : [];
+        const da = depth.get(a) ?? 0;
+        const db = depth.get(b) ?? 0;
+        // The body further from the base is the one this joint carries
+        const carried = da >= db ? a : b;
+        for (const [kind, axis] of freedoms) {
+          const values = basis.map((vec) => {
+            const ta = twistAt(vec, a, joint.point);
+            const tb = twistAt(vec, b, joint.point);
+            const rel = kind === 'rotate' ? sub(ta.omega, tb.omega) : sub(ta.velocity, tb.velocity);
+            return rel[0] * axis[0] + rel[1] * axis[1] + rel[2] * axis[2];
+          });
+          coordinates.push({ values, kind, a, b, depth: Math.min(da, db), weight: bodyWeight(carried) });
+        }
+      }
+      // Joints nearest the base first, and among those the ones carrying the most
+      coordinates.sort((x, y) => x.depth - y.depth || y.weight - x.weight);
+
+      // --- Choose k independent joint coordinates as the drivers (generalised coordinates) ---
+      const drivers: Array<JointCoordinate | null> = [];
+      const driverRows: number[][] = [];
+      const orthonormal: number[][] = [];
+      const tryAdd = (values: number[], coordinate: JointCoordinate | null): void => {
+        const residual = values.slice();
+        for (const q of orthonormal) {
+          let proj = 0;
+          for (let i = 0; i < k; i++) proj += residual[i] * q[i];
+          for (let i = 0; i < k; i++) residual[i] -= proj * q[i];
+        }
+        const norm = Math.hypot(...residual);
+        if (norm < 1e-5 || norm < 1e-4 * Math.hypot(...values)) return;
+        orthonormal.push(residual.map((x) => x / norm));
+        driverRows.push(values);
+        drivers.push(coordinate);
+      };
+      for (const c of coordinates) {
+        if (drivers.length === k) break;
+        tryAdd(c.values, c);
+      }
+      // Motions no joint coordinate can express (should not happen) keep a raw null vector
+      for (let i = 0; i < k && drivers.length < k; i++) {
+        tryAdd(
+          Array.from({ length: k }, (_, n) => (n === i ? 1 : 0)),
+          null
+        );
+      }
+
+      // Mode i: driver i moves by one unit while every other driver is held still
+      const combination = invertMatrix(driverRows);
+      if (!combination) {
+        warnings.push('Baza de mișcări a unui subansamblu nu a putut fi construită.');
+        continue;
+      }
+
+      for (let modeIndex = 0; modeIndex < k; modeIndex++) {
+        const mode = new Float64Array(nCols);
+        for (let n = 0; n < k; n++) {
+          const factor = combination[n][modeIndex];
+          if (factor === 0) continue;
+          const vec = basis[n];
+          for (let c = 0; c < nCols; c++) mode[c] += factor * vec[c];
+        }
+
+        const twists = group.map((_, i) => ({
+          omega: [mode[i * 6], mode[i * 6 + 1], mode[i * 6 + 2]] as V3,
+          velocity: [mode[i * 6 + 3], mode[i * 6 + 4], mode[i * 6 + 5]] as V3,
+        }));
+        const magnitude = twists.map((t) => Math.max(len(t.omega), len(t.velocity)));
+        const largest = Math.max(...magnitude);
+        if (largest < 1e-9) continue;
+        // Null vectors of a slightly misaligned model are only approximate: bodies that should
+        // stand still pick up a twist of the order of (misalignment / weakest real constraint),
+        // about 2% on the 42122 model. Anything below MOTION_FLOOR of the largest twist is that
+        // leakage, not motion. Real ratios this small need reductions beyond 1:200.
+        const isMoving = magnitude.map((x) => x > largest * MOTION_FLOOR && x > 1e-7);
+        // Raw null vectors have no driver joint: normalise them by their largest twist
+        const scale = drivers[modeIndex] ? 1 : 1 / largest;
+
+        const members: MechanismMember[] = [];
+        const movingBodies = new Set<string>();
+        group.forEach((body, i) => {
+          if (!isMoving[i]) return;
+          movingBodies.add(body);
+          const omega = scl(twists[i].omega, scale);
+          const velocity = scl(twists[i].velocity, scale);
+          const speed = len(omega);
+          const turns = len(twists[i].omega) > magnitude[i] * 1e-3;
+          const centre = bodyCentre.get(body)!;
+          for (const partId of bodyParts.get(body) ?? []) {
+            if (turns) {
+              members.push({
+                partId,
+                mode: 'rotate',
+                // Point of the rotation axis closest to the body centre
+                pivot: add(centre, scl(cross(omega, velocity), 1 / (speed * speed))),
+                axis: scl(omega, 1 / speed),
+                ratio: speed,
+              });
+            } else {
+              members.push({
+                partId,
+                mode: 'translate',
+                pivot: partById.get(partId)?.position ?? centre,
+                axis: normalize(velocity),
+                ratio: len(velocity),
+              });
+            }
+          }
+        });
+        if (members.length === 0) continue;
+
+        // The driver is the heaviest part of the body carried by the driving joint
+        const driver = drivers[modeIndex];
+        let driverBody = group[magnitude.indexOf(largest)];
+        if (driver) {
+          const candidates = [driver.a, driver.b].filter((body) => movingBodies.has(body));
+          if (candidates.length > 0) {
+            driverBody = candidates.reduce((best, body) =>
+              (depth.get(body) ?? 0) > (depth.get(best) ?? 0) ? body : best
+            );
+          }
+        }
+        const driverPartId = (bodyParts.get(driverBody) ?? []).reduce((best, id) =>
+          (partById.get(id)?.weight ?? 1) > (partById.get(best)?.weight ?? 1) ? id : best
+        );
+
+        const partIds = members.map((m) => m.partId);
+        const passive = partIds.every((id) => partById.get(id)?.slender);
+        const mechanism: Mechanism = {
+          id: `mech-${mechanisms.length}`,
+          componentId: -1,
+          driverPartId,
+          driverKind: driver?.kind ?? (members[0].mode === 'rotate' ? 'rotate' : 'slide'),
+          partIds,
+          members,
+          passive,
+          hasGear:
+            hasGearJoint &&
+            bodyJoints.some(
+              ({ a, b, joint }) => joint.type === 'gear' && (movingBodies.has(a) || movingBodies.has(b))
+            ),
+        };
+        mechanisms.push(mechanism);
+        groupModes.push({ mechanism, bodies: movingBodies });
+        if (!passive) for (const id of partIds) moving.add(id);
+      }
+
+      // Motions that move a common body belong to one component. Bodies that never move act
+      // as part of the base, so mechanisms hanging off different fixed bodies stay separate.
+      const coupled = new UnionFind();
+      for (const { bodies } of groupModes) {
+        const [first, ...rest] = bodies;
+        for (const body of rest) coupled.union(first, body);
+      }
+      const componentOf = new Map<string, number>();
+      for (const { mechanism, bodies } of groupModes) {
+        const root = coupled.find(bodies.values().next().value as string);
+        let id = componentOf.get(root);
+        if (id === undefined) {
+          id = componentId++;
+          componentOf.set(root, id);
+        }
+        mechanism.componentId = id;
+      }
+    }
+  }
+
+  const active = mechanisms.filter((m) => !m.passive);
+  return {
+    bodies: Array.from(bodyParts.values()),
+    mechanisms,
+    dof: active.length,
+    passiveDof: mechanisms.length - active.length,
+    anchoredPartIds: parts.filter((p) => !moving.has(p.id)).map((p) => p.id),
+    movingPartIds: Array.from(moving),
+    spectrumGaps,
+    warnings,
+  };
+}

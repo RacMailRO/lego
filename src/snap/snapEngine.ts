@@ -9,7 +9,10 @@ import type {
   SnapCandidate,
   Vec3,
 } from '../core/types';
+import { resolveConnectionPoints } from '../ldraw/connectorRegistry';
 import { getPartDefinition } from '../parts/library';
+import { isDetectedConnectionValid } from '../simulation/sceneMates';
+import type { WorldConnector } from '../simulation/mateDetector';
 
 interface CompatibilityRule {
   connectionType: ConnectionType;
@@ -62,7 +65,7 @@ export function getWorldConnectionPoints(instance: PartInstance): WorldConnectio
   const pos = new THREE.Vector3(...instance.position);
   const quat = new THREE.Quaternion(...instance.quaternion);
 
-  return def.connectionPoints.map((pt) => {
+  return resolveConnectionPoints(def).map((pt) => {
     const worldPos = new THREE.Vector3(...pt.position).applyQuaternion(quat).add(pos);
     const worldAxis = new THREE.Vector3(...pt.axis).applyQuaternion(quat).normalize();
     const worldUp = new THREE.Vector3(...pt.up).applyQuaternion(quat).normalize();
@@ -209,7 +212,11 @@ export function pruneBrokenConnections(
     return pts;
   };
 
+  const worldConnectorCache = new Map<string, WorldConnector[]>();
+
   return connections.filter((c) => {
+    // Detected mates are judged on their connectors (an axle may sit anywhere along a hole)
+    if (c.joint) return isDetectedConnectionValid(c, partMap, worldConnectorCache);
     const ptsA = getPoints(c.partAId);
     const ptsB = getPoints(c.partBId);
     const pA = ptsA.find((p) => p.point.id === c.pointAId);

@@ -1,11 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Eye, EyeOff, Cog, Lock, Move, AlertTriangle, CheckCircle2, RotateCcw } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
-import {
-  countAssemblyCollisions,
-  type MechanismAnalysis,
-} from '../../simulation/mechanismGraph';
-import { createAssemblyDrivePlan, type KinematicDragPlan } from '../../simulation/kinematicSolver';
+import { countAssemblyCollisions, type MechanismAnalysis } from '../../simulation/mechanismGraph';
+import { getAssemblyModes } from '../../simulation/kinematicSolver';
 
 interface MechanismMapPanelProps {
   analysis: MechanismAnalysis;
@@ -15,38 +12,31 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
   const parts = useStudioStore((s) => s.parts);
   const isolatedAssemblyId = useStudioStore((s) => s.isolatedAssemblyId);
   const setIsolatedAssemblyId = useStudioStore((s) => s.setIsolatedAssemblyId);
-  const applyKinematicTransforms = useStudioStore((s) => s.applyKinematicTransforms);
+  const modeValues = useStudioStore((s) => s.previewModeValues);
+  const setPreviewModeValue = useStudioStore((s) => s.setPreviewModeValue);
+  const resetPreviewPose = useStudioStore((s) => s.resetPreviewPose);
 
-  const [testAngleDeg, setTestAngleDeg] = useState(0);
-  const [collisionCount, setCollisionCount] = useState(0);
-  const drivePlanRef = useRef<KinematicDragPlan | null>(null);
+  const [modeIndex, setModeIndex] = useState(0);
 
   const isolatedAssembly = useMemo(
     () => analysis.assemblies.find((a) => a.id === isolatedAssemblyId) ?? null,
     [analysis.assemblies, isolatedAssemblyId]
   );
+  const modes = useMemo(() => (isolatedAssembly ? getAssemblyModes(isolatedAssembly) : []), [isolatedAssembly]);
+  const activeMode = modes[Math.min(modeIndex, modes.length - 1)] ?? null;
 
-  // Prepare drive plan whenever isolated assembly changes
-  useEffect(() => {
-    setTestAngleDeg(0);
-    setCollisionCount(0);
-    if (isolatedAssembly) {
-      drivePlanRef.current = createAssemblyDrivePlan(isolatedAssembly, parts);
-    } else {
-      drivePlanRef.current = null;
-    }
-    // Intentionally only rebuild baseline when switching which assembly is isolated
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isolatedAssemblyId]);
+  const valueDeg = activeMode ? Math.round(((modeValues[activeMode.id] ?? 0) * 180) / Math.PI) : 0;
+  const anyDisplaced = Object.values(modeValues).some((v) => v !== 0);
 
-  const handleScrub = (deg: number) => {
-    setTestAngleDeg(deg);
-    if (!drivePlanRef.current) return;
-    const rad = (deg * Math.PI) / 180;
-    const updates = drivePlanRef.current.applyAngle(rad);
-    applyKinematicTransforms(updates);
-    setCollisionCount(countAssemblyCollisions(updates, parts, analysis.anchoredIds));
-  };
+  // Collisions of the parts currently displaced by the active motion against the fixed base
+  const collisionCount = useMemo(() => {
+    if (!activeMode || (modeValues[activeMode.id] ?? 0) === 0) return 0;
+    const moved = new Set(activeMode.members.map((m) => m.partId));
+    const updates = parts
+      .filter((p) => moved.has(p.id))
+      .map((p) => ({ id: p.id, position: p.position, quaternion: p.quaternion }));
+    return countAssemblyCollisions(updates, parts, analysis.anchoredIds);
+  }, [activeMode, modeValues, parts, analysis.anchoredIds]);
 
   return (
     <div className="absolute top-14 left-3 z-10 w-72 max-h-[70vh] flex flex-col rounded-lg bg-[#15181d]/92 border border-neutral-700/70 shadow-xl backdrop-blur-md text-xs text-neutral-200 overflow-hidden">
@@ -55,18 +45,27 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
           <Cog className="w-3.5 h-3.5" />
           <span>Harta Mecanisme (DOF)</span>
         </div>
-        {isolatedAssembly && (
-          <button
-            type="button"
-            onClick={() => {
-              handleScrub(0);
-              setIsolatedAssemblyId(null);
-            }}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-[11px] text-neutral-200 transition"
-          >
-            <Eye className="w-3 h-3" /> Arată tot
-          </button>
-        )}
+        <div className="flex items-center gap-1">
+          {anyDisplaced && (
+            <button
+              type="button"
+              onClick={resetPreviewPose}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-[11px] text-neutral-200 transition"
+              title="Readuce toate piesele în poziția de repaus"
+            >
+              <RotateCcw className="w-3 h-3" /> Repaus
+            </button>
+          )}
+          {isolatedAssembly && (
+            <button
+              type="button"
+              onClick={() => setIsolatedAssemblyId(null)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-[11px] text-neutral-200 transition"
+            >
+              <Eye className="w-3 h-3" /> Arată tot
+            </button>
+          )}
+        </div>
       </div>
 
       {/* DOF Summary */}
@@ -82,37 +81,62 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
       </div>
 
       {/* Isolated Assembly Controls */}
-      {isolatedAssembly && (
+      {isolatedAssembly && activeMode && (
         <div className="px-3 py-2 border-b border-emerald-500/30 bg-emerald-950/30 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-emerald-200 truncate" title={isolatedAssembly.name}>
               {isolatedAssembly.name}
             </span>
-            <button
-              type="button"
-              onClick={() => handleScrub(0)}
-              className="p-1 rounded hover:bg-emerald-900/50 text-emerald-300"
-              title="Resetează poziția"
+            <span className="shrink-0 text-[11px] text-emerald-300/80">
+              {isolatedAssembly.partIds.length} piese
+            </span>
+          </div>
+
+          {/* One entry per independent motion of this assembly */}
+          {modes.length > 1 ? (
+            <select
+              value={Math.min(modeIndex, modes.length - 1)}
+              onChange={(e) => setModeIndex(Number(e.target.value))}
+              title="Mișcările independente ale acestui subansamblu"
+              className="w-full bg-[#15181d] border border-emerald-800/60 rounded px-1.5 py-1 text-[11px] text-emerald-100 focus:outline-none"
             >
-              <RotateCcw className="w-3 h-3" />
-            </button>
+              {modes.map((mode, i) => (
+                <option key={mode.id} value={i}>
+                  {i + 1}/{modes.length} · {mode.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <div className="text-[11px] text-emerald-100 truncate" title={activeMode.name}>
+              {activeMode.name}
+            </div>
+          )}
+          <div className="text-[11px] text-emerald-300/80 truncate" title={activeMode.summary}>
+            Mișcă: {activeMode.summary}
           </div>
-          <div className="text-[11px] text-emerald-300/80 flex items-center justify-between">
-            <span>Raport: {isolatedAssembly.gearRatioSummary}</span>
-            <span>{isolatedAssembly.partIds.length} piese</span>
-          </div>
+
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[10px] text-neutral-400">
               <span>Testare unghi</span>
-              <span className="font-mono text-emerald-300">{testAngleDeg}°</span>
+              <span className="flex items-center gap-1.5">
+                <span className="font-mono text-emerald-300">{valueDeg}°</span>
+                <button
+                  type="button"
+                  onClick={() => setPreviewModeValue(activeMode.id, 0)}
+                  className="p-0.5 rounded hover:bg-emerald-900/50 text-emerald-300"
+                  title="Resetează această mișcare"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              </span>
             </div>
             <input
               type="range"
               min={-180}
               max={180}
               step={2}
-              value={testAngleDeg}
-              onChange={(e) => handleScrub(Number(e.target.value))}
+              value={valueDeg}
+              onChange={(e) => setPreviewModeValue(activeMode.id, (Number(e.target.value) * Math.PI) / 180)}
               className="w-full accent-emerald-400 cursor-pointer"
             />
           </div>
@@ -158,7 +182,10 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
                 </div>
                 <button
                   type="button"
-                  onClick={() => setIsolatedAssemblyId(isIso ? null : asm.id)}
+                  onClick={() => {
+                    setModeIndex(0);
+                    setIsolatedAssemblyId(isIso ? null : asm.id);
+                  }}
                   className={`shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium transition ${
                     isIso
                       ? 'bg-emerald-500/30 text-emerald-200 hover:bg-emerald-500/40'

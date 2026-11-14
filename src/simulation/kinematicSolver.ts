@@ -1,92 +1,121 @@
 import * as THREE from 'three';
-import type { Connection, PartInstance, Quat, Vec3 } from '../core/types';
-import {
-  analyzeMechanisms,
-  type AssemblyMember,
-  type MechanismAssembly,
-} from './mechanismGraph';
+import type { Quat, Vec3 } from '../core/types';
+import type { AssemblyMode, MechanismAnalysis, MechanismAssembly } from './mechanismGraph';
 
-export interface KinematicDragPlan {
-  assemblyId: string;
-  label: string;
-  gearRatioSummary: string;
-  applyAngle: (deltaAngle: number) => Array<{ id: string; position: Vec3; quaternion: Quat }>;
+export interface RestPose {
+  position: Vec3;
+  quaternion: Quat;
 }
 
-export function createAssemblyDrivePlan(
-  assembly: MechanismAssembly,
-  parts: PartInstance[],
-  driverPartId?: string
-): KinematicDragPlan {
-  const partMap = new Map(parts.map((p) => [p.id, p]));
-  const driverMember = driverPartId
-    ? assembly.members.find((m) => m.partId === driverPartId)
-    : undefined;
-  const driverScale =
-    driverMember && Math.abs(driverMember.ratio) > 0.05 ? 1 / driverMember.ratio : 1;
+export interface PoseUpdate {
+  id: string;
+  position: Vec3;
+  quaternion: Quat;
+}
 
-  const prepared = assembly.members
-    .map((m: AssemblyMember) => {
-      const p = partMap.get(m.partId);
-      if (!p) return null;
-      return {
-        member: m,
-        initialPos: new THREE.Vector3(...p.position),
-        initialQuat: new THREE.Quaternion(...p.quaternion),
-        pivot: new THREE.Vector3(...m.pivot),
-        axis: new THREE.Vector3(...m.axis).normalize(),
-        effectiveRatio: m.ratio * driverScale,
-      };
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null);
-
-  return {
-    assemblyId: assembly.id,
-    label: assembly.name,
-    gearRatioSummary: assembly.gearRatioSummary,
-    applyAngle: (deltaAngle: number) => {
-      const updates: Array<{ id: string; position: Vec3; quaternion: Quat }> = [];
-      for (const item of prepared) {
-        let val = deltaAngle * item.effectiveRatio;
-        if (item.member.minVal !== undefined) val = Math.max(item.member.minVal, val);
-        if (item.member.maxVal !== undefined) val = Math.min(item.member.maxVal, val);
-
-        if (item.member.mode === 'translate') {
-          const newPos = item.initialPos.clone().addScaledVector(item.axis, val);
-          updates.push({
-            id: item.member.partId,
-            position: [newPos.x, newPos.y, newPos.z],
-            quaternion: [
-              item.initialQuat.x,
-              item.initialQuat.y,
-              item.initialQuat.z,
-              item.initialQuat.w,
-            ],
-          });
-        } else {
-          const qDelta = new THREE.Quaternion().setFromAxisAngle(item.axis, val);
-          const offset = item.initialPos.clone().sub(item.pivot).applyQuaternion(qDelta);
-          const newPos = item.pivot.clone().add(offset);
-          const newQuat = qDelta.clone().multiply(item.initialQuat).normalize();
-          updates.push({
-            id: item.member.partId,
-            position: [newPos.x, newPos.y, newPos.z],
-            quaternion: [newQuat.x, newQuat.y, newQuat.z, newQuat.w],
-          });
-        }
-      }
-      return updates;
+/** The independent motions of an assembly (older analyses expose a single implicit one). */
+export function getAssemblyModes(assembly: MechanismAssembly): AssemblyMode[] {
+  if (assembly.modes && assembly.modes.length > 0) return assembly.modes;
+  return [
+    {
+      id: assembly.id,
+      name: assembly.name,
+      members: assembly.members,
+      summary: assembly.gearRatioSummary,
     },
-  };
+  ];
 }
 
-export function buildKinematicDragPlan(
-  clickedPartId: string,
-  parts: PartInstance[],
-  connections: Connection[]
-): KinematicDragPlan | null {
-  const analysis = analyzeMechanisms(parts, connections);
-  const asm = analysis.assemblyByPartId.get(clickedPartId);
-  if (!asm) return null;
-  return createAssemblyDrivePlan(asm, parts, clickedPartId);
+/**
+ * The motion to drive when the user grabs a part: of all the motions that move it, the one
+ * that moves the fewest other parts. Grabbing a wheel spins the wheel; grabbing the axle
+ * beam it sits on swings the whole axle.
+ */
+export function pickModeForPart(
+  assembly: MechanismAssembly,
+  partId: string
+): { mode: AssemblyMode; ratio: number } | null {
+  let best: { mode: AssemblyMode; ratio: number } | null = null;
+  for (const mode of getAssemblyModes(assembly)) {
+    const member = mode.members.find((m) => m.partId === partId);
+    if (!member || Math.abs(member.ratio) < 1e-6) continue;
+    if (!best || mode.members.length < best.mode.members.length) {
+      best = { mode, ratio: member.ratio };
+    }
+  }
+  return best;
+}
+
+const modeOrderCache = new WeakMap<MechanismAnalysis, AssemblyMode[]>();
+
+/** Every motion of the scene, the most local first. */
+function orderedModes(analysis: MechanismAnalysis): AssemblyMode[] {
+  let modes = modeOrderCache.get(analysis);
+  if (!modes) {
+    modes = analysis.assemblies.flatMap(getAssemblyModes);
+    modes.sort((a, b) => a.members.length - b.members.length);
+    modeOrderCache.set(analysis, modes);
+  }
+  return modes;
+}
+
+/**
+ * Poses of all movable parts for the given motion values, always computed from the rest pose
+ * so that nothing drifts and every value can be undone exactly.
+ *
+ * Motions are applied from the most local to the widest: a wheel is first spun about its rest
+ * axis and only then carried along by the steering and by the axle swing. For joints in series
+ * this is exact; closed loops remain a first-order approximation at large values.
+ */
+export function composePreviewPoses(
+  analysis: MechanismAnalysis,
+  rest: Map<string, RestPose>,
+  values: Record<string, number>
+): PoseUpdate[] {
+  const poses = new Map<string, { position: THREE.Vector3; quaternion: THREE.Quaternion }>();
+  const poseOf = (partId: string) => {
+    let pose = poses.get(partId);
+    if (!pose) {
+      const r = rest.get(partId);
+      if (!r) return null;
+      pose = {
+        position: new THREE.Vector3(...r.position),
+        quaternion: new THREE.Quaternion(...r.quaternion),
+      };
+      poses.set(partId, pose);
+    }
+    return pose;
+  };
+
+  const delta = new THREE.Quaternion();
+  const axis = new THREE.Vector3();
+  const pivot = new THREE.Vector3();
+
+  for (const mode of orderedModes(analysis)) {
+    const value = values[mode.id] ?? 0;
+    for (const member of mode.members) {
+      const pose = poseOf(member.partId);
+      if (!pose || value === 0) continue;
+
+      let amount = value * member.ratio;
+      if (member.minVal !== undefined) amount = Math.max(member.minVal, amount);
+      if (member.maxVal !== undefined) amount = Math.min(member.maxVal, amount);
+      axis.set(...member.axis).normalize();
+
+      if (member.mode === 'translate') {
+        pose.position.addScaledVector(axis, amount);
+      } else {
+        pivot.set(...member.pivot);
+        delta.setFromAxisAngle(axis, amount);
+        pose.position.sub(pivot).applyQuaternion(delta).add(pivot);
+        pose.quaternion.premultiply(delta).normalize();
+      }
+    }
+  }
+
+  return Array.from(poses, ([id, pose]) => ({
+    id,
+    position: [pose.position.x, pose.position.y, pose.position.z] as Vec3,
+    quaternion: [pose.quaternion.x, pose.quaternion.y, pose.quaternion.z, pose.quaternion.w] as Quat,
+  }));
 }

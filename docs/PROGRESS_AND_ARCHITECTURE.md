@@ -56,6 +56,10 @@
 
 ---
 
+> **Pasul următor pentru simulare**: analiza actuală este euristică (regex pe ID-uri, bounding box). Planul de înlocuire cu descoperire automată a conexiunilor și a gradelor de libertate este în [MECHANICAL_SIMULATION_PLAN.md](MECHANICAL_SIMULATION_PLAN.md).
+
+---
+
 ## 6. Setup local pentru `public/ldraw/`
 Directorul `public/ldraw/` (~528 MB, 37.449 fișiere) nu este inclus în Git. Pentru a-l popula local:
 1. Descărcați arhiva oficială LDraw `complete.zip` de pe `library.ldraw.org`.

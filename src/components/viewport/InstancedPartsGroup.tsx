@@ -5,7 +5,7 @@ import type { PartInstance } from '../../core/types';
 import { getPartDefinition } from '../../parts/library';
 import { usePartGeometry, usePartPrintedGeometry } from '../../geometry/usePartGeometry';
 import { useStudioStore } from '../../store/useStudioStore';
-import { buildKinematicDragPlan } from '../../simulation/kinematicSolver';
+import { pickModeForPart } from '../../simulation/kinematicSolver';
 
 interface InstancedBatchProps {
   partId: string;
@@ -39,7 +39,6 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
   const selectPart = useStudioStore((s) => s.selectPart);
   const setHoveredId = useStudioStore((s) => s.setHoveredId);
   const addMeasurePoint = useStudioStore((s) => s.addMeasurePoint);
-  const applyKinematicTransforms = useStudioStore((s) => s.applyKinematicTransforms);
 
   const def = getPartDefinition(partId);
   const geometry = usePartGeometry(def?.geometrySpec);
@@ -187,16 +186,20 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
     if (!inst) return;
 
     const state = useStudioStore.getState();
-    const plan = buildKinematicDragPlan(inst.id, state.parts, state.connections);
-    if (!plan) return;
+    const assembly = state.previewSession?.analysis.assemblyByPartId.get(inst.id);
+    // Of the motions that move the grabbed part, drive the most local one
+    const picked = assembly ? pickModeForPart(assembly, inst.id) : null;
+    if (!picked) return;
 
     e.stopPropagation();
     const startX = e.nativeEvent.clientX;
-    onKinematicDragStart?.(plan.label);
+    const startValue = state.previewModeValues[picked.mode.id] ?? 0;
+    onKinematicDragStart?.(picked.mode.name);
 
     const onMove = (ev: PointerEvent) => {
+      // The grabbed part itself turns by this angle, whatever its ratio in the motion
       const deltaAngle = (ev.clientX - startX) * 0.015;
-      applyKinematicTransforms(plan.applyAngle(deltaAngle));
+      useStudioStore.getState().setPreviewModeValue(picked.mode.id, startValue + deltaAngle / picked.ratio);
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);

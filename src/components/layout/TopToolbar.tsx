@@ -29,6 +29,7 @@ import {
   Box,
   Play,
   Wrench,
+  Crosshair,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
@@ -87,6 +88,8 @@ export const TopToolbar: React.FC = () => {
   const setRotationPivotMode = useStudioStore((s) => s.setRotationPivotMode);
   const showEdges = useStudioStore((s) => s.showEdges);
   const setShowEdges = useStudioStore((s) => s.setShowEdges);
+  const showConnectors = useStudioStore((s) => s.showConnectors);
+  const setShowConnectors = useStudioStore((s) => s.setShowConnectors);
   const viewportTheme = useStudioStore((s) => s.viewportTheme);
   const setViewportTheme = useStudioStore((s) => s.setViewportTheme);
   const triggerCamera = useStudioStore((s) => s.triggerCamera);
@@ -456,6 +459,15 @@ export const TopToolbar: React.FC = () => {
           >
             <Box className="w-3.5 h-3.5" />
             <span className="text-[10px]">Muchii</span>
+          </button>
+
+          <button
+            onClick={() => setShowConnectors(!showConnectors)}
+            className={iconBtn(showConnectors)}
+            title="Afișează conectorii pieselor selectate (găuri, pini, axe, roți dințate)"
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+            <span className="text-[10px]">Conectori</span>
           </button>
 
           <button

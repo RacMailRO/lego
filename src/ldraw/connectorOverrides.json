@@ -1,0 +1,30 @@
+{
+  "99010": {
+    "note": "Turntable 28 Tooth Top: turns on the bottom half about the part's Y axis through its origin. The bearing between the halves is not modelled with primitives.",
+    "add": [
+      { "kind": "pin_hole", "origin": [0, 0, 0], "axis": [0, 1, 0], "length": 1 }
+    ]
+  },
+  "99009": {
+    "note": "Turntable 28 Tooth Bottom: the hub that the top half turns on, as two short pin ends so the halves cannot slide apart. Both halves share the same origin when assembled.",
+    "add": [
+      { "kind": "pin_male", "origin": [0, 0.25, 0], "axis": [0, 1, 0], "length": 0.5, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [0, -0.25, 0], "axis": [0, -1, 0], "length": 0.5, "friction": false, "stops": { "neg": true, "pos": false } }
+    ]
+  },
+  "62520": {
+    "note": "Universal Joint 3L End: the fork ears hold the centre cross on an axis through the part origin, perpendicular to the axle bore. Modelled with raw polygons, so not extracted.",
+    "add": [
+      { "kind": "pin_hole", "origin": [0, 0, 0], "axis": [1, 0, 0], "length": 0.9 }
+    ]
+  },
+  "62519": {
+    "note": "Universal Joint 3L Centre: a cross with two perpendicular trunnions through the part origin. Each trunnion is two short pin ends so that it turns in the fork without sliding.",
+    "add": [
+      { "kind": "pin_male", "origin": [0.225, 0, 0], "axis": [1, 0, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [-0.225, 0, 0], "axis": [-1, 0, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [0, 0.225, 0], "axis": [0, 1, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [0, -0.225, 0], "axis": [0, -1, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } }
+    ]
+  }
+}

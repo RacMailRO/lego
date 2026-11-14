@@ -17,9 +17,9 @@ import { useStudioStore } from '../../store/useStudioStore';
 import { PartMesh } from './PartMesh';
 import { InstancedPartsGroup } from './InstancedPartsGroup';
 import { TransformGizmo } from './TransformGizmo';
+import { ConnectorOverlay } from './ConnectorOverlay';
 import { SnapOverlay } from './SnapOverlay';
 import { MechanismMapPanel } from './MechanismMapPanel';
-import { analyzeMechanisms } from '../../simulation/mechanismGraph';
 
 const CameraController: React.FC<{
   orbitRef: React.RefObject<OrbitControlsImpl | null>;
@@ -138,7 +138,6 @@ const MeasureOverlay: React.FC = () => {
 
 export const Viewport3D: React.FC = () => {
   const parts = useStudioStore((s) => s.parts);
-  const connections = useStudioStore((s) => s.connections);
   const editorMode = useStudioStore((s) => s.editorMode);
   const isolatedAssemblyId = useStudioStore((s) => s.isolatedAssemblyId);
   const selectedIds = useStudioStore((s) => s.selectedIds);
@@ -152,12 +151,12 @@ export const Viewport3D: React.FC = () => {
   const isLight = viewportTheme === 'light';
   const bgColor = isLight ? '#eef2f6' : '#181b20';
 
-  const mechanismAnalysis = useMemo(() => {
-    if (editorMode !== 'preview' || parts.length === 0) return null;
-    return analyzeMechanisms(parts, connections);
-    // Recompute topology only when entering preview or when part/connection counts change
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editorMode, parts.length, connections.length]);
+  // The analysis belongs to the preview session, so it always describes the rest pose
+  const mechanismAnalysis = useStudioStore((s) => s.previewSession?.analysis ?? null);
+  const syncPreviewSession = useStudioStore((s) => s.syncPreviewSession);
+  useEffect(() => {
+    if (editorMode === 'preview') syncPreviewSession();
+  }, [editorMode, parts.length, syncPreviewSession]);
 
   const { instancedParts, interactiveParts } = useMemo(() => {
     if (editorMode === 'preview') {
@@ -284,6 +283,7 @@ export const Viewport3D: React.FC = () => {
         </group>
 
         <SnapOverlay />
+        <ConnectorOverlay />
         <MeasureOverlay />
         {editorMode === 'edit' && (
           <TransformGizmo orbitRef={orbitRef} isGizmoDraggingRef={isGizmoDraggingRef} />

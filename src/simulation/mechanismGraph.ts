@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Connection, PartInstance, Quat, Vec3 } from '../core/types';
 import { getPartDefinition } from '../parts/library';
 import { getCachedLDrawGeometry } from '../ldraw/ldrawLoader';
+import { analyzeSceneMobility } from './sceneMobility';
 
 export type KinematicRole =
   | 'wheel'
@@ -37,13 +38,26 @@ export interface AssemblyMember {
   maxVal?: number;
 }
 
+/** One independent motion (1 DOF) of an assembly. */
+export interface AssemblyMode {
+  id: string;
+  name: string;
+  members: AssemblyMember[];
+  summary: string;
+}
+
 export interface MechanismAssembly {
   id: string;
   name: string;
   kind: 'steering' | 'wheel' | 'geartrain' | 'hinge';
+  /** Every part that can move in this assembly. */
   partIds: string[];
+  /** Members of the first motion (the legacy analysis has exactly one). */
   members: AssemblyMember[];
   gearRatioSummary: string;
+  /** Number of independent motions; `modes` lists them, widest first. */
+  dof?: number;
+  modes?: AssemblyMode[];
 }
 
 export interface MechanismAnalysis {
@@ -243,16 +257,55 @@ function areConnectedByUJoint(a: PartMetrics, b: PartMetrics): boolean {
   return closestOnOther.distanceTo(u.pos) <= 1.05;
 }
 
+/** localStorage key: set to "legacy" to compare against the old name-based heuristics. */
+export const MECHANISM_ANALYSIS_MODE_KEY = 'technic.mechanismAnalysis';
+
+function useLegacyAnalysis(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(MECHANISM_ANALYSIS_MODE_KEY) === 'legacy';
+  } catch {
+    return false;
+  }
+}
+
+/** The analysis is a pure function of the parts array, which the store replaces on every change. */
+const analysisCache = new WeakMap<PartInstance[], MechanismAnalysis>();
+
 /**
- * Computes the full DOF & Mechanism Map for the scene:
- * - Anchored parts (0 DOF): chassis beams, multi-pin constrained parts
- * - Movable parts & coupled MechanismAssemblies (1+ DOF): shafts, gear trains,
- *   wheels, steering mechanisms, and single-pin hinges (e.g. side mirrors)
+ * DOF & Mechanism Map for the scene. Mechanisms are discovered from the geometry: connectors
+ * give the mates, the mates give constraints, and the motions are the null space of those
+ * constraints (see sceneMobility / mobility). No part ids or names are consulted.
  */
 export function analyzeMechanisms(
   parts: PartInstance[],
   connections: Connection[]
 ): MechanismAnalysis {
+  if (useLegacyAnalysis()) return analyzeMechanismsLegacy(parts, connections);
+  let analysis = analysisCache.get(parts);
+  if (!analysis) {
+    analysis = analyzeSceneMobility(parts).analysis;
+    analysisCache.set(parts, analysis);
+  }
+  return analysis;
+}
+
+/**
+ * Legacy heuristic analysis (roles guessed from part ids and bounding boxes), kept for
+ * comparison until the rank-based analysis has been validated on more models.
+ *
+ * Computes the full DOF & Mechanism Map for the scene:
+ * - Anchored parts (0 DOF): chassis beams, multi-pin constrained parts
+ * - Movable parts & coupled MechanismAssemblies (1+ DOF): shafts, gear trains,
+ *   wheels, steering mechanisms, and single-pin hinges (e.g. side mirrors)
+ */
+export function analyzeMechanismsLegacy(
+  parts: PartInstance[],
+  connections: Connection[]
+): MechanismAnalysis {
+  // This heuristic analyser predates geometric mate detection and only understands
+  // hand-made snap connections; detected mates are consumed by the rank-based analysis.
+  connections = connections.filter((c) => !c.joint);
+
   const anchoredIds = new Set<string>();
   const movableIds = new Set<string>();
   const assemblies: MechanismAssembly[] = [];

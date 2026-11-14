@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { PartInstance, ProjectData, Quat, Vec3 } from '../core/types';
 import { ensureLDrawPartRegistered } from '../parts/library';
+import { detectSceneConnections } from '../simulation/sceneMates';
+import { ensureConnectorsExtracted, registerEmbeddedConnectorSources } from './connectorRegistry';
 import {
   getLDrawCenterOffset,
   getLDrawColorInfo,
@@ -133,6 +135,7 @@ export async function importMPDToProject(
 
   if (embeddedDatFiles.size > 0) {
     registerEmbeddedLDrawFiles(embeddedDatFiles);
+    registerEmbeddedConnectorSources(embeddedDatFiles);
   }
 
   // Deduplicate unique part IDs and color codes
@@ -150,6 +153,9 @@ export async function importMPDToProject(
       )
     );
   }
+
+  // Parts outside the pre-generated connector data (unofficial or MPD-embedded) are extracted now
+  await ensureConnectorsExtracted(uniquePartIds);
 
   const colorMap = new Map<string, { hex: string; opacity: number }>();
   await Promise.all(
@@ -217,6 +223,9 @@ export async function importMPDToProject(
     }
   }
 
+  // Discover how the parts are joined (pins in holes, axles in bores, meshing gears)
+  const mates = detectSceneConnections(partInstances);
+
   const now = new Date().toISOString();
   return {
     version: '1.0.0',
@@ -227,7 +236,7 @@ export async function importMPDToProject(
     scene: {
       parts: partInstances,
       groups: [],
-      connections: [],
+      connections: mates.connections,
     },
   };
 }

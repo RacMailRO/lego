@@ -15,6 +15,8 @@ import type {
   Vec3,
 } from '../core/types';
 import { getPartDefinition } from '../parts/library';
+import { composePreviewPoses, type RestPose } from '../simulation/kinematicSolver';
+import { analyzeMechanisms, type MechanismAnalysis } from '../simulation/mechanismGraph';
 import { pruneBrokenConnections } from '../snap/snapEngine';
 
 const MAX_HISTORY = 60;
@@ -70,6 +72,14 @@ export interface StudioState {
   // Editor Tools & Settings
   editorMode: EditorMode;
   isolatedAssemblyId: string | null;
+  /**
+   * Preview works on a snapshot: the mechanism analysis and the rest pose are taken when
+   * preview starts, every motion is computed from that rest pose, and leaving preview puts
+   * the model back exactly as it was.
+   */
+  previewSession: PreviewSession | null;
+  /** Current value of each motion, keyed by mode id (radians, or studs for sliding motions) */
+  previewModeValues: Record<string, number>;
   activeTool: ToolMode;
   snapEnabled: boolean;
   snapDistance: number;
@@ -78,6 +88,8 @@ export interface StudioState {
   rotationPivotMode: 'auto_joint' | 'center';
   activePivotConnectionId: string | null;
   showEdges: boolean;
+  /** Debug overlay: draw the physical connectors of the selected parts */
+  showConnectors: boolean;
   viewportTheme: 'dark' | 'light';
   activeSnapCandidate: SnapCandidate | null;
 
@@ -93,6 +105,10 @@ export interface StudioState {
 
   // Actions
   setEditorMode: (mode: EditorMode) => void;
+  /** Rebuilds the preview snapshot if the scene changed while in preview */
+  syncPreviewSession: () => void;
+  setPreviewModeValue: (modeId: string, value: number) => void;
+  resetPreviewPose: () => void;
   setIsolatedAssemblyId: (id: string | null) => void;
   setActiveTool: (tool: ToolMode) => void;
   applyKinematicTransforms: (
@@ -105,6 +121,7 @@ export interface StudioState {
   setRotationPivotMode: (mode: 'auto_joint' | 'center') => void;
   setActivePivotConnectionId: (id: string | null) => void;
   setShowEdges: (show: boolean) => void;
+  setShowConnectors: (show: boolean) => void;
   setViewportTheme: (theme: 'dark' | 'light') => void;
   setActiveSnapCandidate: (candidate: SnapCandidate | null) => void;
   setHoveredId: (id: string | null) => void;
@@ -151,6 +168,20 @@ export interface StudioState {
   markSaved: () => void;
 }
 
+export interface PreviewSession {
+  rest: Map<string, RestPose>;
+  analysis: MechanismAnalysis;
+  partCount: number;
+}
+
+function buildPreviewSession(parts: PartInstance[], connections: Connection[]): PreviewSession {
+  return {
+    rest: new Map(parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }])),
+    analysis: analyzeMechanisms(parts, connections),
+    partCount: parts.length,
+  };
+}
+
 export const useStudioStore = create<StudioState>((set, get) => ({
   projectId: crypto.randomUUID(),
   projectName: 'Proiect Technic Nou',
@@ -171,6 +202,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   editorMode: 'edit',
   isolatedAssemblyId: null,
+  previewSession: null,
+  previewModeValues: {},
   activeTool: 'move',
   snapEnabled: true,
   snapDistance: 0.75,
@@ -179,6 +212,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   rotationPivotMode: 'auto_joint',
   activePivotConnectionId: null,
   showEdges: true,
+  showConnectors: false,
   viewportTheme: 'dark',
   activeSnapCandidate: null,
 
@@ -189,12 +223,65 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   cameraCommand: null,
 
   setEditorMode: (mode) =>
-    set({
-      editorMode: mode,
-      isolatedAssemblyId: mode === 'edit' ? null : get().isolatedAssemblyId,
-      selectedIds: mode === 'preview' ? [] : get().selectedIds,
-      hoveredId: null,
-      activeSnapCandidate: null,
+    set((s) => {
+      // Leaving preview: restore the rest pose, the simulation must not edit the model
+      const session = s.previewSession;
+      const parts =
+        mode === 'edit' && session
+          ? s.parts.map((p) => {
+              const rest = session.rest.get(p.id);
+              return rest ? { ...p, position: rest.position, quaternion: rest.quaternion } : p;
+            })
+          : s.parts;
+      return {
+        editorMode: mode,
+        parts,
+        previewSession: mode === 'preview' ? buildPreviewSession(parts, s.connections) : null,
+        previewModeValues: {},
+        isolatedAssemblyId: mode === 'edit' ? null : s.isolatedAssemblyId,
+        selectedIds: mode === 'preview' ? [] : s.selectedIds,
+        hoveredId: null,
+        activeSnapCandidate: null,
+      };
+    }),
+  syncPreviewSession: () =>
+    set((s) => {
+      if (s.editorMode !== 'preview') return s;
+      if (s.previewSession && s.previewSession.partCount === s.parts.length) return s;
+      // The scene was replaced or edited: its current pose becomes the new rest pose
+      return {
+        previewSession: buildPreviewSession(s.parts, s.connections),
+        previewModeValues: {},
+        isolatedAssemblyId: null,
+      };
+    }),
+  setPreviewModeValue: (modeId, value) =>
+    set((s) => {
+      const session = s.previewSession;
+      if (!session) return s;
+      const previewModeValues = { ...s.previewModeValues, [modeId]: value };
+      const updates = new Map(
+        composePreviewPoses(session.analysis, session.rest, previewModeValues).map((u) => [u.id, u])
+      );
+      return {
+        previewModeValues,
+        parts: s.parts.map((p) => {
+          const u = updates.get(p.id);
+          return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
+        }),
+      };
+    }),
+  resetPreviewPose: () =>
+    set((s) => {
+      const session = s.previewSession;
+      if (!session) return s;
+      return {
+        previewModeValues: {},
+        parts: s.parts.map((p) => {
+          const rest = session.rest.get(p.id);
+          return rest ? { ...p, position: rest.position, quaternion: rest.quaternion } : p;
+        }),
+      };
     }),
   setIsolatedAssemblyId: (id) => set({ isolatedAssemblyId: id }),
   setActiveTool: (tool) => set({ activeTool: tool, measurePoints: [] }),
@@ -216,6 +303,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setRotationPivotMode: (mode) => set({ rotationPivotMode: mode }),
   setActivePivotConnectionId: (id) => set({ activePivotConnectionId: id }),
   setShowEdges: (show) => set({ showEdges: show }),
+  setShowConnectors: (show) => set({ showConnectors: show }),
   setViewportTheme: (theme) => set({ viewportTheme: theme }),
   setActiveSnapCandidate: (candidate) => set({ activeSnapCandidate: candidate }),
   setHoveredId: (id) => set({ hoveredId: id }),

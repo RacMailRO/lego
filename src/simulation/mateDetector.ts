@@ -1,0 +1,433 @@
+/**
+ * Mate detection: finds which connector of one part engages which connector of another,
+ * purely from geometry, and names the resulting joint.
+ *
+ * Input connectors are in each part's local frame (relative to its position/quaternion).
+ * Pure module (no three.js, no store) so it can run in tests and in a worker.
+ */
+import type { ExtractedConnector } from '../ldraw/connectorExtractor';
+
+type V3 = [number, number, number];
+type Q4 = [number, number, number, number];
+
+/** Kinematic joint a mate creates between two parts (true geometry, before any friction policy). */
+export type JointType =
+  /** Round pin in a round or cross hole: rotation about the axis. */
+  | 'revolute'
+  /** Axle in a round hole: rotation about the axis and sliding along it. */
+  | 'cylindrical'
+  /** Axle in a cross hole: sliding along the axis only (held by friction in practice). */
+  | 'prismatic'
+  /** Ball in a socket. */
+  | 'spherical'
+  /** Meshing teeth: couples the motion of two gears (or a pinion and a rack). */
+  | 'gear';
+
+export type GearMeshKind = 'parallel' | 'perpendicular' | 'worm' | 'rack';
+
+export interface MatePart {
+  id: string;
+  position: V3;
+  quaternion: Q4;
+  connectors: ExtractedConnector[];
+}
+
+export interface Mate {
+  id: string;
+  joint: JointType;
+  /** Male side (pin, axle, ball) or, for gears, the first gear. */
+  partAId: string;
+  connectorAId: string;
+  /** Female side (hole, bore, socket) or the second gear. */
+  partBId: string;
+  connectorBId: string;
+  /** World point on the joint: middle of the engaged length, ball centre, or gear pitch point. */
+  point: V3;
+  /** World joint axis (the female connector's axis; for gears, gear A's axis). */
+  axis: V3;
+  /** Engaged length in studs (0 for balls and gears). */
+  overlap: number;
+  /** Pin with friction ribs. */
+  friction?: boolean;
+  gear?: {
+    kind: GearMeshKind;
+    teethA: number;
+    teethB: number;
+    /** World direction in which the two pitch surfaces move together at the pitch point. */
+    tangent: V3;
+    /** Worm meshes only: which side is the worm, and its world axis. */
+    wormIsA?: boolean;
+    wormAxis?: V3;
+  };
+}
+
+export interface MateWarning {
+  kind: 'gear_distance';
+  partIds: [string, string];
+  message: string;
+}
+
+export interface MateDetectionResult {
+  mates: Mate[];
+  warnings: MateWarning[];
+}
+
+export interface WorldConnector {
+  partId: string;
+  connector: ExtractedConnector;
+  /** World origin and unit axis. */
+  o: V3;
+  a: V3;
+  up?: V3;
+}
+
+/** Tolerances in studs / radians; LEGO play and LDraw placement errors are well inside them. */
+export const MATE_TOLERANCE = {
+  /** cos(2 deg): maximum angle between engaged axes. */
+  parallelCos: 0.99939,
+  /** Maximum distance between the two axis lines. */
+  axisDistance: 0.05,
+  /** Minimum engaged length for a pin or axle to count as inserted. */
+  minOverlap: 0.2,
+  /** Maximum distance between a ball centre and its socket centre. */
+  ballDistance: 0.1,
+  /** Gear centre-distance error accepted as meshing. */
+  gearDistance: 0.08,
+  /** Gear centre-distance error reported as "almost meshing". */
+  gearNearMiss: 0.3,
+};
+
+const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const scl = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const len = (a: V3): number => Math.hypot(a[0], a[1], a[2]);
+const cross = (a: V3, b: V3): V3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const normalize = (a: V3): V3 => {
+  const l = len(a);
+  return l > 1e-12 ? scl(a, 1 / l) : [0, 0, 0];
+};
+
+/** Rotates a vector by a unit quaternion [x, y, z, w]. */
+export function rotateByQuaternion(q: Q4, v: V3): V3 {
+  const [x, y, z, w] = q;
+  // t = 2 * cross(q.xyz, v);  v' = v + w * t + cross(q.xyz, t)
+  const tx = 2 * (y * v[2] - z * v[1]);
+  const ty = 2 * (z * v[0] - x * v[2]);
+  const tz = 2 * (x * v[1] - y * v[0]);
+  return [
+    v[0] + w * tx + (y * tz - z * ty),
+    v[1] + w * ty + (z * tx - x * tz),
+    v[2] + w * tz + (x * ty - y * tx),
+  ];
+}
+
+export function toWorldConnectors(part: MatePart): WorldConnector[] {
+  return part.connectors.map((c) => ({
+    partId: part.id,
+    connector: c,
+    o: add(rotateByQuaternion(part.quaternion, c.origin), part.position),
+    a: normalize(rotateByQuaternion(part.quaternion, c.axis)),
+    ...(c.up ? { up: normalize(rotateByQuaternion(part.quaternion, c.up)) } : {}),
+  }));
+}
+
+const MALE_KINDS = new Set(['pin_male', 'axle_shaft', 'ball_stud']);
+const FEMALE_KINDS = new Set(['pin_hole', 'axle_bore', 'ball_socket']);
+
+function jointFor(maleKind: string, femaleKind: string): JointType | null {
+  if (maleKind === 'pin_male' && (femaleKind === 'pin_hole' || femaleKind === 'axle_bore')) {
+    return 'revolute';
+  }
+  if (maleKind === 'axle_shaft' && femaleKind === 'pin_hole') return 'cylindrical';
+  if (maleKind === 'axle_shaft' && femaleKind === 'axle_bore') return 'prismatic';
+  if (maleKind === 'ball_stud' && femaleKind === 'ball_socket') return 'spherical';
+  return null;
+}
+
+export interface ConnectorMatch {
+  joint: JointType;
+  point: V3;
+  axis: V3;
+  overlap: number;
+}
+
+/**
+ * Tests whether a male connector is engaged in a female one. Returns the joint geometry,
+ * or null when the kinds are incompatible or the connectors are not coaxial and overlapping.
+ */
+export function matchConnectors(male: WorldConnector, female: WorldConnector): ConnectorMatch | null {
+  const joint = jointFor(male.connector.kind, female.connector.kind);
+  if (!joint) return null;
+
+  if (joint === 'spherical') {
+    if (len(sub(male.o, female.o)) > MATE_TOLERANCE.ballDistance) return null;
+    return { joint, point: female.o, axis: female.a, overlap: 0 };
+  }
+
+  if (Math.abs(dot(male.a, female.a)) < MATE_TOLERANCE.parallelCos) return null;
+  const w = sub(male.o, female.o);
+  const t = dot(w, female.a);
+  if (len(sub(w, scl(female.a, t))) > MATE_TOLERANCE.axisDistance) return null;
+
+  const halfM = male.connector.length / 2;
+  const halfF = female.connector.length / 2;
+  const lo = Math.max(t - halfM, -halfF);
+  const hi = Math.min(t + halfM, halfF);
+  const overlap = hi - lo;
+  if (overlap < MATE_TOLERANCE.minOverlap) return null;
+
+  return { joint, point: add(female.o, scl(female.a, (lo + hi) / 2)), axis: female.a, overlap };
+}
+
+/**
+ * Effective pitch radius when two bevel-type gears mesh at 90 degrees: their teeth engage on
+ * the bevelled flank, a quarter stud inside the spur pitch circle (12T -> 0.5, 20T -> 1.0).
+ */
+const perpendicularRadius = (teeth: number): number => (teeth - 4) / 16;
+
+/** Worm gears behave like a 0.5-stud pitch radius screw (8T at 1M, 24T at 2M centre distance). */
+const WORM_RADIUS = 0.5;
+/** Rack teeth are 0.25 stud tall; the pitch line runs through their middle. */
+const RACK_PITCH_OFFSET = 0.125;
+
+export interface GearMatch {
+  kind: GearMeshKind;
+  /** Pitch point in world space. */
+  point: V3;
+  /** Centre-distance error in studs (0 = ideal mesh). */
+  error: number;
+  /** World direction of the common pitch-point velocity. */
+  tangent: V3;
+  /** Worm meshes only. */
+  wormIsA?: boolean;
+  wormAxis?: V3;
+}
+
+/**
+ * Tests two gear connectors for meshing. `error` is how far the pair is from the ideal mesh
+ * distance; callers accept it under `gearDistance` and warn under `gearNearMiss`.
+ */
+export function matchGears(ga: WorldConnector, gb: WorldConnector): GearMatch | null {
+  const a = ga.connector.gear;
+  const b = gb.connector.gear;
+  if (!a || !b) return null;
+
+  // Normalise so that a rack or a worm, if present, is always `second`
+  const special = (t: string) => t === 'rack' || t === 'worm';
+  if (special(a.type) && special(b.type)) return null;
+  const [first, second, fa, fb] = special(a.type) ? [gb, ga, b, a] : [ga, gb, a, b];
+  const d = sub(second.o, first.o);
+
+  if (fb.type === 'rack') {
+    if (fa.type !== 'spur' && fa.type !== 'double_bevel') return null;
+    const up = second.up;
+    if (!up) return null;
+    // Pinion axis must be perpendicular to both the rack travel direction and its tooth direction
+    if (Math.abs(dot(first.a, second.a)) > 0.05 || Math.abs(dot(first.a, up)) > 0.05) return null;
+    const rel = sub(first.o, second.o);
+    if (Math.abs(dot(rel, first.a)) > 0.6) return null;
+    // Rack length: teeth are 0.4 stud apart
+    if (Math.abs(dot(rel, second.a)) > (fb.teeth * 0.4) / 2 + 0.2) return null;
+    const height = dot(rel, up) - RACK_PITCH_OFFSET;
+    return {
+      kind: 'rack',
+      point: sub(first.o, scl(up, fa.pitchRadius)),
+      error: Math.abs(height - fa.pitchRadius),
+      tangent: second.a,
+    };
+  }
+
+  if (fb.type === 'worm') {
+    if (fa.type !== 'spur' && fa.type !== 'double_bevel') return null;
+    if (Math.abs(dot(first.a, second.a)) > 0.05) return null;
+    // The worm axis must lie in the gear's plane
+    if (Math.abs(dot(d, first.a)) > 0.3) return null;
+    // Distance between the two (skew) axes, measured along their common normal
+    const n = normalize(cross(first.a, second.a));
+    const distance = Math.abs(dot(d, n));
+    // The gear must sit alongside the worm's threaded length (2 studs)
+    if (Math.abs(dot(d, second.a)) > 1.2) return null;
+    const towardsWorm = scl(n, Math.sign(dot(d, n)) || 1);
+    return {
+      kind: 'worm',
+      point: add(first.o, scl(towardsWorm, fa.pitchRadius)),
+      error: Math.abs(distance - (fa.pitchRadius + WORM_RADIUS)),
+      tangent: second.a,
+      wormIsA: second === ga,
+      wormAxis: second.a,
+    };
+  }
+
+  const axesDot = Math.abs(dot(first.a, second.a));
+
+  if (axesDot > 0.999) {
+    const meshable = (t: string) => t === 'spur' || t === 'double_bevel';
+    if (!meshable(fa.type) || !meshable(fb.type)) return null;
+    const axial = dot(d, first.a);
+    if (Math.abs(axial) > 0.6) return null;
+    const radial = sub(d, scl(first.a, axial));
+    const distance = len(radial);
+    if (distance < 1e-6) return null;
+    return {
+      kind: 'parallel',
+      point: add(first.o, scl(radial, fa.pitchRadius / distance)),
+      error: Math.abs(distance - (fa.pitchRadius + fb.pitchRadius)),
+      tangent: normalize(cross(first.a, radial)),
+    };
+  }
+
+  if (axesDot < 0.035) {
+    const bevel = (t: string) => t === 'bevel' || t === 'double_bevel';
+    if (!bevel(fa.type) || !bevel(fb.type)) return null;
+    // Each gear centre must sit one (other gear's) radius away from the other gear's axis
+    const ra = perpendicularRadius(fa.teeth);
+    const rb = perpendicularRadius(fb.teeth);
+    const distAToAxisB = len(sub(d, scl(second.a, dot(d, second.a))));
+    const distBToAxisA = len(sub(d, scl(first.a, dot(d, first.a))));
+    // The axes themselves must intersect
+    const n = normalize(cross(first.a, second.a));
+    const skew = Math.abs(dot(d, n));
+    // Pitch point: on the line through the apex (where the axes cross) whose distances to
+    // the two axes are in the ratio of the tooth counts, level with gear A.
+    const apex = add(first.o, scl(first.a, dot(d, first.a)));
+    const toA = sub(first.o, apex);
+    const toB = sub(second.o, apex);
+    const lenB = len(toB);
+    if (lenB < 1e-6 || len(toA) < 1e-6) return null;
+    return {
+      kind: 'perpendicular',
+      point: add(first.o, scl(toB, (len(toA) * fa.teeth) / (fb.teeth * lenB))),
+      error: Math.max(Math.abs(distAToAxisB - rb), Math.abs(distBToAxisA - ra), skew),
+      tangent: normalize(cross(first.a, toB)),
+    };
+  }
+
+  return null;
+}
+
+const cellKey = (x: number, y: number, z: number): string => `${x},${y},${z}`;
+
+/** Points every half stud along a connector, used to register it in the spatial grid. */
+function samplePoints(c: WorldConnector): V3[] {
+  const half = c.connector.length / 2;
+  const steps = Math.max(1, Math.ceil(c.connector.length / 0.5));
+  const points: V3[] = [];
+  for (let i = 0; i <= steps; i++) {
+    points.push(add(c.o, scl(c.a, -half + (2 * half * i) / steps)));
+  }
+  return points;
+}
+
+/**
+ * Finds every mate in the scene. Connectors of the same part never mate with each other.
+ */
+export function detectMates(parts: MatePart[]): MateDetectionResult {
+  const males: WorldConnector[] = [];
+  const females: WorldConnector[] = [];
+  const gears: WorldConnector[] = [];
+  for (const part of parts) {
+    for (const wc of toWorldConnectors(part)) {
+      if (MALE_KINDS.has(wc.connector.kind)) males.push(wc);
+      else if (FEMALE_KINDS.has(wc.connector.kind)) females.push(wc);
+      else if (wc.connector.kind === 'gear') gears.push(wc);
+    }
+  }
+
+  // Spatial grid over the female connectors (1-stud cells)
+  const grid = new Map<string, number[]>();
+  females.forEach((f, index) => {
+    const seen = new Set<string>();
+    for (const p of samplePoints(f)) {
+      const key = cellKey(Math.floor(p[0]), Math.floor(p[1]), Math.floor(p[2]));
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const bucket = grid.get(key);
+      if (bucket) bucket.push(index);
+      else grid.set(key, [index]);
+    }
+  });
+
+  const mates: Mate[] = [];
+  const warnings: MateWarning[] = [];
+
+  for (const male of males) {
+    const candidates = new Set<number>();
+    for (const p of samplePoints(male)) {
+      const cx = Math.floor(p[0]);
+      const cy = Math.floor(p[1]);
+      const cz = Math.floor(p[2]);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            const bucket = grid.get(cellKey(cx + dx, cy + dy, cz + dz));
+            if (bucket) for (const index of bucket) candidates.add(index);
+          }
+        }
+      }
+    }
+    for (const index of Array.from(candidates).sort((x, y) => x - y)) {
+      const female = females[index];
+      if (female.partId === male.partId) continue;
+      const match = matchConnectors(male, female);
+      if (!match) continue;
+      mates.push({
+        id: `mate-${mates.length}`,
+        joint: match.joint,
+        partAId: male.partId,
+        connectorAId: male.connector.id,
+        partBId: female.partId,
+        connectorBId: female.connector.id,
+        point: match.point,
+        axis: match.axis,
+        overlap: match.overlap,
+        ...(male.connector.kind === 'pin_male' ? { friction: Boolean(male.connector.friction) } : {}),
+      });
+    }
+  }
+
+  // Gears are few: test every pair
+  for (let i = 0; i < gears.length; i++) {
+    for (let j = i + 1; j < gears.length; j++) {
+      const ga = gears[i];
+      const gb = gears[j];
+      if (ga.partId === gb.partId) continue;
+      const match = matchGears(ga, gb);
+      if (!match) continue;
+      const teethA = ga.connector.gear?.teeth ?? 0;
+      const teethB = gb.connector.gear?.teeth ?? 0;
+      if (match.error <= MATE_TOLERANCE.gearDistance) {
+        mates.push({
+          id: `mate-${mates.length}`,
+          joint: 'gear',
+          partAId: ga.partId,
+          connectorAId: ga.connector.id,
+          partBId: gb.partId,
+          connectorBId: gb.connector.id,
+          point: match.point,
+          axis: ga.a,
+          overlap: 0,
+          gear: {
+            kind: match.kind,
+            teethA,
+            teethB,
+            tangent: match.tangent,
+            ...(match.wormAxis ? { wormIsA: match.wormIsA, wormAxis: match.wormAxis } : {}),
+          },
+        });
+      } else if (match.error <= MATE_TOLERANCE.gearNearMiss) {
+        warnings.push({
+          kind: 'gear_distance',
+          partIds: [ga.partId, gb.partId],
+          message: `Roțile dințate ${teethA}T și ${teethB}T sunt la ${match.error.toFixed(2)}M de distanța de angrenare.`,
+        });
+      }
+    }
+  }
+
+  return { mates, warnings };
+}

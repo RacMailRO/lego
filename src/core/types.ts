@@ -1,3 +1,4 @@
+import type { GearMeshKind, JointType } from '../simulation/mateDetector';
 import type { PartCategory } from './constants';
 
 export type Vec3 = [number, number, number];
@@ -115,6 +116,18 @@ export interface Connection {
   pointAId: string;
   partBId: string;
   pointBId: string;
+  /**
+   * Present on connections detected from geometry (simulation/sceneMates): the kinematic
+   * joint and the physical connectors involved. Part A is the male side (pin, axle, ball).
+   * Connections made by hand with the snap tool do not have these fields.
+   */
+  joint?: JointType;
+  connectorAId?: string;
+  connectorBId?: string;
+  /** Pin with friction ribs (revolute joints only) */
+  friction?: boolean;
+  /** Gear meshes only */
+  gear?: { kind: GearMeshKind; teethA: number; teethB: number };
 }
 
 export interface SnapCandidate {
