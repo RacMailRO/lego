@@ -1,56 +1,201 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { Connect } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, type Plugin } from 'vite';
 
 const customPort = Number(process.env.PORT) || 4720;
 
+const ldrawRoot = path.resolve(process.cwd(), 'public', 'ldraw');
+const ldrawFileCache = new Map<string, string | null>();
+let pFilesSetCache: Set<string> | null = null;
+
+function getPFilesSet(): Set<string> {
+  if (pFilesSetCache) return pFilesSetCache;
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'src', 'ldraw', 'pFiles.json'), 'utf8');
+    pFilesSetCache = new Set<string>(JSON.parse(raw) as string[]);
+  } catch {
+    pFilesSetCache = new Set<string>();
+  }
+  return pFilesSetCache;
+}
+
+function normalizeLDrawKey(rawName: string): string {
+  const cleaned = rawName.trim().replace(/\\/g, '/').toLowerCase();
+  const rel = cleaned.replace(/^(?:(?:parts|p|models)\/)+/, '');
+  if (!rel || rel.includes('..')) return '';
+  if (rel.endsWith('.dat') || rel.endsWith('.ldr')) return rel;
+  return `${rel}.dat`;
+}
+
+function readLDrawDatCached(key: string): string | null {
+  const hit = ldrawFileCache.get(key);
+  if (hit !== undefined) return hit;
+
+  let candidates: string[];
+  if (key === 'ldconfig.ldr') {
+    candidates = [path.join(ldrawRoot, 'LDConfig.ldr')];
+  } else if (key.startsWith('s/')) {
+    candidates = [path.join(ldrawRoot, 'parts', key)];
+  } else if (key.startsWith('48/') || key.startsWith('8/')) {
+    candidates = [
+      path.join(ldrawRoot, 'p', key),
+      path.join(ldrawRoot, 'p', key.replace(/^(48|8)\//, '')),
+    ];
+  } else if (getPFilesSet().has(key)) {
+    candidates = [
+      path.join(ldrawRoot, 'p', key),
+      path.join(ldrawRoot, 'p', '48', key),
+      path.join(ldrawRoot, 'parts', key),
+    ];
+  } else {
+    candidates = [
+      path.join(ldrawRoot, 'parts', key),
+      path.join(ldrawRoot, 'parts', 's', key),
+      path.join(ldrawRoot, 'p', key),
+      path.join(ldrawRoot, 'p', '48', key),
+    ];
+  }
+
+  for (const candidate of candidates) {
+    const resolved = path.resolve(candidate);
+    if (!resolved.startsWith(ldrawRoot + path.sep)) continue;
+    try {
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        const text = fs.readFileSync(resolved, 'utf8');
+        ldrawFileCache.set(key, text);
+        return text;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  ldrawFileCache.set(key, null);
+  return null;
+}
+
+function collectLDrawBatch(ids: string[]): { files: Record<string, string>; missing: string[] } {
+  const files: Record<string, string> = {};
+  const missing: string[] = [];
+  const visited = new Set<string>();
+  const queue: string[] = [];
+
+  for (const raw of ids) {
+    const k = normalizeLDrawKey(raw);
+    if (k && !visited.has(k)) {
+      visited.add(k);
+      queue.push(k);
+    }
+  }
+
+  for (let head = 0; head < queue.length; head++) {
+    const key = queue[head];
+    const content = readLDrawDatCached(key);
+    if (content === null) {
+      missing.push(key);
+      continue;
+    }
+    files[key] = content;
+    if (key.endsWith('.ldr')) continue;
+
+    const lines = content.split(/\r?\n/);
+    for (let li = 0; li < lines.length; li++) {
+      const trimmed = lines[li].trimStart();
+      if (!trimmed.startsWith('1 ')) continue;
+      const tokens = trimmed.split(/\s+/);
+      if (tokens.length < 15) continue;
+      const subKey = normalizeLDrawKey(tokens.slice(14).join(' '));
+      if (subKey && !visited.has(subKey)) {
+        visited.add(subKey);
+        queue.push(subKey);
+      }
+    }
+  }
+
+  return { files, missing };
+}
+
+function attachLDrawMiddlewares(middlewares: Connect.Server): void {
+  middlewares.use('/ldraw', (req, res, next) => {
+    const cleanUrl = (req.url || '/').split('?')[0].replace(/^\/+/, '');
+    const filePath = path.resolve(ldrawRoot, cleanUrl);
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      res.statusCode = 404;
+      res.end('Not found');
+      return;
+    }
+    next();
+  });
+
+  middlewares.use('/__api/ldraw-batch', (req, res) => {
+    if (req.method !== 'POST') {
+      res.statusCode = 405;
+      res.end('Method not allowed');
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    req.on('end', () => {
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { ids?: unknown };
+        const ids = Array.isArray(parsed.ids)
+          ? parsed.ids.filter((x): x is string => typeof x === 'string')
+          : [];
+        const result = collectLDrawBatch(ids);
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        res.statusCode = 400;
+        res.end(String(err));
+      }
+    });
+  });
+
+  middlewares.use('/__api/save-thumbnail', (req, res) => {
+    if (req.method !== 'POST') {
+      res.statusCode = 405;
+      res.end('Method not allowed');
+      return;
+    }
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      try {
+        const { dir = 'thumbnails', filename, dataUrl } = JSON.parse(body);
+        const base64 = dataUrl.split(',')[1];
+        const outDir = path.resolve(process.cwd(), 'public', dir);
+        fs.mkdirSync(outDir, { recursive: true });
+        const outPath = path.join(outDir, filename);
+        fs.writeFileSync(outPath, Buffer.from(base64, 'base64'));
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ ok: true, bytes: Buffer.byteLength(base64, 'base64') }));
+      } catch (err) {
+        res.statusCode = 400;
+        res.end(String(err));
+      }
+    });
+  });
+}
+
 /**
  * Ensures missing /ldraw/* probe requests return a real 404 instead of Vite's SPA index.html,
- * so Three.js LDrawLoader can fall back cleanly between parts/, p/, and models/.
+ * and serves recursive LDraw .dat batches in one round trip via /__api/ldraw-batch.
  */
 function ldrawStrict404Plugin(): Plugin {
   return {
     name: 'ldraw-strict-404',
     configureServer(server) {
-      server.middlewares.use('/ldraw', (req, res, next) => {
-        const cleanUrl = (req.url || '/').split('?')[0].replace(/^\/+/, '');
-        const filePath = path.resolve(process.cwd(), 'public', 'ldraw', cleanUrl);
-        if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-          res.statusCode = 404;
-          res.end('Not found');
-          return;
-        }
-        next();
-      });
-
-      server.middlewares.use('/__api/save-thumbnail', (req, res) => {
-        if (req.method !== 'POST') {
-          res.statusCode = 405;
-          res.end('Method not allowed');
-          return;
-        }
-        let body = '';
-        req.on('data', (chunk) => {
-          body += chunk;
-        });
-        req.on('end', () => {
-          try {
-            const { dir = 'thumbnails', filename, dataUrl } = JSON.parse(body);
-            const base64 = dataUrl.split(',')[1];
-            const outDir = path.resolve(process.cwd(), 'public', dir);
-            fs.mkdirSync(outDir, { recursive: true });
-            const outPath = path.join(outDir, filename);
-            fs.writeFileSync(outPath, Buffer.from(base64, 'base64'));
-            res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ ok: true, bytes: Buffer.byteLength(base64, 'base64') }));
-          } catch (err) {
-            res.statusCode = 400;
-            res.end(String(err));
-          }
-        });
-      });
+      attachLDrawMiddlewares(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      attachLDrawMiddlewares(server.middlewares);
     },
   };
 }

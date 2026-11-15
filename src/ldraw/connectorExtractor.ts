@@ -18,7 +18,10 @@ export type ExtractedConnectorKind =
   | 'ball_stud'
   | 'ball_socket'
   | 'stud'
-  | 'gear';
+  | 'gear'
+  /** Smooth sliding fit: a piston (slider) in its cylinder (slider_bore). Declared by overrides. */
+  | 'slider'
+  | 'slider_bore';
 
 export type GearType = 'spur' | 'bevel' | 'double_bevel' | 'crown' | 'worm' | 'rack';
 
@@ -448,11 +451,18 @@ export function createConnectorExtractor(readFile: LDrawFileReader): ConnectorEx
       if (!root) {
         return { description: '', connectors: [], missing: [normalizeName(fileName)] };
       }
+      // Follow LDraw "~Moved to" aliases so extracted description matches the canonical part
+      let description = root.description;
+      let cur: ParsedFile | null = root;
+      for (let hop = 0; hop < 4 && cur && /^~?Moved to\b/i.test(description) && cur.refs.length > 0; hop++) {
+        cur = await load(cur.refs[0].name);
+        if (cur?.description) description = cur.description;
+      }
       await walk(fileName, IDENTITY, false, 0, out);
       const partBox = await boundingBox(fileName);
       return {
-        description: root.description,
-        connectors: buildConnectors(out, root.description, partBox),
+        description,
+        connectors: buildConnectors(out, description, partBox),
         missing: Array.from(out.missing).sort(),
       };
     },
@@ -572,8 +582,8 @@ function mergeCollinear(segments: RawSegment[], kind: SegmentKind, gapTol: numbe
 function gearTypeFromDescription(description: string, toothName: string): GearType {
   if (/rack/i.test(description) || toothName === 'toothr') return 'rack';
   if (/worm/i.test(description)) return 'worm';
-  if (/double\s+bevel/i.test(description)) return 'double_bevel';
-  if (/bevel/i.test(description)) return 'bevel';
+  if (/double\s+bevel/i.test(description) || /^tooth\d*db/i.test(toothName)) return 'double_bevel';
+  if (/bevel/i.test(description) || /^tooth\d*b/i.test(toothName)) return 'bevel';
   if (/crown/i.test(description) || /^tooth24[abc]$/.test(toothName)) return 'crown';
   return 'spur';
 }
@@ -691,6 +701,8 @@ const KIND_ORDER: ExtractedConnectorKind[] = [
   'ball_socket',
   'stud',
   'gear',
+  'slider',
+  'slider_bore',
 ];
 
 function buildConnectors(

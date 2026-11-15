@@ -414,14 +414,14 @@ describe('analyzeMobility: gears', () => {
           name: 'Crank',
           kind: 'hinge',
           partIds: ['rod', 'piston'],
-          members: [{ partId: 'rod', mode: 'rotate', axis: X, pivot: [0, 0, 0], ratio: 1 }],
+          members: [{ partId: 'rod', name: 'rod', mode: 'rotate', axis: X, pivot: [0, 0, 0], ratio: 1 }],
           gearRatioSummary: '1 DOF',
           dof: 1,
           modes: [
             {
               id: 'mode-crank',
               name: 'Rotire',
-              members: [{ partId: 'rod', mode: 'rotate', axis: X, pivot: [0, 0, 0], ratio: 1 }],
+              members: [{ partId: 'rod', name: 'rod', mode: 'rotate', axis: X, pivot: [0, 0, 0], ratio: 1 }],
               summary: '1.00x',
             },
           ],
@@ -446,5 +446,70 @@ describe('analyzeMobility: gears', () => {
     expect(pistonPos[0]).toBeCloseTo(0);
     expect(pistonPos[2]).toBeCloseTo(0);
     expect(pistonPos[1]).not.toBeCloseTo(2);
+  });
+
+  it('marks self-spin of a 2-ball tie-rod link about its ball-to-ball line as passive', () => {
+    const result = analyzeMobility(
+      [
+        part('frame', [0, 0, 0], { weight: 10 }),
+        part('link', [0, 1.5, 0], { weight: 0.25 }),
+      ],
+      [
+        mate('spherical', 'link', 'frame', [0, 0, 0]),
+        mate('spherical', 'link', 'frame', [0, 3, 0]),
+      ]
+    );
+    expect(result.passiveDof).toBe(1);
+    expect(result.dof).toBe(0);
+    expect(result.mechanisms[0].passive).toBe(true);
+  });
+
+  it('anchors separate structural frames coupled only by gears/chain without floating DOFs', () => {
+    const result = analyzeMobility(
+      [
+        part('frameA', [0, 0, 0], { weight: 20 }),
+        part('shaftA', [0, 1, 0], { weight: 1 }),
+        part('frameB', [0, 0, 6], { weight: 15 }),
+        part('shaftB', [0, 1, 6], { weight: 1 }),
+      ],
+      [
+        mate('revolute', 'shaftA', 'frameA', [0, 1, 0], X),
+        mate('revolute', 'shaftB', 'frameB', [0, 1, 6], X),
+        mate('gear', 'shaftA', 'shaftB', [0, 1, 0], X, {
+          kind: 'chain',
+          teethA: 16,
+          teethB: 16,
+          tangent: X,
+        }),
+      ]
+    );
+    // frameA and frameB are both stationary frames -> only 1 coupled shaft rotation DOF (no 5 floating DOFs)
+    expect(result.dof).toBe(1);
+    expect(result.mechanisms).toHaveLength(1);
+    expect(signedRatio(result.mechanisms[0], 'shaftB', X) / signedRatio(result.mechanisms[0], 'shaftA', X)).toBeCloseTo(1);
+  });
+
+  it('decouples independent moving subcomponents joined through a stationary intermediate body', () => {
+    const result = analyzeMobility(
+      [
+        part('base', [0, 0, 0], { weight: 20, fixed: true }),
+        // Non-fixed rigid triangle bridge attached to base
+        part('bridge', [2, 0, 0], { weight: 5 }),
+        part('brace', [1, 2, 0], { weight: 5 }),
+        // Two independent swinging levers hung off the stationary bridge
+        part('leverA', [2, 2, 0], { weight: 1 }),
+        part('leverB', [4, 0, 0], { weight: 1 }),
+      ],
+      [
+        mate('revolute', 'bridge', 'base', [0, 0, 0], Z),
+        mate('revolute', 'brace', 'base', [0, 1, 0], Z),
+        mate('revolute', 'brace', 'bridge', [2, 1, 0], Z),
+        mate('revolute', 'leverA', 'bridge', [2, 1, 0], X),
+        mate('revolute', 'leverB', 'bridge', [3, 0, 0], Y),
+      ]
+    );
+    expect(result.dof).toBe(2);
+    expect(result.mechanisms).toHaveLength(2);
+    expect(result.mechanisms[0].componentId).not.toBe(result.mechanisms[1].componentId);
   });
 });

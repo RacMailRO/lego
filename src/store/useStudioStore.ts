@@ -14,7 +14,9 @@ import type {
   ToolMode,
   Vec3,
 } from '../core/types';
+import { yieldFrame } from '../core/yieldFrame';
 import { getPartDefinition } from '../parts/library';
+import { getPartWorldBounds } from '../parts/partBounds';
 import { getCachedLDrawGeometry, loadLDrawPartGeometry } from '../ldraw/ldrawLoader';
 import { composePreviewPoses, getAssemblyModes, type RestPose } from '../simulation/kinematicSolver';
 import { analyzeMechanisms, type MechanismAnalysis } from '../simulation/mechanismGraph';
@@ -99,10 +101,11 @@ export interface StudioState {
   /** X-Ray highlight for a selected overlap pair or unconnected part in the Problems panel */
   inspectedIssue: { movingIds: string[]; obstacleIds: string[] } | null;
   problemsPanelOpen: boolean;
+  partSearchOpen: boolean;
   motorPlaying: boolean;
   motorRpm: number;
   gearboxSlideX: number;
-  modelLoadingProgress: { name: string; loaded: number; total: number } | null;
+  modelLoadingProgress: { name: string; loaded: number; total: number; stage?: string } | null;
   activeTool: ToolMode;
   snapEnabled: boolean;
   snapDistance: number;
@@ -114,6 +117,9 @@ export interface StudioState {
   /** Debug overlay: draw the physical connectors of the selected parts */
   showConnectors: boolean;
   viewportTheme: 'dark' | 'light';
+  renderStyle: 'matte' | 'clay' | 'glossy';
+  buildStepsOpen: boolean;
+  buildStepLimit: number | null;
   activeSnapCandidate: SnapCandidate | null;
 
   // Library UI state
@@ -137,8 +143,10 @@ export interface StudioState {
   stepMotors: (dtSec: number) => void;
   setGearboxSlideX: (slideX: number) => void;
   autoResolveOverlaps: () => void;
+  alignMisalignedConnector: (partAId: string, delta: Vec3) => void;
   setInspectedIssue: (issue: { movingIds: string[]; obstacleIds: string[] } | null) => void;
   setProblemsPanelOpen: (open: boolean) => void;
+  setPartSearchOpen: (open: boolean) => void;
   setIsolatedAssemblyId: (id: string | null) => void;
   setActiveTool: (tool: ToolMode) => void;
   applyKinematicTransforms: (
@@ -153,6 +161,11 @@ export interface StudioState {
   setShowEdges: (show: boolean) => void;
   setShowConnectors: (show: boolean) => void;
   setViewportTheme: (theme: 'dark' | 'light') => void;
+  setRenderStyle: (style: 'matte' | 'clay' | 'glossy') => void;
+  setBuildStepsOpen: (open: boolean) => void;
+  setBuildStepLimit: (limit: number | null) => void;
+  jumpToHistoryIndex: (index: number) => void;
+  truncatePartsToStep: (stepCount: number) => void;
   setActiveSnapCandidate: (candidate: SnapCandidate | null) => void;
   setHoveredId: (id: string | null) => void;
   triggerCamera: (preset: CameraPreset) => void;
@@ -161,7 +174,11 @@ export interface StudioState {
   clearMeasurePoints: () => void;
 
   // Selection
-  selectPart: (id: string, additive?: boolean) => void;
+  selectPart: (id: string, additive?: boolean, ignoreGroup?: boolean) => void;
+  setSelectedIds: (ids: string[], additive?: boolean) => void;
+  selectAllParts: () => void;
+  selectConnectedAssembly: () => void;
+  selectSamePartType: () => void;
   clearSelection: () => void;
 
   // History
@@ -175,9 +192,20 @@ export interface StudioState {
   setPartTransform: (id: string, position: Vec3, quaternion: Quat, recordHistory?: boolean) => void;
   moveSelectionDelta: (delta: Vec3, recordHistory?: boolean) => void;
   rotateSelectionDelta: (deltaQuat: Quat, pivot: Vec3, recordHistory?: boolean) => void;
-  setSelectionColor: (color: string) => void;
+  setSelectionColor: (color: string, opacity?: number) => void;
   toggleAxisLock: (axis: 'x' | 'y' | 'z') => void;
   applySnapCandidate: (candidate: SnapCandidate) => void;
+  applyDirectConnection: (
+    candidate: SnapCandidate,
+    movingPartIds: string[],
+    recordPhysicalConnection: boolean
+  ) => void;
+  applySolvedConnectTransforms: (
+    transforms: Map<string, { position: Vec3; quaternion: Quat }>,
+    newConnection?: Omit<Connection, 'id'>,
+    replacements?: Map<string, PartInstance[]>
+  ) => void;
+  cloneAndSnapCandidate: (candidate: SnapCandidate) => void;
   removeConnection: (connectionId: string) => void;
   pruneConnections: () => void;
 
@@ -203,7 +231,7 @@ export interface StudioState {
   setProjectName: (name: string) => void;
   newProject: () => void;
   loadProject: (project: ProjectData) => void;
-  setModelLoadingProgress: (p: { name: string; loaded: number; total: number } | null) => void;
+  setModelLoadingProgress: (p: { name: string; loaded: number; total: number; stage?: string } | null) => void;
   loadModelWithProgress: (project: ProjectData) => Promise<void>;
   toProjectData: () => ProjectData;
   markSaved: () => void;
@@ -256,6 +284,27 @@ function buildPreviewSession(parts: PartInstance[], connections: Connection[]): 
   };
 }
 
+function applyRestPartsState(
+  s: StudioState,
+  resolved: PartInstance[]
+): Partial<StudioState> {
+  if (s.previewSession) {
+    const nextSession = buildPreviewSession(resolved, s.connections);
+    const updates = new Map(
+      composePreviewPoses(nextSession.analysis, nextSession.rest, s.previewModeValues).map((u) => [u.id, u])
+    );
+    return {
+      previewSession: nextSession,
+      previewCollisionDebug: null,
+      parts: resolved.map((p) => {
+        const u = updates.get(p.id);
+        return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
+      }),
+    };
+  }
+  return { parts: resolved, previewCollisionDebug: null };
+}
+
 export const useStudioStore = create<StudioState>((set, get) => ({
   projectId: crypto.randomUUID(),
   projectName: 'Proiect Technic Nou',
@@ -283,6 +332,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   previewCollisionCount: 0,
   inspectedIssue: null,
   problemsPanelOpen: false,
+  partSearchOpen: false,
   motorPlaying: true,
   motorRpm: 60,
   gearboxSlideX: 0,
@@ -297,6 +347,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   showEdges: true,
   showConnectors: false,
   viewportTheme: 'dark',
+  renderStyle: 'matte',
+  buildStepsOpen: false,
+  buildStepLimit: null,
   activeSnapCandidate: null,
 
   favoritePartIds: ['ldraw-32316', 'ldraw-2780', 'ldraw-3705'],
@@ -562,25 +615,32 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const mates = session?.analysis.mates ?? [];
       const { parts: resolved, resolvedCount } = autoResolvePartOverlaps(sourceParts, mates);
       if (resolvedCount === 0) return s;
-      if (session) {
-        const nextSession = buildPreviewSession(resolved, s.connections);
-        const updates = new Map(
-          composePreviewPoses(nextSession.analysis, nextSession.rest, s.previewModeValues).map((u) => [u.id, u])
-        );
+      return applyRestPartsState(s, resolved);
+    }),
+  alignMisalignedConnector: (partAId, delta) =>
+    set((s) => {
+      const session = s.previewSession;
+      const sourceParts = session ? session.restParts : s.parts;
+      let changed = false;
+      const resolved = sourceParts.map((p) => {
+        if (p.id !== partAId) return p;
+        changed = true;
         return {
-          previewSession: nextSession,
-          previewCollisionDebug: null,
-          parts: resolved.map((p) => {
-            const u = updates.get(p.id);
-            return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
-          }),
+          ...p,
+          position: [
+            p.position[0] + delta[0],
+            p.position[1] + delta[1],
+            p.position[2] + delta[2],
+          ] as Vec3,
         };
-      }
-      return { parts: resolved, previewCollisionDebug: null };
+      });
+      if (!changed) return s;
+      return applyRestPartsState(s, resolved);
     }),
   setIsolatedAssemblyId: (id) => set({ isolatedAssemblyId: id }),
   setInspectedIssue: (issue) => set({ inspectedIssue: issue }),
   setProblemsPanelOpen: (open) => set({ problemsPanelOpen: open }),
+  setPartSearchOpen: (open) => set({ partSearchOpen: open }),
   setActiveTool: (tool) => set({ activeTool: tool, measurePoints: [] }),
   applyKinematicTransforms: (updates) =>
     set((s) => {
@@ -602,6 +662,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setShowEdges: (show) => set({ showEdges: show }),
   setShowConnectors: (show) => set({ showConnectors: show }),
   setViewportTheme: (theme) => set({ viewportTheme: theme }),
+  setRenderStyle: (style) => set({ renderStyle: style }),
+  setBuildStepsOpen: (open) =>
+    set((s) => ({
+      buildStepsOpen: open,
+      buildStepLimit: open ? (s.buildStepLimit ?? s.parts.length) : null,
+    })),
+  setBuildStepLimit: (limit) => set({ buildStepLimit: limit }),
   setActiveSnapCandidate: (candidate) => set({ activeSnapCandidate: candidate }),
   setHoveredId: (id) => set({ hoveredId: id }),
   triggerCamera: (preset) =>
@@ -620,15 +687,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     })),
   clearMeasurePoints: () => set({ measurePoints: [] }),
 
-  selectPart: (id, additive = false) =>
+  selectPart: (id, additive = false, ignoreGroup = false) =>
     set((s) => {
       const part = s.parts.find((p) => p.id === id);
       if (!part) return s;
 
-      // If part belongs to a group, select all parts in that group
-      const idsToSelect = part.groupId
-        ? s.parts.filter((p) => p.groupId === part.groupId).map((p) => p.id)
-        : [id];
+      // If part belongs to a group (and not bypassed), select all parts in that group
+      const idsToSelect =
+        !ignoreGroup && part.groupId
+          ? s.parts.filter((p) => p.groupId === part.groupId).map((p) => p.id)
+          : [id];
 
       if (!additive) {
         return { selectedIds: idsToSelect };
@@ -639,6 +707,68 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         return { selectedIds: s.selectedIds.filter((i) => !idsToSelect.includes(i)) };
       }
       return { selectedIds: Array.from(new Set([...s.selectedIds, ...idsToSelect])) };
+    }),
+
+  setSelectedIds: (ids, additive = false) =>
+    set((s) => {
+      const hiddenSet = new Set(s.hiddenPartIds);
+      const validIds = ids.filter((id) => !hiddenSet.has(id));
+      return {
+        selectedIds: additive
+          ? Array.from(new Set([...s.selectedIds, ...validIds]))
+          : validIds,
+        activeSnapCandidate: null,
+      };
+    }),
+
+  selectAllParts: () =>
+    set((s) => {
+      const hiddenSet = new Set(s.hiddenPartIds);
+      return {
+        selectedIds: s.parts.filter((p) => !hiddenSet.has(p.id)).map((p) => p.id),
+        activeSnapCandidate: null,
+      };
+    }),
+
+  selectConnectedAssembly: () =>
+    set((s) => {
+      if (s.selectedIds.length === 0) return s;
+      const hiddenSet = new Set(s.hiddenPartIds);
+      const adj = new Map<string, string[]>();
+      for (const c of s.connections) {
+        if (!adj.has(c.partAId)) adj.set(c.partAId, []);
+        if (!adj.has(c.partBId)) adj.set(c.partBId, []);
+        adj.get(c.partAId)!.push(c.partBId);
+        adj.get(c.partBId)!.push(c.partAId);
+      }
+      const visited = new Set<string>(s.selectedIds);
+      const queue = [...s.selectedIds];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const nxt of adj.get(cur) ?? []) {
+          if (!visited.has(nxt) && !hiddenSet.has(nxt)) {
+            visited.add(nxt);
+            queue.push(nxt);
+          }
+        }
+      }
+      return { selectedIds: Array.from(visited), activeSnapCandidate: null };
+    }),
+
+  selectSamePartType: () =>
+    set((s) => {
+      if (s.selectedIds.length === 0) return s;
+      const hiddenSet = new Set(s.hiddenPartIds);
+      const selSet = new Set(s.selectedIds);
+      const targetTypes = new Set(
+        s.parts.filter((p) => selSet.has(p.id)).map((p) => p.partId)
+      );
+      return {
+        selectedIds: s.parts
+          .filter((p) => !hiddenSet.has(p.id) && targetTypes.has(p.partId))
+          .map((p) => p.id),
+        activeSnapCandidate: null,
+      };
     }),
 
   clearSelection: () => set({ selectedIds: [], activeSnapCandidate: null }),
@@ -696,6 +826,53 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       };
     }),
 
+  jumpToHistoryIndex: (targetIndex) =>
+    set((s) => {
+      const current = cloneSnapshot({
+        parts: s.parts,
+        groups: s.groups,
+        connections: s.connections,
+      });
+      const timeline = [...s.past, current, ...s.future];
+      if (targetIndex < 0 || targetIndex >= timeline.length || targetIndex === s.past.length) {
+        return s;
+      }
+      const chosen = cloneSnapshot(timeline[targetIndex]);
+      return {
+        parts: chosen.parts,
+        groups: chosen.groups,
+        connections: chosen.connections,
+        past: timeline.slice(0, targetIndex),
+        future: timeline.slice(targetIndex + 1),
+        selectedIds: [],
+        activeSnapCandidate: null,
+        isDirty: true,
+      };
+    }),
+
+  truncatePartsToStep: (stepCount) => {
+    const s = get();
+    const clamped = Math.max(0, Math.min(stepCount, s.parts.length));
+    if (clamped >= s.parts.length) return;
+    s.pushHistory();
+    const keptParts = s.parts.slice(0, clamped);
+    const keptIds = new Set(keptParts.map((p) => p.id));
+    const keptConnections = s.connections.filter(
+      (c) => keptIds.has(c.partAId) && keptIds.has(c.partBId)
+    );
+    const usedGroupIds = new Set(keptParts.map((p) => p.groupId).filter(Boolean));
+    const keptGroups = s.groups.filter((g) => usedGroupIds.has(g.id));
+    set({
+      parts: keptParts,
+      connections: keptConnections,
+      groups: keptGroups,
+      selectedIds: [],
+      buildStepLimit: clamped,
+      activeSnapCandidate: null,
+      isDirty: true,
+    });
+  },
+
   addPart: (partId, position, quaternion) => {
     const def = getPartDefinition(partId);
     if (!def) return null;
@@ -703,15 +880,40 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const state = get();
     state.pushHistory();
 
-    // Place slightly offset if parts already exist and no explicit position given
-    const defaultPos: Vec3 = position ?? [0, 0.5, state.parts.length === 0 ? 0 : 0];
+    const quat: Quat = quaternion ?? [0, 0, 0, 1];
+    const defaultPos: Vec3 = position ? [...position] : [0, 0.5, 0];
+
+    // If no explicit position was provided, lift along Y above any overlapping existing parts
+    // so the newly placed part is always visible, selectable, and never intersects scene geometry.
+    if (!position && state.parts.length > 0) {
+      const clearance = 0.25;
+      const existingBounds = state.parts.map((p) =>
+        getPartWorldBounds(p, getPartDefinition(p.partId))
+      );
+      for (let iter = 0; iter < 50; iter++) {
+        const candBounds = getPartWorldBounds({ position: defaultPos, quaternion: quat }, def);
+        let maxOverlapTop = -Infinity;
+        for (const eb of existingBounds) {
+          const overlapsX = candBounds.max.x > eb.min.x - 0.05 && candBounds.min.x < eb.max.x + 0.05;
+          const overlapsY = candBounds.max.y > eb.min.y - 0.05 && candBounds.min.y < eb.max.y + 0.05;
+          const overlapsZ = candBounds.max.z > eb.min.z - 0.05 && candBounds.min.z < eb.max.z + 0.05;
+          if (overlapsX && overlapsY && overlapsZ) {
+            if (eb.max.y > maxOverlapTop) maxOverlapTop = eb.max.y;
+          }
+        }
+        if (maxOverlapTop === -Infinity) break;
+        const bottomOffset = candBounds.min.y - defaultPos[1];
+        defaultPos[1] = Math.ceil((maxOverlapTop + clearance - bottomOffset) * 4) / 4;
+      }
+    }
+
     const id = crypto.randomUUID();
     const instance: PartInstance = {
       id,
       partId: def.id,
       name: def.name,
       position: defaultPos,
-      quaternion: quaternion ?? [0, 0, 0, 1],
+      quaternion: quat,
       color: def.defaultColor,
       groupId: null,
       lockedAxes: { x: false, y: false, z: false },
@@ -818,13 +1020,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     });
   },
 
-  setSelectionColor: (color) => {
+  setSelectionColor: (color, opacity = 1) => {
     const s = get();
     if (s.selectedIds.length === 0) return;
     s.pushHistory();
     const selSet = new Set(s.selectedIds);
     set({
-      parts: s.parts.map((p) => (selSet.has(p.id) ? { ...p, color } : p)),
+      parts: s.parts.map((p) => (selSet.has(p.id) ? { ...p, color, opacity } : p)),
       isDirty: true,
     });
   },
@@ -916,6 +1118,197 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set({
       parts: updatedParts,
       connections: newConnections,
+      activeSnapCandidate: null,
+      isDirty: true,
+    });
+  },
+
+  applyDirectConnection: (candidate, movingPartIds, recordPhysicalConnection) => {
+    const s = get();
+    const movingPart = s.parts.find((p) => p.id === candidate.movingPartId);
+    if (!movingPart) return;
+
+    s.pushHistory();
+
+    const oldPos = new THREE.Vector3(...movingPart.position);
+    const oldQuat = new THREE.Quaternion(...movingPart.quaternion);
+    const newPos = new THREE.Vector3(...candidate.targetPosition);
+    const newQuat = new THREE.Quaternion(...candidate.targetQuaternion);
+    const deltaPos = newPos.clone().sub(oldPos);
+    const deltaQuat = newQuat.clone().multiply(oldQuat.clone().invert());
+    const pivot = oldPos;
+
+    const movingSet = new Set(movingPartIds.length > 0 ? movingPartIds : [movingPart.id]);
+
+    const updatedParts = s.parts.map((p) => {
+      if (!movingSet.has(p.id)) return p;
+      if (p.id === movingPart.id) {
+        return {
+          ...p,
+          position: candidate.targetPosition,
+          quaternion: candidate.targetQuaternion,
+        };
+      }
+      const relPos = new THREE.Vector3(...p.position)
+        .sub(pivot)
+        .applyQuaternion(deltaQuat)
+        .add(pivot)
+        .add(deltaPos);
+      const pQuat = deltaQuat.clone().multiply(new THREE.Quaternion(...p.quaternion)).normalize();
+      return {
+        ...p,
+        position: [relPos.x, relPos.y, relPos.z] as Vec3,
+        quaternion: [pQuat.x, pQuat.y, pQuat.z, pQuat.w] as Quat,
+      };
+    });
+
+    const validExisting = pruneBrokenConnections(updatedParts, s.connections);
+    let finalConnections = validExisting;
+
+    if (recordPhysicalConnection) {
+      const alreadyConnected = validExisting.some(
+        (c) =>
+          (c.partAId === candidate.movingPartId &&
+            c.pointAId === candidate.movingPointId &&
+            c.partBId === candidate.targetPartId &&
+            c.pointBId === candidate.targetPointId) ||
+          (c.partBId === candidate.movingPartId &&
+            c.pointBId === candidate.movingPointId &&
+            c.partAId === candidate.targetPartId &&
+            c.pointAId === candidate.targetPointId)
+      );
+      if (!alreadyConnected) {
+        finalConnections = [
+          ...validExisting,
+          {
+            id: crypto.randomUUID(),
+            type: candidate.connectionType,
+            partAId: candidate.movingPartId,
+            pointAId: candidate.movingPointId,
+            partBId: candidate.targetPartId,
+            pointBId: candidate.targetPointId,
+          },
+        ];
+      }
+    }
+
+    set({
+      parts: updatedParts,
+      connections: finalConnections,
+      activeSnapCandidate: null,
+      isDirty: true,
+    });
+  },
+
+  applySolvedConnectTransforms: (transforms, newConnection, replacements) => {
+    const s = get();
+    if (transforms.size === 0 && (!replacements || replacements.size === 0)) return;
+    s.pushHistory();
+    const expandedParts: PartInstance[] = [];
+    for (const p of s.parts) {
+      const rep = replacements?.get(p.id);
+      if (rep) expandedParts.push(...rep);
+      else expandedParts.push(p);
+    }
+    const updatedParts = expandedParts.map((p) => {
+      const t = transforms.get(p.id);
+      return t ? { ...p, position: t.position, quaternion: t.quaternion } : p;
+    });
+    const validExisting = pruneBrokenConnections(updatedParts, s.connections);
+    let finalConnections = validExisting;
+    if (newConnection) {
+      const alreadyConnected = validExisting.some(
+        (c) =>
+          (c.partAId === newConnection.partAId &&
+            c.pointAId === newConnection.pointAId &&
+            c.partBId === newConnection.partBId &&
+            c.pointBId === newConnection.pointBId) ||
+          (c.partBId === newConnection.partAId &&
+            c.pointBId === newConnection.pointAId &&
+            c.partAId === newConnection.partBId &&
+            c.pointAId === newConnection.pointBId)
+      );
+      if (!alreadyConnected) {
+        finalConnections = [
+          ...validExisting,
+          { id: crypto.randomUUID(), ...newConnection },
+        ];
+      }
+    }
+    set({
+      parts: updatedParts,
+      connections: finalConnections,
+      activeSnapCandidate: null,
+      isDirty: true,
+    });
+  },
+
+  cloneAndSnapCandidate: (candidate) => {
+    const s = get();
+    const movingPart = s.parts.find((p) => p.id === candidate.movingPartId);
+    if (!movingPart) return;
+
+    const deltaPos: Vec3 = [
+      candidate.targetPosition[0] - movingPart.position[0],
+      candidate.targetPosition[1] - movingPart.position[1],
+      candidate.targetPosition[2] - movingPart.position[2],
+    ];
+
+    const oldQuat = new THREE.Quaternion(...movingPart.quaternion);
+    const newQuat = new THREE.Quaternion(...candidate.targetQuaternion);
+    const deltaQuat = newQuat.clone().multiply(oldQuat.clone().invert());
+    const pivot = new THREE.Vector3(...movingPart.position);
+
+    const movingSet = new Set(s.selectedIds.includes(movingPart.id) ? s.selectedIds : [movingPart.id]);
+    const idMap = new Map<string, string>();
+    const clonedParts: PartInstance[] = [];
+
+    for (const p of s.parts) {
+      if (!movingSet.has(p.id)) continue;
+      const newId = crypto.randomUUID();
+      idMap.set(p.id, newId);
+
+      let pos: Vec3;
+      let quat: Quat;
+      if (p.id === movingPart.id) {
+        pos = [...candidate.targetPosition] as Vec3;
+        quat = [...candidate.targetQuaternion] as Quat;
+      } else {
+        const relPos = new THREE.Vector3(...p.position)
+          .sub(pivot)
+          .applyQuaternion(deltaQuat)
+          .add(pivot)
+          .add(new THREE.Vector3(...deltaPos));
+        const pQuat = deltaQuat.clone().multiply(new THREE.Quaternion(...p.quaternion)).normalize();
+        pos = [relPos.x, relPos.y, relPos.z];
+        quat = [pQuat.x, pQuat.y, pQuat.z, pQuat.w];
+      }
+
+      clonedParts.push({
+        ...p,
+        id: newId,
+        position: pos,
+        quaternion: quat,
+        groupId: null,
+        lockedAxes: { ...p.lockedAxes },
+        mechanical: p.mechanical ? { ...p.mechanical } : undefined,
+      });
+    }
+
+    const clonedMovingId = idMap.get(movingPart.id)!;
+    const newConn: Connection = {
+      id: crypto.randomUUID(),
+      type: candidate.connectionType,
+      partAId: clonedMovingId,
+      pointAId: candidate.movingPointId,
+      partBId: candidate.targetPartId,
+      pointBId: candidate.targetPointId,
+    };
+
+    set({
+      parts: [...s.parts, ...clonedParts],
+      connections: [...s.connections, newConn],
+      selectedIds: [clonedMovingId, ...clonedParts.filter((p) => p.id !== clonedMovingId).map((p) => p.id)],
       activeSnapCandidate: null,
       isDirty: true,
     });
@@ -1409,38 +1802,58 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setModelLoadingProgress: (p) => set({ modelLoadingProgress: p }),
 
   loadModelWithProgress: async (project) => {
-    const uniqueLdrawIds = new Set<string>();
-    for (const p of project.scene.parts) {
-      const def = getPartDefinition(p.partId);
-      if (def?.geometrySpec.kind === 'ldraw' && !getCachedLDrawGeometry(def.geometrySpec.ldrawId)) {
-        uniqueLdrawIds.add(def.geometrySpec.ldrawId);
+    try {
+      const uniqueLdrawIds = new Set<string>();
+      for (const p of project.scene.parts) {
+        const def = getPartDefinition(p.partId);
+        if (def?.geometrySpec.kind === 'ldraw' && !getCachedLDrawGeometry(def.geometrySpec.ldrawId)) {
+          uniqueLdrawIds.add(def.geometrySpec.ldrawId);
+        }
       }
-    }
-    const missing = [...uniqueLdrawIds];
-    const total = missing.length;
-    if (total > 0) {
-      let loaded = 0;
-      set({ modelLoadingProgress: { name: project.name, loaded: 0, total } });
-      await new Promise((r) => setTimeout(r, 16));
-      await Promise.all(
-        missing.map((id) =>
-          loadLDrawPartGeometry(id)
-            .catch(() => null)
-            .finally(() => {
-              loaded++;
-              set({ modelLoadingProgress: { name: project.name, loaded, total } });
-            })
-        )
-      );
-    } else {
-      set({ modelLoadingProgress: { name: project.name, loaded: 1, total: 1 } });
-      await new Promise((r) => setTimeout(r, 16));
-    }
+      const missing = [...uniqueLdrawIds];
+      const total = missing.length;
+      if (total > 0) {
+        let loaded = 0;
+        set({ modelLoadingProgress: { name: project.name, loaded: 0, total, stage: 'Geometrii 3D…' } });
+        await yieldFrame();
+        await Promise.all(
+          missing.map((id) =>
+            loadLDrawPartGeometry(id)
+              .catch(() => null)
+              .finally(() => {
+                loaded++;
+                set({
+                  modelLoadingProgress: {
+                    name: project.name,
+                    loaded,
+                    total,
+                    stage: `Geometrii 3D (${loaded}/${total})…`,
+                  },
+                });
+              })
+          )
+        );
+      }
 
-    get().loadProject(project);
-    get().setEditorMode('preview');
-    set({ modelLoadingProgress: null });
-    setTimeout(() => get().triggerCamera('fit_model'), 100);
+      set({ modelLoadingProgress: { name: project.name, loaded: 88, total: 100, stage: 'Încărcare scenă 3D…' } });
+      await yieldFrame();
+      get().loadProject(project);
+
+      set({
+        modelLoadingProgress: { name: project.name, loaded: 94, total: 100, stage: 'Analiză mecanisme & OBB…' },
+      });
+      await yieldFrame();
+      try {
+        get().setEditorMode('preview');
+      } catch (err) {
+        console.warn('Preview analysis failed during model load, falling back to edit mode:', err);
+        get().setEditorMode('edit');
+      }
+
+      setTimeout(() => get().triggerCamera('fit_model'), 100);
+    } finally {
+      set({ modelLoadingProgress: null });
+    }
   },
 
   loadProject: (project) => {
@@ -1453,6 +1866,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       parts: project.scene.parts,
       groups: project.scene.groups ?? [],
       connections: project.scene.connections ?? [],
+      editorMode: 'edit',
+      previewSession: null,
+      previewModeValues: {},
+      previewCollisionDebug: null,
+      previewCollisionCount: 0,
       past: [],
       future: [],
       selectedIds: [],
@@ -1460,43 +1878,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       activeSnapCandidate: null,
       measurePoints: [],
     });
-  },
-
-  setModelLoadingProgress: (p) => set({ modelLoadingProgress: p }),
-
-  loadModelWithProgress: async (project) => {
-    const uniqueLdrawIds = new Set<string>();
-    for (const p of project.scene.parts) {
-      const def = getPartDefinition(p.partId);
-      if (def?.geometrySpec.kind === 'ldraw' && !getCachedLDrawGeometry(def.geometrySpec.ldrawId)) {
-        uniqueLdrawIds.add(def.geometrySpec.ldrawId);
-      }
-    }
-    const missing = [...uniqueLdrawIds];
-    const total = missing.length;
-    if (total > 0) {
-      let loaded = 0;
-      set({ modelLoadingProgress: { name: project.name, loaded: 0, total } });
-      await new Promise((r) => setTimeout(r, 16));
-      await Promise.all(
-        missing.map((id) =>
-          loadLDrawPartGeometry(id)
-            .catch(() => null)
-            .finally(() => {
-              loaded++;
-              set({ modelLoadingProgress: { name: project.name, loaded, total } });
-            })
-        )
-      );
-    } else {
-      set({ modelLoadingProgress: { name: project.name, loaded: 1, total: 1 } });
-      await new Promise((r) => setTimeout(r, 16));
-    }
-
-    get().loadProject(project);
-    get().setEditorMode('preview');
-    set({ modelLoadingProgress: null });
-    setTimeout(() => get().triggerCamera('fit_model'), 100);
   },
 
   toProjectData: () => {

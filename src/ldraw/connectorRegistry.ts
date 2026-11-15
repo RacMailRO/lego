@@ -6,8 +6,8 @@
  * - Other parts (not in the index, or embedded in an imported .mpd) are extracted on demand
  *   with the same extractor, reading the library over HTTP.
  *
- * Connectors are stored in the part's LDraw-origin frame. The viewer recentres every
- * geometry on its bounding box, so `getCenteredConnectors` subtracts that offset.
+ * Connectors and rendered LDraw geometries share the same LDraw-origin frame relative
+ * to `PartInstance.position`.
  */
 import type { ConnectionPoint, ConnectionType, ConnectorKind, PartDefinition, Vec3 } from '../core/types';
 import connectorData from './connectors.json';
@@ -17,8 +17,7 @@ import {
   type ExtractedConnector,
   type ExtractedConnectorKind,
 } from './connectorExtractor';
-import { getCachedLDrawGeometry, getLDrawCenterOffset } from './ldrawLoader';
-import pFiles from './pFiles.json';
+import { fetchLDrawDatText, preloadLDrawDatBatch } from './ldrawLoader';
 
 interface StoredPart {
   description: string;
@@ -31,7 +30,6 @@ const stored = connectorData as unknown as Record<string, StoredPart>;
 /** Parts extracted at runtime, keyed by lower-case LDraw id. An empty list means "tried, none found". */
 const runtimeParts = new Map<string, StoredPart>();
 const embeddedSources = new Map<string, string>();
-const centeredCache = new Map<string, ExtractedConnector[]>();
 const pointsCache = new Map<string, ConnectionPoint[]>();
 
 const cleanId = (ldrawId: string): string => ldrawId.replace(/\.dat$/i, '').toLowerCase();
@@ -72,6 +70,13 @@ function mirrorX(c: ExtractedConnector): ExtractedConnector {
   };
 }
 
+/** Returns true if pre-generated or runtime-cached connector data already exists for `ldrawId`. */
+export function hasStoredConnectors(ldrawId: string): boolean {
+  let id = cleanId(ldrawId);
+  if (id.endsWith(MIRROR_SUFFIX)) id = id.slice(0, -MIRROR_SUFFIX.length);
+  return Boolean(stored[id] || runtimeParts.has(id));
+}
+
 /** Connectors in the part's LDraw-origin frame (Studio units). Empty when none are known. */
 export function getPartConnectors(ldrawId: string): ExtractedConnector[] {
   const id = cleanId(ldrawId);
@@ -89,22 +94,11 @@ export function getPartDescription(ldrawId: string): string | undefined {
 }
 
 /**
- * Connectors in the frame of the rendered (bounding-box centred) geometry, i.e. relative to
- * `PartInstance.position`. Returns null until the part's geometry has been loaded, because
- * the centre offset is only known then.
+ * Connectors relative to `PartInstance.position` (identical to the LDraw-origin frame).
+ * Retained for compatibility with callers expecting the legacy name.
  */
-export function getCenteredConnectors(ldrawId: string): ExtractedConnector[] | null {
-  const cached = centeredCache.get(ldrawId);
-  if (cached) return cached;
-  if (!getCachedLDrawGeometry(ldrawId)) return null;
-
-  const offset = getLDrawCenterOffset(ldrawId);
-  const centered = getPartConnectors(ldrawId).map((c) => ({
-    ...c,
-    origin: [c.origin[0] - offset.x, c.origin[1] - offset.y, c.origin[2] - offset.z] as Vec3,
-  }));
-  centeredCache.set(ldrawId, centered);
-  return centered;
+export function getCenteredConnectors(ldrawId: string): ExtractedConnector[] {
+  return getPartConnectors(ldrawId);
 }
 
 const SNAP_KINDS: Partial<
@@ -165,9 +159,9 @@ export function resolveConnectionPoints(def: PartDefinition): ConnectionPoint[] 
   const cached = pointsCache.get(ldrawId);
   if (cached) return cached;
 
-  const centered = getCenteredConnectors(ldrawId);
-  if (!centered) return def.connectionPoints;
-  const points = connectorsToConnectionPoints(centered);
+  const connectors = getPartConnectors(ldrawId);
+  if (connectors.length === 0) return def.connectionPoints;
+  const points = connectorsToConnectionPoints(connectors);
   const resolved = points.length > 0 ? points : def.connectionPoints;
   pointsCache.set(ldrawId, resolved);
   return resolved;
@@ -180,50 +174,64 @@ export function registerEmbeddedConnectorSources(files: Map<string, string>): vo
   }
 }
 
-const P_FILES_SET = new Set<string>(pFiles as string[]);
-
 async function fetchLDrawFile(name: string): Promise<string | null> {
   const embedded = embeddedSources.get(name);
   if (embedded != null) return embedded;
-  // Route by the primitive index so no request probes the wrong folder (no 404 noise)
-  const url =
-    name.startsWith('s/') || !(name.startsWith('48/') || name.startsWith('8/') || P_FILES_SET.has(name))
-      ? `/ldraw/parts/${name}`
-      : `/ldraw/p/${name}`;
-  try {
-    const res = await fetch(encodeURI(url));
-    return res.ok ? await res.text() : null;
-  } catch {
-    return null;
-  }
+  return fetchLDrawDatText(name);
 }
 
 let runtimeExtractor: ReturnType<typeof createConnectorExtractor> | null = null;
 
 /**
  * Makes sure connectors are available for the given LDraw ids, extracting any part that is
- * not in the pre-generated data. Returns the ids for which no connector could be found.
+ * not in the pre-generated data concurrently from the shared .dat cache.
+ * Returns the ids for which no connector could be found.
  */
 export async function ensureConnectorsExtracted(ldrawIds: string[]): Promise<string[]> {
-  const without: string[] = [];
-  for (const rawId of new Set(ldrawIds)) {
+  const uniqueRaw = Array.from(new Set(ldrawIds));
+  const missingByBase = new Map<string, string[]>();
+
+  for (const rawId of uniqueRaw) {
     let id = cleanId(rawId);
     if (id.endsWith(MIRROR_SUFFIX)) id = id.slice(0, -MIRROR_SUFFIX.length);
-
     if (!stored[id] && !runtimeParts.has(id)) {
-      runtimeExtractor ??= createConnectorExtractor(fetchLDrawFile);
-      try {
-        const result = await runtimeExtractor.extract(`${id}.dat`);
-        runtimeParts.set(id, { description: result.description, connectors: result.connectors });
-      } catch {
-        runtimeParts.set(id, { description: '', connectors: [] });
-      }
-      // Drop cached results computed before the connectors were known
-      for (const key of [rawId, id, `${id}${MIRROR_SUFFIX}`]) {
-        centeredCache.delete(key);
-        pointsCache.delete(key);
-      }
+      const list = missingByBase.get(id) ?? [];
+      list.push(rawId);
+      missingByBase.set(id, list);
     }
+  }
+
+  if (missingByBase.size > 0) {
+    runtimeExtractor ??= createConnectorExtractor(fetchLDrawFile);
+    const missingIds = Array.from(missingByBase.keys());
+    const unembeddedIds = missingIds.filter(
+      (id) => !embeddedSources.has(`${id}.dat`) && !embeddedSources.has(id)
+    );
+    if (unembeddedIds.length > 0) {
+      await preloadLDrawDatBatch(unembeddedIds);
+    }
+
+    await Promise.all(
+      missingIds.map(async (id) => {
+        try {
+          const result = await runtimeExtractor!.extract(`${id}.dat`);
+          runtimeParts.set(id, { description: result.description, connectors: result.connectors });
+        } catch {
+          runtimeParts.set(id, { description: '', connectors: [] });
+        }
+        for (const rawId of missingByBase.get(id) ?? []) {
+          pointsCache.delete(rawId);
+        }
+        pointsCache.delete(id);
+        pointsCache.delete(`${id}${MIRROR_SUFFIX}`);
+      })
+    );
+  }
+
+  const without: string[] = [];
+  for (const rawId of uniqueRaw) {
+    let id = cleanId(rawId);
+    if (id.endsWith(MIRROR_SUFFIX)) id = id.slice(0, -MIRROR_SUFFIX.length);
     if ((lookup(id)?.connectors.length ?? 0) === 0) without.push(rawId);
   }
   return without;

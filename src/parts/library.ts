@@ -1,5 +1,6 @@
 import { TECHNIC_COLORS, TECHNIC_UNITS } from '../core/constants';
 import type { ConnectionPoint, PartDefinition } from '../core/types';
+import { getPartDescription } from '../ldraw/connectorRegistry';
 import { LDRAW_TECHNIC_PARTS } from './ldrawCatalog';
 
 function makeBeamConnectionPoints(holes: number): ConnectionPoint[] {
@@ -237,9 +238,14 @@ export const PARTS_LIBRARY: PartDefinition[] = [
     id: 'motor-m',
     name: 'Technic M-Motor',
     category: 'Motors',
-    description: 'Motor electric Power Functions M (ax coaxial +X)',
     defaultColor: '#6C6E68',
     dimensions: [5, 3, 3],
+    lengthStuds: 5,
+    holeCount: 1,
+    functionality: ['motor', 'rotational'],
+    massGrams: 34,
+    supportedConnections: ['axial', 'rotational'],
+    rotationAxes: [[1, 0, 0]],
     connectionPoints: [
       {
         id: 'motor-output',
@@ -248,6 +254,8 @@ export const PARTS_LIBRARY: PartDefinition[] = [
         defaultConnectionType: 'axial',
         position: [2.4, 0, 0],
         axis: [1, 0, 0],
+        up: [0, 1, 0],
+        bidirectional: true,
       },
     ],
     geometrySpec: { kind: 'motor' },
@@ -270,12 +278,20 @@ export function getPartDefinition(partId: string): PartDefinition | undefined {
 
 export function ensureLDrawPartRegistered(ldrawId: string): PartDefinition {
   const cleanId = ldrawId.replace(/\.dat$/i, '');
+  const desc = getPartDescription(cleanId);
+  const resolvedName =
+    desc && !/^~?Moved to\b/i.test(desc) ? `${desc} (${cleanId})` : `LDraw Part (${cleanId})`;
   const existing = ldrawIdMap.get(cleanId.toLowerCase()) ?? partsMap.get(`ldraw-${cleanId}`);
-  if (existing) return existing;
+  if (existing) {
+    if (existing.name.startsWith('LDraw Part (') && !resolvedName.startsWith('LDraw Part (')) {
+      existing.name = resolvedName;
+    }
+    return existing;
+  }
 
   const def: PartDefinition = {
     id: `ldraw-${cleanId}`,
-    name: `LDraw Part (${cleanId})`,
+    name: resolvedName,
     category: 'Mechanical Components',
     dimensions: [1, 1, 1],
     lengthStuds: 1,

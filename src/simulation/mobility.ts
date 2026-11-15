@@ -207,6 +207,8 @@ interface JointCoordinate {
   depth: number;
   /** Size of the body the joint carries. */
   weight: number;
+  /** Selection priority: 0 = functional joint, 1 = slender/ball-only, 2 = spherical spin. */
+  priority: number;
 }
 
 class UnionFind {
@@ -264,8 +266,8 @@ export function analyzeMobility(
       continue;
     }
     let type: EffectiveJoint = m.joint;
-    if (type === 'prismatic' && lockAxles) type = 'fixed';
-    if (type === 'cylindrical' && ignoreSliding) type = 'revolute';
+    if (type === 'prismatic' && lockAxles && !m.freeSlide) type = 'fixed';
+    if (type === 'cylindrical' && ignoreSliding && !m.freeSlide) type = 'revolute';
     joints.push({ type, partA: m.partAId, partB: m.partBId, point: m.point, axis: m.axis, gear: m.gear });
   }
   for (const [pinId, list] of pinMates) {
@@ -279,7 +281,11 @@ export function analyzeMobility(
     }
   }
 
-  // --- 2. Rigid bodies: merge two bodies when their mutual joints leave no relative motion ---
+  // --- 2. Rigid bodies: merge fixed joints upfront, then merge pairs whose mutual joints leave no relative motion ---
+  for (const j of joints) {
+    if (j.type === 'fixed') uf.union(j.partA, j.partB);
+  }
+  const checkedCounts = new Map<string, number>();
   for (let changed = true; changed; ) {
     changed = false;
     const byPair = new Map<string, Joint[]>();
@@ -292,14 +298,12 @@ export function analyzeMobility(
       list.push(j);
       byPair.set(key, list);
     }
-    for (const list of byPair.values()) {
+    for (const [key, list] of byPair) {
+      if (checkedCounts.get(key) === list.length) continue;
+      checkedCounts.set(key, list.length);
       const a = uf.find(list[0].partA);
       const b = uf.find(list[0].partB);
       if (a === b) continue;
-      if (list.some((j) => j.type === 'fixed')) {
-        changed = uf.union(a, b) || changed;
-        continue;
-      }
       // Relative twist of the pair, taken at one of their joints
       const rows: SparseRow[] = [];
       for (const j of list) {
@@ -334,10 +338,17 @@ export function analyzeMobility(
     (bodyParts.get(root) ?? []).reduce((s, id) => s + (partById.get(id)?.weight ?? 1), 0);
   const bodyIsFixed = (root: string): boolean =>
     (bodyParts.get(root) ?? []).some((id) => partById.get(id)?.fixed);
+  const bodyIsSlenderOnly = (root: string): boolean => {
+    const ids = bodyParts.get(root) ?? [];
+    return ids.length > 0 && ids.every((id) => Boolean(partById.get(id)?.slender));
+  };
 
   // --- 3. Body graph ---
   const bodyJoints: Array<{ a: string; b: string; joint: Joint }> = [];
   const neighbours = new Map<string, Set<string>>();
+  const nonGearNeighbours = new Map<string, Set<string>>();
+  const gearBodies = new Set<string>();
+  const jointsOfBody = new Map<string, Joint[]>();
   for (const j of joints) {
     const a = uf.find(j.partA);
     const b = uf.find(j.partB);
@@ -347,16 +358,46 @@ export function analyzeMobility(
     if (!neighbours.has(b)) neighbours.set(b, new Set());
     neighbours.get(a)!.add(b);
     neighbours.get(b)!.add(a);
+    if (j.type === 'gear') {
+      gearBodies.add(a);
+      gearBodies.add(b);
+    } else {
+      if (!nonGearNeighbours.has(a)) nonGearNeighbours.set(a, new Set());
+      if (!nonGearNeighbours.has(b)) nonGearNeighbours.set(b, new Set());
+      nonGearNeighbours.get(a)!.add(b);
+      nonGearNeighbours.get(b)!.add(a);
+    }
+    if (!jointsOfBody.has(a)) jointsOfBody.set(a, []);
+    if (!jointsOfBody.has(b)) jointsOfBody.set(b, []);
+    jointsOfBody.get(a)!.push(j);
+    jointsOfBody.get(b)!.push(j);
+  }
+  const bodyBallPoints = new Map<string, V3[]>();
+  const bodyIsBallOnly = new Map<string, boolean>();
+  for (const [body, list] of jointsOfBody) {
+    const onlyBalls = list.length > 0 && list.every((j) => j.type === 'spherical');
+    bodyIsBallOnly.set(body, onlyBalls);
+    if (onlyBalls) {
+      bodyBallPoints.set(
+        body,
+        list.map((j) => j.point)
+      );
+    }
   }
 
-  const collect = (start: string, allowed: (body: string) => boolean, seen: Set<string>): string[] => {
+  const collectFrom = (
+    adj: Map<string, Set<string>>,
+    start: string,
+    allowed: (body: string) => boolean,
+    seen: Set<string>
+  ): string[] => {
     const group: string[] = [];
     const queue = [start];
     seen.add(start);
     while (queue.length > 0) {
       const cur = queue.pop()!;
       group.push(cur);
-      for (const next of neighbours.get(cur) ?? []) {
+      for (const next of adj.get(cur) ?? []) {
         if (seen.has(next) || !allowed(next)) continue;
         seen.add(next);
         queue.push(next);
@@ -364,6 +405,8 @@ export function analyzeMobility(
     }
     return group;
   };
+  const collect = (start: string, allowed: (body: string) => boolean, seen: Set<string>): string[] =>
+    collectFrom(neighbours, start, allowed, seen);
 
   const mechanisms: Mechanism[] = [];
   const moving = new Set<string>();
@@ -375,46 +418,51 @@ export function analyzeMobility(
     const assembly = collect(start, () => true, seenBodies);
     if (assembly.length < 2) continue;
 
-    // The base of each connected assembly: all bodies marked fixed, otherwise the most connected / largest body
+    // The base of each connected assembly: all bodies marked fixed, otherwise the largest / most connected body
     const fixedGrounds = assembly.filter(bodyIsFixed);
-    const groundScore = (b: string): number => (neighbours.get(b)?.length ?? 0) * 1000 + bodyWeight(b);
+    const groundScore = (b: string): number => bodyWeight(b) + (neighbours.get(b)?.size ?? 0) * 2;
     const groundSet = new Set<string>(
       fixedGrounds.length > 0
         ? fixedGrounds
         : [assembly.reduce((best, b) => (groundScore(b) > groundScore(best) ? b : best))]
     );
 
-    // Distance of every body from the base, in joints
-    const depth = new Map<string, number>();
-    const queue: string[] = [];
-    for (const g of groundSet) {
-      depth.set(g, 0);
-      queue.push(g);
+    // Every structural sub-assembly connected only via gear/chain mates also needs its own frame anchor;
+    // otherwise it floats with 5-6 rigid-body degrees of freedom.
+    const seenStruct = new Set<string>();
+    for (const member of assembly) {
+      if (seenStruct.has(member)) continue;
+      const comp = collectFrom(nonGearNeighbours, member, () => true, seenStruct);
+      if (comp.some((b) => groundSet.has(b))) continue;
+      const framePool = comp.filter((b) => !gearBodies.has(b));
+      const candidates = framePool.length > 0 ? framePool : comp;
+      groundSet.add(candidates.reduce((best, b) => (groundScore(b) > groundScore(best) ? b : best)));
     }
-    for (let head = 0; head < queue.length; head++) {
-      const cur = queue[head];
-      for (const next of neighbours.get(cur) ?? []) {
-        if (depth.has(next)) continue;
-        depth.set(next, depth.get(cur)! + 1);
-        queue.push(next);
+
+    const computeDepths = (roots: Set<string>): Map<string, number> => {
+      const dist = new Map<string, number>();
+      const queue: string[] = [];
+      for (const g of roots) {
+        dist.set(g, 0);
+        queue.push(g);
       }
-    }
+      for (let head = 0; head < queue.length; head++) {
+        const cur = queue[head];
+        for (const next of neighbours.get(cur) ?? []) {
+          if (dist.has(next)) continue;
+          dist.set(next, dist.get(cur)! + 1);
+          queue.push(next);
+        }
+      }
+      return dist;
+    };
 
-    // Bodies that are linked without passing through the base are solved together
-    const seenFree = new Set<string>(groundSet);
-    for (const first of assembly) {
-      if (seenFree.has(first)) continue;
-      const group = collect(first, (b) => !groundSet.has(b), seenFree);
-      group.sort((x, y) => bodyWeight(y) - bodyWeight(x) || (x < y ? -1 : 1));
-
-      const nCols = group.length * 6;
+    const runNullSpace = (subGroup: string[]) => {
+      const nCols = subGroup.length * 6;
       if (nCols > MAX_UNKNOWNS) {
-        warnings.push(
-          `Subansamblu cu ${group.length} corpuri mobile: prea mare pentru analiză, tratat ca fix.`
-        );
-        continue;
+        return { tooLarge: true as const, nCols, column: new Map<string, number>(), basis: [] as Float64Array[], singularValues: [] as number[], hasGearJoint: false };
       }
-      const column = new Map(group.map((b, i) => [b, i * 6]));
+      const column = new Map(subGroup.map((b, i) => [b, i * 6]));
       const rows: SparseRow[] = [];
       let hasGearJoint = false;
       for (const { a, b, joint } of bodyJoints) {
@@ -452,215 +500,345 @@ export function analyzeMobility(
           if (cols.length > 0) rows.push({ cols, vals });
         }
       }
-
       const { basis, singularValues } = nullSpace(rows, nCols, tolerance);
-      const kept = singularValues.find((s) => s >= tolerance);
-      if (basis.length > 0 || (kept !== undefined && kept < tolerance * 4)) {
-        spectrumGaps.push({
-          bodies: group.length,
-          lowest: singularValues.slice(0, basis.length + 12),
-          largestZero: basis.length > 0 ? singularValues[basis.length - 1] : 0,
-          smallestKept: kept ?? Infinity,
-        });
-      }
-      if (basis.length === 0) continue;
+      return { tooLarge: false as const, nCols, column, basis, singularValues, hasGearJoint };
+    };
 
-      const k = basis.length;
-      // Motions found in this group, with the bodies each one moves
-      const groupModes: Array<{ mechanism: Mechanism; bodies: Set<string> }> = [];
+    // Bodies that are linked without passing through the base are solved together
+    const seenFree = new Set<string>(groundSet);
+    for (const first of assembly) {
+      if (seenFree.has(first)) continue;
+      const group = collect(first, (b) => !groundSet.has(b), seenFree);
+      group.sort((x, y) => bodyWeight(y) - bodyWeight(x) || (x < y ? -1 : 1));
 
-      // Twist of a body in a null vector, with the linear velocity taken at point `p`
-      const twistAt = (vec: Float64Array, body: string, p: V3): { omega: V3; velocity: V3 } => {
-        const col = column.get(body);
-        if (col === undefined) return { omega: [0, 0, 0], velocity: [0, 0, 0] };
-        const omega: V3 = [vec[col], vec[col + 1], vec[col + 2]];
-        const atCentre: V3 = [vec[col + 3], vec[col + 4], vec[col + 5]];
-        return { omega, velocity: add(atCentre, cross(omega, sub(p, bodyCentre.get(body)!))) };
-      };
-
-      // --- Joint coordinates: the relative motion each joint allows, measured per null vector ---
-      const coordinates: JointCoordinate[] = [];
-      for (const { a, b, joint } of bodyJoints) {
-        if (!column.has(a) && !column.has(b)) continue;
-        const freedoms: Array<['rotate' | 'slide', V3]> =
-          joint.type === 'revolute'
-            ? [['rotate', joint.axis]]
-            : joint.type === 'cylindrical'
-              ? [
-                  ['rotate', joint.axis],
-                  ['slide', joint.axis],
-                ]
-              : joint.type === 'prismatic'
-                ? [['slide', joint.axis]]
-                : joint.type === 'spherical'
-                  ? [
-                      ['rotate', [1, 0, 0]],
-                      ['rotate', [0, 1, 0]],
-                      ['rotate', [0, 0, 1]],
-                    ]
-                  : [];
-        const da = depth.get(a) ?? 0;
-        const db = depth.get(b) ?? 0;
-        // The body further from the base is the one this joint carries
-        const carried = da >= db ? a : b;
-        for (const [kind, axis] of freedoms) {
-          const values = basis.map((vec) => {
-            const ta = twistAt(vec, a, joint.point);
-            const tb = twistAt(vec, b, joint.point);
-            const rel = kind === 'rotate' ? sub(ta.omega, tb.omega) : sub(ta.velocity, tb.velocity);
-            return rel[0] * axis[0] + rel[1] * axis[1] + rel[2] * axis[2];
-          });
-          coordinates.push({ values, kind, a, b, depth: Math.min(da, db), weight: bodyWeight(carried) });
-        }
-      }
-      // Joints nearest the base first, and among those the ones carrying the most
-      coordinates.sort((x, y) => x.depth - y.depth || y.weight - x.weight);
-
-      // --- Choose k independent joint coordinates as the drivers (generalised coordinates) ---
-      const drivers: Array<JointCoordinate | null> = [];
-      const driverRows: number[][] = [];
-      const orthonormal: number[][] = [];
-      const tryAdd = (values: number[], coordinate: JointCoordinate | null): void => {
-        const residual = values.slice();
-        for (const q of orthonormal) {
-          let proj = 0;
-          for (let i = 0; i < k; i++) proj += residual[i] * q[i];
-          for (let i = 0; i < k; i++) residual[i] -= proj * q[i];
-        }
-        const norm = Math.hypot(...residual);
-        if (norm < 1e-5 || norm < 1e-4 * Math.hypot(...values)) return;
-        orthonormal.push(residual.map((x) => x / norm));
-        driverRows.push(values);
-        drivers.push(coordinate);
-      };
-      for (const c of coordinates) {
-        if (drivers.length === k) break;
-        tryAdd(c.values, c);
-      }
-      // Motions no joint coordinate can express (should not happen) keep a raw null vector
-      for (let i = 0; i < k && drivers.length < k; i++) {
-        tryAdd(
-          Array.from({ length: k }, (_, n) => (n === i ? 1 : 0)),
-          null
+      const initial = runNullSpace(group);
+      if (initial.tooLarge) {
+        warnings.push(
+          `Subansamblu cu ${group.length} corpuri mobile: prea mare pentru analiză, tratat ca fix.`
         );
+        continue;
       }
-
-      // Mode i: driver i moves by one unit while every other driver is held still
-      const combination = invertMatrix(driverRows);
-      if (!combination) {
-        warnings.push('Baza de mișcări a unui subansamblu nu a putut fi construită.');
+      const initialKept = initial.singularValues.find((s) => s >= tolerance);
+      if (initial.basis.length === 0) {
+        if (initialKept !== undefined && initialKept < tolerance * 4) {
+          spectrumGaps.push({
+            bodies: group.length,
+            lowest: initial.singularValues.slice(0, 12),
+            largestZero: 0,
+            smallestKept: initialKept,
+          });
+        }
         continue;
       }
 
-      for (let modeIndex = 0; modeIndex < k; modeIndex++) {
-        const mode = new Float64Array(nCols);
-        for (let n = 0; n < k; n++) {
-          const factor = combination[n][modeIndex];
-          if (factor === 0) continue;
-          const vec = basis[n];
-          for (let c = 0; c < nCols; c++) mode[c] += factor * vec[c];
+      // Stationary bodies act as part of the frame; add them to groundSet and re-solve each
+      // connected moving subgroup separately so independent mechanisms never couple through noise.
+      const movingInGroup = new Set<string>();
+      for (const vec of initial.basis) {
+        const mags = group.map((_, i) =>
+          Math.max(
+            Math.hypot(vec[i * 6], vec[i * 6 + 1], vec[i * 6 + 2]),
+            Math.hypot(vec[i * 6 + 3], vec[i * 6 + 4], vec[i * 6 + 5])
+          )
+        );
+        const maxMag = Math.max(...mags);
+        if (maxMag < 1e-9) continue;
+        group.forEach((b, i) => {
+          if (mags[i] > maxMag * MOTION_FLOOR && mags[i] > 1e-7) movingInGroup.add(b);
+        });
+      }
+      for (const b of group) {
+        if (!movingInGroup.has(b)) groundSet.add(b);
+      }
+      const depth = computeDepths(groundSet);
+
+      const movingSeen = new Set<string>();
+      const movingSubGroups: string[][] = [];
+      for (const b of movingInGroup) {
+        if (movingSeen.has(b)) continue;
+        const subGroup = collect(b, (x) => movingInGroup.has(x), movingSeen);
+        subGroup.sort((x, y) => bodyWeight(y) - bodyWeight(x) || (x < y ? -1 : 1));
+        movingSubGroups.push(subGroup);
+      }
+
+      for (const subGroup of movingSubGroups) {
+        const solved = subGroup.length === group.length ? initial : runNullSpace(subGroup);
+        if (solved.tooLarge) {
+          warnings.push(
+            `Subansamblu cu ${subGroup.length} corpuri mobile: prea mare pentru analiză, tratat ca fix.`
+          );
+          continue;
+        }
+        const { nCols, column, basis, singularValues, hasGearJoint } = solved;
+        const kept = singularValues.find((s) => s >= tolerance);
+        if (basis.length > 0 || (kept !== undefined && kept < tolerance * 4)) {
+          spectrumGaps.push({
+            bodies: subGroup.length,
+            lowest: singularValues.slice(0, basis.length + 12),
+            largestZero: basis.length > 0 ? singularValues[basis.length - 1] : 0,
+            smallestKept: kept ?? Infinity,
+          });
+        }
+        if (basis.length === 0) continue;
+
+        const k = basis.length;
+        const groupModes: Array<{ mechanism: Mechanism; bodies: Set<string> }> = [];
+
+        // Twist of a body in a null vector, with the linear velocity taken at point `p`
+        const twistAt = (vec: Float64Array, body: string, p: V3): { omega: V3; velocity: V3 } => {
+          const col = column.get(body);
+          if (col === undefined) return { omega: [0, 0, 0], velocity: [0, 0, 0] };
+          const omega: V3 = [vec[col], vec[col + 1], vec[col + 2]];
+          const atCentre: V3 = [vec[col + 3], vec[col + 4], vec[col + 5]];
+          return { omega, velocity: add(atCentre, cross(omega, sub(p, bodyCentre.get(body)!))) };
+        };
+
+        // --- Joint coordinates: the relative motion each joint allows, measured per null vector ---
+        const coordinates: JointCoordinate[] = [];
+        for (const { a, b, joint } of bodyJoints) {
+          if (!column.has(a) && !column.has(b)) continue;
+          const freedoms: Array<['rotate' | 'slide', V3]> =
+            joint.type === 'revolute'
+              ? [['rotate', joint.axis]]
+              : joint.type === 'cylindrical'
+                ? [
+                    ['rotate', joint.axis],
+                    ['slide', joint.axis],
+                  ]
+                : joint.type === 'prismatic'
+                  ? [['slide', joint.axis]]
+                  : joint.type === 'spherical'
+                    ? [
+                        ['rotate', [1, 0, 0]],
+                        ['rotate', [0, 1, 0]],
+                        ['rotate', [0, 0, 1]],
+                      ]
+                    : [];
+          const da = depth.get(a) ?? 0;
+          const db = depth.get(b) ?? 0;
+          // The body further from the base is the one this joint carries
+          const carried = da >= db ? a : b;
+          const priority =
+            joint.type === 'spherical'
+              ? 2
+              : bodyIsSlenderOnly(carried) || bodyIsBallOnly.get(carried)
+                ? 1
+                : 0;
+          for (const [kind, axis] of freedoms) {
+            const values = basis.map((vec) => {
+              const ta = twistAt(vec, a, joint.point);
+              const tb = twistAt(vec, b, joint.point);
+              const rel = kind === 'rotate' ? sub(ta.omega, tb.omega) : sub(ta.velocity, tb.velocity);
+              return rel[0] * axis[0] + rel[1] * axis[1] + rel[2] * axis[2];
+            });
+            coordinates.push({
+              values,
+              kind,
+              a,
+              b,
+              depth: Math.min(da, db),
+              weight: bodyWeight(carried),
+              priority,
+            });
+          }
+        }
+        // Prefer real mechanical joints nearest the base first, then slender/ball links, then spherical spin
+        coordinates.sort((x, y) => x.priority - y.priority || x.depth - y.depth || y.weight - x.weight);
+
+        // --- Choose k independent, well-conditioned joint coordinates as the drivers ---
+        const drivers: Array<JointCoordinate | null> = [];
+        const driverRows: number[][] = [];
+        const orthonormal: number[][] = [];
+        const tryAdd = (values: number[], coordinate: JointCoordinate | null, minRelNorm: number): void => {
+          const valNorm = Math.hypot(...values);
+          if (valNorm < 1e-8) return;
+          const residual = values.slice();
+          for (const q of orthonormal) {
+            let proj = 0;
+            for (let i = 0; i < k; i++) proj += residual[i] * q[i];
+            for (let i = 0; i < k; i++) residual[i] -= proj * q[i];
+          }
+          const norm = Math.hypot(...residual);
+          if (norm < 1e-5 || norm < minRelNorm * valNorm) return;
+          orthonormal.push(residual.map((x) => x / norm));
+          driverRows.push(values);
+          drivers.push(coordinate);
+        };
+        for (const minRel of [0.25, 0.05]) {
+          for (const c of coordinates) {
+            if (drivers.length === k) break;
+            tryAdd(c.values, c, minRel);
+          }
+        }
+        // Complete any remaining nullspace directions with orthogonal standard basis rows
+        for (let i = 0; i < k && drivers.length < k; i++) {
+          const basisDir = Array.from({ length: k }, (_, n) => (n === i ? 1 : 0));
+          for (const q of orthonormal) {
+            let proj = 0;
+            for (let m = 0; m < k; m++) proj += basisDir[m] * q[m];
+            for (let m = 0; m < k; m++) basisDir[m] -= proj * q[m];
+          }
+          const norm = Math.hypot(...basisDir);
+          if (norm < 1e-6) continue;
+          const unit = basisDir.map((x) => x / norm);
+          orthonormal.push(unit);
+          driverRows.push(unit);
+          drivers.push(null);
         }
 
-        const twists = group.map((_, i) => ({
-          omega: [mode[i * 6], mode[i * 6 + 1], mode[i * 6 + 2]] as V3,
-          velocity: [mode[i * 6 + 3], mode[i * 6 + 4], mode[i * 6 + 5]] as V3,
-        }));
-        const magnitude = twists.map((t) => Math.max(len(t.omega), len(t.velocity)));
-        const largest = Math.max(...magnitude);
-        if (largest < 1e-9) continue;
-        // Null vectors of a slightly misaligned model are only approximate: bodies that should
-        // stand still pick up a twist of the order of (misalignment / weakest real constraint),
-        // about 2% on the 42122 model. Anything below MOTION_FLOOR of the largest twist is that
-        // leakage, not motion. Real ratios this small need reductions beyond 1:200.
-        const isMoving = magnitude.map((x) => x > largest * MOTION_FLOOR && x > 1e-7);
-        // Raw null vectors have no driver joint: normalise them by their largest twist
-        const scale = drivers[modeIndex] ? 1 : 1 / largest;
+        // Mode i: driver i moves by one unit while every other driver is held still
+        const combination = invertMatrix(driverRows);
+        if (!combination) {
+          warnings.push('Baza de mișcări a unui subansamblu nu a putut fi construită.');
+          continue;
+        }
 
-        const members: MechanismMember[] = [];
-        const movingBodies = new Set<string>();
-        group.forEach((body, i) => {
-          if (!isMoving[i]) return;
-          movingBodies.add(body);
-          const omega = scl(twists[i].omega, scale);
-          const velocity = scl(twists[i].velocity, scale);
-          const speed = len(omega);
-          const turns = len(twists[i].omega) > magnitude[i] * 1e-3;
-          const centre = bodyCentre.get(body)!;
-          for (const partId of bodyParts.get(body) ?? []) {
-            if (turns) {
-              members.push({
-                partId,
-                mode: 'rotate',
-                // Point of the rotation axis closest to the body centre
-                pivot: add(centre, scl(cross(omega, velocity), 1 / (speed * speed))),
-                axis: scl(omega, 1 / speed),
-                ratio: speed,
-              });
-            } else {
-              members.push({
-                partId,
-                mode: 'translate',
-                pivot: partById.get(partId)?.position ?? centre,
-                axis: normalize(velocity),
-                ratio: len(velocity),
-              });
+        for (let modeIndex = 0; modeIndex < k; modeIndex++) {
+          const mode = new Float64Array(nCols);
+          for (let n = 0; n < k; n++) {
+            const factor = combination[n][modeIndex];
+            if (factor === 0) continue;
+            const vec = basis[n];
+            for (let c = 0; c < nCols; c++) mode[c] += factor * vec[c];
+          }
+
+          const twists = subGroup.map((_, i) => ({
+            omega: [mode[i * 6], mode[i * 6 + 1], mode[i * 6 + 2]] as V3,
+            velocity: [mode[i * 6 + 3], mode[i * 6 + 4], mode[i * 6 + 5]] as V3,
+          }));
+          const magnitude = twists.map((t) => Math.max(len(t.omega), len(t.velocity)));
+          const largest = Math.max(...magnitude);
+          if (largest < 1e-9) continue;
+          // Null vectors of a slightly misaligned model are only approximate: bodies that should
+          // stand still pick up a twist of the order of (misalignment / weakest real constraint),
+          // about 2% on the 42122 model. Anything below MOTION_FLOOR of the largest twist is that
+          // leakage, not motion. Real ratios this small need reductions beyond 1:200.
+          const isMoving = magnitude.map((x) => x > largest * MOTION_FLOOR && x > 1e-7);
+          // Raw null vectors have no driver joint: normalise them by their largest twist
+          const scale = drivers[modeIndex] ? 1 : 1 / largest;
+
+          const members: MechanismMember[] = [];
+          const movingBodies = new Set<string>();
+          let allPassiveBodies = true;
+          subGroup.forEach((body, i) => {
+            if (!isMoving[i]) return;
+            movingBodies.add(body);
+            const omega = scl(twists[i].omega, scale);
+            const velocity = scl(twists[i].velocity, scale);
+            const speed = len(omega);
+            const turns = len(twists[i].omega) > magnitude[i] * 1e-3;
+            const centre = bodyCentre.get(body)!;
+
+            // Check whether this body's motion is passive self-spin:
+            // (a) slender part spinning in place, (b) 1- or 2-ball link spinning about its ball(s) without translating,
+            // or (c) guided piston/slider only rotating in place without sliding.
+            let bodyPassive = bodyIsSlenderOnly(body);
+            if (!bodyPassive && turns && bodyIsBallOnly.get(body)) {
+              const pts = bodyBallPoints.get(body) ?? [];
+              if (pts.length >= 2) {
+                const span = sub(pts[pts.length - 1], pts[0]);
+                const spanLen = len(span);
+                const v0 = add(velocity, cross(omega, sub(pts[0], centre)));
+                const v1 = add(velocity, cross(omega, sub(pts[pts.length - 1], centre)));
+                if (
+                  spanLen > 1e-3 &&
+                  len(v0) < 0.08 * speed &&
+                  len(v1) < 0.08 * speed &&
+                  len(cross(scl(omega, 1 / speed), scl(span, 1 / spanLen))) < 0.25
+                ) {
+                  bodyPassive = true;
+                }
+              } else if (pts.length === 1) {
+                const vBall = add(velocity, cross(omega, sub(pts[0], centre)));
+                if (len(vBall) < 0.08 * speed) bodyPassive = true;
+              }
+            } else if (!bodyPassive && turns && jointsOfBody.get(body)) {
+              const bJoints = jointsOfBody.get(body)!;
+              const ball = bJoints.find((j) => j.type === 'spherical');
+              const guide = bJoints.find((j) => j.type === 'cylindrical');
+              if (ball && guide) {
+                const vAtBall = add(velocity, cross(omega, sub(ball.point, centre)));
+                if (len(vAtBall) < 0.08 * speed) bodyPassive = true;
+              }
+            }
+            if (!bodyPassive) allPassiveBodies = false;
+
+            for (const partId of bodyParts.get(body) ?? []) {
+              if (turns) {
+                members.push({
+                  partId,
+                  mode: 'rotate',
+                  // Point of the rotation axis closest to the body centre
+                  pivot: add(centre, scl(cross(omega, velocity), 1 / (speed * speed))),
+                  axis: scl(omega, 1 / speed),
+                  ratio: speed,
+                });
+              } else {
+                members.push({
+                  partId,
+                  mode: 'translate',
+                  pivot: partById.get(partId)?.position ?? centre,
+                  axis: normalize(velocity),
+                  ratio: len(velocity),
+                });
+              }
+            }
+          });
+          if (members.length === 0) continue;
+
+          // The driver is the heaviest part of the body carried by the driving joint
+          const driver = drivers[modeIndex];
+          let driverBody = subGroup[magnitude.indexOf(largest)];
+          if (driver) {
+            const candidates = [driver.a, driver.b].filter((body) => movingBodies.has(body));
+            if (candidates.length > 0) {
+              driverBody = candidates.reduce((best, body) =>
+                (depth.get(body) ?? 0) > (depth.get(best) ?? 0) ? body : best
+              );
             }
           }
-        });
-        if (members.length === 0) continue;
+          const driverPartId = (bodyParts.get(driverBody) ?? []).reduce((best, id) =>
+            (partById.get(id)?.weight ?? 1) > (partById.get(best)?.weight ?? 1) ? id : best
+          );
 
-        // The driver is the heaviest part of the body carried by the driving joint
-        const driver = drivers[modeIndex];
-        let driverBody = group[magnitude.indexOf(largest)];
-        if (driver) {
-          const candidates = [driver.a, driver.b].filter((body) => movingBodies.has(body));
-          if (candidates.length > 0) {
-            driverBody = candidates.reduce((best, body) =>
-              (depth.get(body) ?? 0) > (depth.get(best) ?? 0) ? body : best
-            );
+          const partIds = members.map((m) => m.partId);
+          const passive = allPassiveBodies || partIds.every((id) => partById.get(id)?.slender);
+          const mechanism: Mechanism = {
+            id: `mech-${mechanisms.length}`,
+            componentId: -1,
+            driverPartId,
+            driverKind: driver?.kind ?? (members[0].mode === 'rotate' ? 'rotate' : 'slide'),
+            partIds,
+            members,
+            passive,
+            hasGear:
+              hasGearJoint &&
+              bodyJoints.some(
+                ({ a, b, joint }) => joint.type === 'gear' && (movingBodies.has(a) || movingBodies.has(b))
+              ),
+          };
+          mechanisms.push(mechanism);
+          groupModes.push({ mechanism, bodies: movingBodies });
+          if (!passive) for (const id of partIds) moving.add(id);
+        }
+
+        // Motions that move a common body belong to one component. Bodies that never move act
+        // as part of the base, so mechanisms hanging off different fixed bodies stay separate.
+        const coupled = new UnionFind();
+        for (const { bodies } of groupModes) {
+          const [firstBody, ...rest] = bodies;
+          for (const body of rest) coupled.union(firstBody, body);
+        }
+        const componentOf = new Map<string, number>();
+        for (const { mechanism, bodies } of groupModes) {
+          const root = coupled.find(bodies.values().next().value as string);
+          let id = componentOf.get(root);
+          if (id === undefined) {
+            id = componentId++;
+            componentOf.set(root, id);
           }
+          mechanism.componentId = id;
         }
-        const driverPartId = (bodyParts.get(driverBody) ?? []).reduce((best, id) =>
-          (partById.get(id)?.weight ?? 1) > (partById.get(best)?.weight ?? 1) ? id : best
-        );
-
-        const partIds = members.map((m) => m.partId);
-        const passive = partIds.every((id) => partById.get(id)?.slender);
-        const mechanism: Mechanism = {
-          id: `mech-${mechanisms.length}`,
-          componentId: -1,
-          driverPartId,
-          driverKind: driver?.kind ?? (members[0].mode === 'rotate' ? 'rotate' : 'slide'),
-          partIds,
-          members,
-          passive,
-          hasGear:
-            hasGearJoint &&
-            bodyJoints.some(
-              ({ a, b, joint }) => joint.type === 'gear' && (movingBodies.has(a) || movingBodies.has(b))
-            ),
-        };
-        mechanisms.push(mechanism);
-        groupModes.push({ mechanism, bodies: movingBodies });
-        if (!passive) for (const id of partIds) moving.add(id);
-      }
-
-      // Motions that move a common body belong to one component. Bodies that never move act
-      // as part of the base, so mechanisms hanging off different fixed bodies stay separate.
-      const coupled = new UnionFind();
-      for (const { bodies } of groupModes) {
-        const [first, ...rest] = bodies;
-        for (const body of rest) coupled.union(first, body);
-      }
-      const componentOf = new Map<string, number>();
-      for (const { mechanism, bodies } of groupModes) {
-        const root = coupled.find(bodies.values().next().value as string);
-        let id = componentOf.get(root);
-        if (id === undefined) {
-          id = componentId++;
-          componentOf.set(root, id);
-        }
-        mechanism.componentId = id;
       }
     }
   }

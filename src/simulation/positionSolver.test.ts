@@ -29,7 +29,7 @@ describe('positionSolver (Stage 4 closed-loop constraints)', () => {
         partBId: 'left',
         connectorAId: 'bL',
         connectorBId: 'lB',
-        joint: 'hinge',
+        joint: 'revolute',
         point: [-2, 0, 0],
         axis: [0, 0, 1],
         overlap: 0.8,
@@ -40,7 +40,7 @@ describe('positionSolver (Stage 4 closed-loop constraints)', () => {
         partBId: 'right',
         connectorAId: 'bR',
         connectorBId: 'rB',
-        joint: 'hinge',
+        joint: 'revolute',
         point: [2, 0, 0],
         axis: [0, 0, 1],
         overlap: 0.8,
@@ -51,7 +51,7 @@ describe('positionSolver (Stage 4 closed-loop constraints)', () => {
         partBId: 'coupler',
         connectorAId: 'lT',
         connectorBId: 'cL',
-        joint: 'hinge',
+        joint: 'revolute',
         point: [-2, 4, 0],
         axis: [0, 0, 1],
         overlap: 0.8,
@@ -62,7 +62,7 @@ describe('positionSolver (Stage 4 closed-loop constraints)', () => {
         partBId: 'coupler',
         connectorAId: 'rT',
         connectorBId: 'cR',
-        joint: 'hinge',
+        joint: 'revolute',
         point: [2, 4, 0],
         axis: [0, 0, 1],
         overlap: 0.8,
@@ -95,5 +95,43 @@ describe('positionSolver (Stage 4 closed-loop constraints)', () => {
       const after = measureMateResidual(poses, mates, rest);
       expect(after).toBeLessThan(0.01);
     }
+  });
+
+  it('aligns joint axes and projects freeSlide/cylindrical errors perpendicular to the axis without locking sliding', () => {
+    const rest = makeRest([
+      ['guide', [0, 0, 0]],
+      ['slider', [0, 0, 0]],
+    ]);
+    const mates: Mate[] = [
+      {
+        id: 'cyl',
+        partAId: 'guide',
+        partBId: 'slider',
+        connectorAId: 'g',
+        connectorBId: 's',
+        joint: 'cylindrical',
+        freeSlide: true,
+        point: [0, 0, 0],
+        axis: [0, 1, 0],
+        overlap: 1,
+      },
+    ];
+
+    // Displace slider radially (x=0.5), along axis (y=1.8 -> must remain free!), and tilt axis by 20° around Z
+    const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), (20 * Math.PI) / 180);
+    const poses = new Map<string, BodyPose>([
+      ['guide', { position: new THREE.Vector3(0, 0, 0), quaternion: new THREE.Quaternion() }],
+      ['slider', { position: new THREE.Vector3(0.5, 1.8, 0), quaternion: tilt }],
+    ]);
+
+    solveClosedLoopPoses(poses, mates, new Set(['guide']), rest, new Set(), 40);
+
+    const solved = poses.get('slider')!;
+    // Radial separation zeroed out, axial sliding y preserved near 1.8, Y axis realigned
+    expect(Math.hypot(solved.position.x, solved.position.z)).toBeLessThan(0.01);
+    expect(solved.position.y).toBeGreaterThan(1.7);
+    const solvedY = new THREE.Vector3(0, 1, 0).applyQuaternion(solved.quaternion);
+    expect(solvedY.y).toBeGreaterThan(0.999);
+    expect(measureMateResidual(poses, mates, rest)).toBeLessThan(0.01);
   });
 });

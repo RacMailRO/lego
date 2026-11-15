@@ -1,13 +1,15 @@
 import * as THREE from 'three';
 import type { PartInstance, ProjectData, Quat, Vec3 } from '../core/types';
-import { ensureLDrawPartRegistered } from '../parts/library';
+import { yieldFrame } from '../core/yieldFrame';
+import { ensureLDrawPartRegistered, getPartDefinition } from '../parts/library';
+import { getPartWorldBounds } from '../parts/partBounds';
 import { detectSceneConnections } from '../simulation/sceneMates';
 import { ensureConnectorsExtracted, registerEmbeddedConnectorSources } from './connectorRegistry';
 import {
-  getLDrawCenterOffset,
   getLDrawColorInfo,
   getMirroredLDrawPartGeometry,
   loadLDrawPartGeometry,
+  preloadLDrawDatBatch,
   registerEmbeddedLDrawFiles,
 } from './ldrawLoader';
 
@@ -25,7 +27,7 @@ const RX_180 = new THREE.Matrix4().makeRotationX(Math.PI);
  * Embedded .dat subfiles (unofficial parts like tires, grilles, stickers) are preserved as parts
  * and registered in memory for LDrawLoader.
  */
-function parseMPDText(text: string): {
+export function parseMPDText(text: string): {
   title: string;
   placements: RawPlacement[];
   embeddedDatFiles: Map<string, string>;
@@ -127,10 +129,11 @@ function parseMPDText(text: string): {
  * Imports an LDraw .mpd / .ldr file into a Technic Studio 3D ProjectData object,
  * preloading all unique hi-res geometries and placing every piece accurately.
  */
+
 export async function importMPDToProject(
   mpdText: string,
   fallbackName = 'Model LDraw',
-  onProgress?: (loaded: number, total: number) => void
+  onProgress?: (loaded: number, total: number, stage?: string) => void
 ): Promise<ProjectData> {
   const { title, placements, embeddedDatFiles } = parseMPDText(mpdText);
 
@@ -143,13 +146,17 @@ export async function importMPDToProject(
   const uniquePartIds = Array.from(new Set(placements.map((p) => p.ldrawId)));
   const uniqueColors = Array.from(new Set(placements.map((p) => p.colorCode)));
 
-  const total = Math.max(uniquePartIds.length, 1);
-  let loaded = 0;
-  onProgress?.(0, total);
+  onProgress?.(4, 100, 'Preîncărcare fișiere LDraw…');
+  await preloadLDrawDatBatch(uniquePartIds);
 
-  // Preload geometries in batches of 16
-  for (let i = 0; i < uniquePartIds.length; i += 16) {
-    const batch = uniquePartIds.slice(i, i + 16);
+  const totalGeom = Math.max(uniquePartIds.length, 1);
+  let loadedGeom = 0;
+  onProgress?.(8, 100, `Geometrii 3D (0/${totalGeom})…`);
+  let lastYield = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  // Preload geometries in larger batches and only yield to the paint loop every >=20ms
+  for (let i = 0; i < uniquePartIds.length; i += 24) {
+    const batch = uniquePartIds.slice(i, i + 24);
     await Promise.all(
       batch.map((id) =>
         loadLDrawPartGeometry(id)
@@ -157,15 +164,26 @@ export async function importMPDToProject(
             // Ignore missing optional subparts
           })
           .finally(() => {
-            loaded++;
-            onProgress?.(loaded, total);
+            loadedGeom++;
+            const pct = 8 + Math.round((loadedGeom / totalGeom) * 52);
+            onProgress?.(pct, 100, `Geometrii 3D (${loadedGeom}/${totalGeom})…`);
           })
       )
     );
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - lastYield >= 20) {
+      await yieldFrame();
+      lastYield = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    }
   }
 
   // Parts outside the pre-generated connector data (unofficial or MPD-embedded) are extracted now
+  onProgress?.(62, 100, 'Extragere conectori…');
+  await yieldFrame();
   await ensureConnectorsExtracted(uniquePartIds);
+
+  onProgress?.(74, 100, 'Pregătire culori & piese…');
+  await yieldFrame();
 
   const colorMap = new Map<string, { hex: string; opacity: number }>();
   await Promise.all(
@@ -174,73 +192,84 @@ export async function importMPDToProject(
     })
   );
 
-  const partInstances: PartInstance[] = [];
-  let minY = Infinity;
-
-  const mirrorXMat = new THREE.Matrix4().makeScale(-1, 1, 1);
-
-  for (const pl of placements) {
-    // Convert LDraw matrix (Y-down, LDU) -> Scene matrix (Y-up, stud pitch)
+  const resolvedPlacements = placements.map((pl) => {
     const sceneMat = RX_180.clone().multiply(pl.matrix).multiply(RX_180);
     const isMirrored = sceneMat.determinant() < 0;
-    const properMat = isMirrored ? sceneMat.clone().multiply(mirrorXMat) : sceneMat;
+    return { pl, sceneMat, isMirrored };
+  });
 
-    let effectiveId = pl.ldrawId;
-    if (isMirrored) {
-      await getMirroredLDrawPartGeometry(pl.ldrawId).catch(() => {});
-      effectiveId = `${pl.ldrawId}__mirror_x`;
-    }
+  // Pre-build X-mirrored geometries before placing instances so getPartWorldBounds sees exact bounds
+  const mirroredIds = Array.from(
+    new Set(resolvedPlacements.filter((r) => r.isMirrored).map((r) => r.pl.ldrawId))
+  );
+  await Promise.all(mirroredIds.map((id) => getMirroredLDrawPartGeometry(id).catch(() => {})));
 
-    const def = ensureLDrawPartRegistered(effectiveId);
-
+  const projectPlacements = resolvedPlacements.map(({ pl, sceneMat, isMirrored }) => {
+    const properMat = isMirrored ? sceneMat.clone().multiply(new THREE.Matrix4().makeScale(-1, 1, 1)) : sceneMat;
+    const effectiveId = isMirrored ? `${pl.ldrawId}__mirror_x` : pl.ldrawId;
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
     const scale = new THREE.Vector3();
     properMat.decompose(pos, quat, scale);
-
     quat.normalize();
     pos.multiplyScalar(LDU_TO_STUD);
+    return { ldrawId: effectiveId, colorCode: pl.colorCode, pos, quat };
+  });
 
-    // Compensate for the geometry bounding-box centering applied in ldrawLoader
-    const centerOffset = getLDrawCenterOffset(
-      def.geometrySpec.kind === 'ldraw' ? def.geometrySpec.ldrawId : effectiveId
-    );
-    centerOffset.applyQuaternion(quat);
-    pos.add(centerOffset);
+  return finalizeMPDPlacements(projectPlacements, title || fallbackName, colorMap, onProgress);
+}
 
-    minY = Math.min(minY, pos.y);
+/**
+ * Shared placement-to-ProjectData finalizer (resting at y=0 + connection detection)
+ * used by both browser importMPDToProject and Node test importMPDNode.
+ */
+export async function finalizeMPDPlacements(
+  placements: Array<{ ldrawId: string; colorCode: string; pos: THREE.Vector3; quat: THREE.Quaternion }>,
+  name: string,
+  colorMap?: Map<string, { hex: string; opacity: number }>,
+  onProgress?: (loaded: number, total: number, stage?: string) => void
+): Promise<ProjectData> {
+  const partInstances: PartInstance[] = [];
+  let minY = Infinity;
 
-    const colorInfo = colorMap.get(pl.colorCode) ?? { hex: '#a0a5a9', opacity: 1.0 };
+  for (const pl of placements) {
+    const def = ensureLDrawPartRegistered(pl.ldrawId);
+    const colorInfo = colorMap?.get(pl.colorCode) ?? { hex: '#a0a5a9', opacity: 1.0 };
 
-    partInstances.push({
+    const instance: PartInstance = {
       id: crypto.randomUUID(),
       partId: def.id,
       name: def.name,
-      position: [pos.x, pos.y, pos.z] as Vec3,
-      quaternion: [quat.x, quat.y, quat.z, quat.w] as Quat,
+      position: [pl.pos.x, pl.pos.y, pl.pos.z] as Vec3,
+      quaternion: [pl.quat.x, pl.quat.y, pl.quat.z, pl.quat.w] as Quat,
       color: colorInfo.hex,
       opacity: colorInfo.opacity < 1.0 ? colorInfo.opacity : undefined,
       groupId: null,
       lockedAxes: { x: false, y: false, z: false },
-    });
+    };
+    partInstances.push(instance);
+
+    minY = Math.min(minY, getPartWorldBounds(instance, getPartDefinition(def.id) ?? def).min.y);
   }
 
   // Rest model cleanly on the grid plane
   if (Number.isFinite(minY)) {
-    const liftY = -minY + 1.2;
+    const liftY = -minY;
     for (const p of partInstances) {
       p.position[1] += liftY;
     }
   }
 
   // Discover how the parts are joined (pins in holes, axles in bores, meshing gears)
+  onProgress?.(80, 100, 'Detecție conexiuni…');
+  await yieldFrame();
   const mates = detectSceneConnections(partInstances);
 
   const now = new Date().toISOString();
   return {
     version: '1.0.0',
     id: crypto.randomUUID(),
-    name: title || fallbackName,
+    name,
     createdAt: now,
     updatedAt: now,
     scene: {

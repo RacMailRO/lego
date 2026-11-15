@@ -14,8 +14,9 @@ import {
   EyeOff,
   Network,
   Pencil,
+  Ungroup,
 } from 'lucide-react';
-import { TECHNIC_COLORS } from '../../core/constants';
+import { LEGO_COLORS, TECHNIC_COLORS } from '../../core/constants';
 import { getPartDefinition } from '../../parts/library';
 import { useStudioStore } from '../../store/useStudioStore';
 import type { GroupInstance, Quat, Vec3 } from '../../core/types';
@@ -41,6 +42,7 @@ export const InspectorPanel: React.FC = () => {
   const activePivotConnectionId = useStudioStore((s) => s.activePivotConnectionId);
   const setActivePivotConnectionId = useStudioStore((s) => s.setActivePivotConnectionId);
   const groupSelection = useStudioStore((s) => s.groupSelection);
+  const ungroupSelection = useStudioStore((s) => s.ungroupSelection);
   const selectGroup = useStudioStore((s) => s.selectGroup);
   const renameGroup = useStudioStore((s) => s.renameGroup);
   const setGroupParent = useStudioStore((s) => s.setGroupParent);
@@ -56,6 +58,21 @@ export const InspectorPanel: React.FC = () => {
   const [renameValue, setRenameValue] = useState('');
   const [hierarchySearch, setHierarchySearch] = useState('');
   const [showAllRootParts, setShowAllRootParts] = useState(false);
+  const [showAllColors, setShowAllColors] = useState(false);
+  const [colorSearch, setColorSearch] = useState('');
+  const [colorGroup, setColorGroup] = useState<'ALL' | 'Solid' | 'Transparent' | 'Metal' | 'Rubber'>('ALL');
+
+  const filteredLegoColors = useMemo(() => {
+    const q = colorSearch.trim().toLowerCase();
+    return LEGO_COLORS.filter((c) => {
+      if (colorGroup === 'Solid' && c.group !== 'Solid') return false;
+      if (colorGroup === 'Transparent' && c.group !== 'Transparent') return false;
+      if (colorGroup === 'Metal' && c.group !== 'Metallic' && c.group !== 'Pearl' && c.group !== 'Chrome') return false;
+      if (colorGroup === 'Rubber' && c.group !== 'Rubber') return false;
+      if (!q) return true;
+      return c.name.toLowerCase().includes(q) || String(c.code).includes(q);
+    });
+  }, [colorSearch, colorGroup]);
 
   const hiddenSet = useMemo(() => new Set(hiddenPartIds), [hiddenPartIds]);
 
@@ -215,16 +232,27 @@ export const InspectorPanel: React.FC = () => {
 
             {/* Color Swatches */}
             <div>
-              <div className="text-[11px] font-medium text-neutral-400 mb-1.5">Culoare Technic</div>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[11px] font-medium text-neutral-400">Culoare LEGO</span>
+                <button
+                  type="button"
+                  onClick={() => setShowAllColors((v) => !v)}
+                  className="text-[10px] text-blue-400 hover:text-blue-300 transition"
+                >
+                  {showAllColors ? 'Restrânge' : `Toate (${LEGO_COLORS.length})`}
+                </button>
+              </div>
               <div className="grid grid-cols-5 gap-1.5">
                 {TECHNIC_COLORS.map((c) => {
-                  const active = (primary.color ?? '').toLowerCase() === c.hex.toLowerCase();
+                  const active =
+                    (primary.color ?? '').toLowerCase() === c.hex.toLowerCase() &&
+                    (primary.opacity ?? 1) === 1;
                   return (
                     <button
                       key={c.id}
                       type="button"
                       title={c.name}
-                      onClick={() => setSelectionColor(c.hex)}
+                      onClick={() => setSelectionColor(c.hex, 1)}
                       className={`h-6 rounded border transition ${
                         active
                           ? 'border-white scale-105 ring-1 ring-blue-400'
@@ -235,6 +263,78 @@ export const InspectorPanel: React.FC = () => {
                   );
                 })}
               </div>
+
+              {showAllColors && (
+                <div className="mt-2.5 pt-2 border-t border-neutral-800 space-y-2">
+                  <input
+                    type="text"
+                    value={colorSearch}
+                    onChange={(e) => setColorSearch(e.target.value)}
+                    placeholder="Caută culoare sau cod (ex. trans, azure)..."
+                    className="w-full px-2 py-1 text-[11px] rounded bg-[#15181d] border border-neutral-700/80 text-neutral-200 placeholder:text-neutral-500 focus:outline-none focus:border-blue-500"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {(
+                      [
+                        ['ALL', 'Toate'],
+                        ['Solid', 'Solid'],
+                        ['Transparent', 'Trans'],
+                        ['Metal', 'Metal/Pearl'],
+                        ['Rubber', 'Cauciuc'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setColorGroup(key)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] transition ${
+                          colorGroup === key
+                            ? 'bg-blue-600/25 text-blue-300 border border-blue-500/40'
+                            : 'bg-[#15181d] text-neutral-400 hover:text-neutral-200'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-8 gap-1 max-h-48 overflow-y-auto pr-0.5">
+                    {filteredLegoColors.map((c) => {
+                      const active =
+                        (primary.color ?? '').toLowerCase() === c.hex.toLowerCase() &&
+                        Math.abs((primary.opacity ?? 1) - c.opacity) < 0.05;
+                      const isTrans = c.opacity < 1;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          title={`${c.name} (#${c.code})${isTrans ? ' [Transparent]' : ''}`}
+                          onClick={() => setSelectionColor(c.hex, c.opacity)}
+                          className={`relative h-5 rounded border transition overflow-hidden ${
+                            active
+                              ? 'border-white scale-110 ring-1 ring-blue-400 z-10'
+                              : 'border-neutral-700 hover:border-neutral-300'
+                          }`}
+                          style={
+                            isTrans
+                              ? {
+                                  backgroundImage:
+                                    'linear-gradient(45deg, #3f3f46 25%, transparent 25%), linear-gradient(-45deg, #3f3f46 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #3f3f46 75%), linear-gradient(-45deg, transparent 75%, #3f3f46 75%)',
+                                  backgroundSize: '8px 8px',
+                                  backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0px',
+                                }
+                              : undefined
+                          }
+                        >
+                          <span
+                            className="absolute inset-0"
+                            style={{ backgroundColor: c.hex, opacity: c.opacity }}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Connections */}
@@ -337,6 +437,17 @@ export const InspectorPanel: React.FC = () => {
                   <FolderPlus className="w-3 h-3" />
                 </button>
               )}
+              {selectedParts.some((p) => p.groupId) && (
+                <button
+                  type="button"
+                  onClick={ungroupSelection}
+                  className="p-1 rounded bg-amber-600/25 hover:bg-amber-600/40 text-amber-300 transition"
+                  title="Degrupează selecția (Ctrl+U)"
+                  data-testid="ungroup-selection-btn"
+                >
+                  <Ungroup className="w-3 h-3" />
+                </button>
+              )}
               {parts.length >= 2 && (
                 <button
                   type="button"
@@ -380,8 +491,9 @@ export const InspectorPanel: React.FC = () => {
                   >
                     <button
                       type="button"
-                      onClick={(e) => selectPart(p.id, e.shiftKey || e.ctrlKey)}
+                      onClick={(e) => selectPart(p.id, e.shiftKey || e.ctrlKey, true)}
                       className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                      title="Click: selectează doar această piesă pentru editare"
                     >
                       <Box className="w-3 h-3 text-neutral-500 shrink-0" />
                       <span className="truncate">{p.name}</span>

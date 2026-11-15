@@ -1,3 +1,5 @@
+import ldrawColorsJson from './ldrawColors.json';
+
 /**
  * Standard Modular Coordinate System for Technic Studio 3D.
  *
@@ -57,9 +59,24 @@ export const TECHNIC_COLORS: TechnicColor[] = [
   { id: 'teal', name: 'Dark Azure', hex: '#078bc9' },
 ];
 
+export type LegoColorGroup = 'Solid' | 'Transparent' | 'Chrome' | 'Pearl' | 'Metallic' | 'Rubber';
+
+export interface LegoColor {
+  id: string;
+  code: number;
+  name: string;
+  hex: string;
+  opacity: number;
+  group: LegoColorGroup;
+}
+
+export const LEGO_COLORS: LegoColor[] = ldrawColorsJson as LegoColor[];
+
 export const PART_CATEGORIES = [
   'Technic Beams',
+  'Half Beams',
   'Liftarms',
+  'Frames',
   'Axles',
   'Bushings',
   'Pins',
@@ -73,7 +90,6 @@ export const PART_CATEGORIES = [
   'Universal Joints',
   'Turntables',
   'Panels',
-  'Frames',
   'Motors',
   'Mechanical Components',
 ] as const;

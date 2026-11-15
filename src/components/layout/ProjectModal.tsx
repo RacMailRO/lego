@@ -24,6 +24,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, initialTab, on
   const projectId = useStudioStore((s) => s.projectId);
   const projectName = useStudioStore((s) => s.projectName);
   const loadProject = useStudioStore((s) => s.loadProject);
+  const loadModelWithProgress = useStudioStore((s) => s.loadModelWithProgress);
   const toProjectData = useStudioStore((s) => s.toProjectData);
   const setProjectName = useStudioStore((s) => s.setProjectName);
   const markSaved = useStudioStore((s) => s.markSaved);
@@ -133,8 +134,8 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, initialTab, on
                     <div className="flex items-center gap-1.5">
                       <button
                         onClick={() => {
-                          loadProject(p);
                           onClose();
+                          void loadModelWithProgress(p);
                         }}
                         className="px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded text-xs font-medium"
                       >
@@ -205,8 +206,8 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, initialTab, on
                     </div>
                     <button
                       onClick={() => {
-                        loadProject(v.data);
                         onClose();
+                        void loadModelWithProgress(v.data);
                       }}
                       className="px-2.5 py-1 bg-neutral-700 hover:bg-neutral-600 text-neutral-100 rounded text-xs"
                     >

@@ -145,22 +145,27 @@ export function renderThumbnailFromGeometry(
   }
 
   // Crisp CAD edge contour lines so every hole, slot, and gear tooth stands out
-  const edgesGeom = new THREE.EdgesGeometry(geometry, 28);
-  const edgesMat = new THREE.LineBasicMaterial({
-    color: 0x1e293b,
-    transparent: true,
-    opacity: 0.65,
-  });
-  const edges = new THREE.LineSegments(edgesGeom, edgesMat);
-  scene.add(edges);
+  const hasPositions = Boolean(geometry.getAttribute('position')?.count);
+  let edgesGeom: THREE.EdgesGeometry | null = null;
+  let edgesMat: THREE.LineBasicMaterial | null = null;
+  if (hasPositions) {
+    edgesGeom = new THREE.EdgesGeometry(geometry, 28);
+    edgesMat = new THREE.LineBasicMaterial({
+      color: 0x1e293b,
+      transparent: true,
+      opacity: 0.65,
+    });
+    const edges = new THREE.LineSegments(edgesGeom, edgesMat);
+    scene.add(edges);
+  }
 
-  const box = new THREE.Box3().setFromObject(mesh);
-  if (printedGeometry) {
+  const box = hasPositions ? new THREE.Box3().setFromObject(mesh) : new THREE.Box3();
+  if (printedGeometry && printedGeometry.getAttribute('position')?.count) {
     printedGeometry.computeBoundingBox();
     if (printedGeometry.boundingBox) box.union(printedGeometry.boundingBox);
   }
-  const center = box.getCenter(new THREE.Vector3());
-  const size = box.getSize(new THREE.Vector3());
+  const center = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
+  const size = box.isEmpty() ? new THREE.Vector3(1, 1, 1) : box.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z, 0.8);
 
   const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 100);
@@ -216,8 +221,8 @@ export function renderThumbnailFromGeometry(
 
   material.dispose();
   printedMat?.dispose();
-  edgesGeom.dispose();
-  edgesMat.dispose();
+  edgesGeom?.dispose();
+  edgesMat?.dispose();
   thumbnailCache.set(cacheKey, dataUrl);
   return dataUrl;
 }

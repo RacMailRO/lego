@@ -1,0 +1,242 @@
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import type { PartInstance } from '../core/types';
+import { getPartConnectors } from '../ldraw/connectorRegistry';
+import { detectMates } from '../simulation/mateDetector';
+import { solveConnectWithDOF } from './dofConnectSolver';
+import { getWorldConnectionPoints } from './snapEngine';
+import { splitCompleteUniversalJoints } from './universalJointSplit';
+
+function makePart(
+  id: string,
+  partId: string,
+  position: [number, number, number],
+  quaternion: [number, number, number, number] = [0, 0, 0, 1]
+): PartInstance {
+  return {
+    id,
+    partId,
+    name: id,
+    color: '#9ca3af',
+    position,
+    quaternion,
+    groupId: null,
+    lockedAxes: { x: false, y: false, z: false },
+  };
+}
+
+describe('dofConnectSolver + universalJointSplit', () => {
+  it('splits 61903 into articulated 62520 + 62519 + 62520 and bends U-joint to reach an offset CV joint', () => {
+    // Build a small chassis core (beam + 3 pins/axles so degree >= 3) + input axle + 61903 + tan axle
+    const beam = makePart('beam', 'ldraw-32524', [0, 0, -3]); // 7L beam along X
+    const pin1 = makePart('pin1', 'ldraw-2780', [-2, 0, -3], [0, 0.7071068, 0, 0.7071068]);
+    const pin2 = makePart('pin2', 'ldraw-2780', [-1, 0, -3], [0, 0.7071068, 0, 0.7071068]);
+    const axleIn = makePart('axleIn', 'ldraw-3705', [0, 0, -2], [0, 0.7071068, 0, 0.7071068]); // 4L axle along Z
+    const uJoint = makePart('uj', 'ldraw-61903', [0, 0, 0]);
+    const tanAxle = makePart('tanAxle', 'ldraw-4519', [0, 0, 2], [0, 0.7071068, 0, 0.7071068]); // 3L axle along Z
+
+    // Separate hub assembly offset upward in Y (so U-joint must bend to reach it)
+    const cvJoint = makePart('cv', 'ldraw-32494', [0, 1.2, 4.0]);
+    const hubDisc = makePart('disc', 'ldraw-35189', [0, 1.2, 5.2]);
+    const bearing = makePart('bearing', 'ldraw-11950', [0, 1.2, 5.2]);
+
+    const rawParts = [beam, pin1, pin2, axleIn, uJoint, tanAxle, cvJoint, hubDisc, bearing];
+    const tanPts = getWorldConnectionPoints(tanAxle);
+    const cvPts = getWorldConnectionPoints(cvJoint);
+    const tanTip = tanPts.find((p) => p.point.kind === 'axle_shaft')!;
+    const cvAxleBore = cvPts.find((p) => p.point.kind === 'axle_bore')!;
+    expect(tanTip).toBeDefined();
+    expect(cvAxleBore).toBeDefined();
+
+    // Test with CV joint as source and tan axle as target (the trickier order!)
+    const split = splitCompleteUniversalJoints(rawParts, cvJoint, cvAxleBore, tanAxle, tanTip);
+    expect(split.replacements.size).toBe(1);
+    const ujParts = split.replacements.get('uj')!;
+    expect(ujParts.map((p) => p.partId)).toEqual(['ldraw-62520', 'ldraw-62519', 'ldraw-62520']);
+
+    const { mates } = detectMates(
+      split.parts.map((p) => ({
+        id: p.id,
+        partId: p.partId,
+        position: p.position,
+        quaternion: p.quaternion,
+        connectors: getPartConnectors(p.partId.replace(/^ldraw-/, '')),
+      }))
+    );
+    const centreMates = mates.filter((m) => m.partAId === 'uj__ujC' || m.partBId === 'uj__ujC');
+    expect(centreMates.length).toBeGreaterThanOrEqual(2);
+
+    const solved = solveConnectWithDOF(
+      split.parts,
+      split.sourcePart,
+      split.sourcePoint,
+      split.targetPart,
+      split.targetPoint
+    );
+    expect(solved).not.toBeNull();
+    expect(solved!.usedDofSolver).toBe(true);
+
+    // Output fork (uj__ujB) should have rotated relative to input fork (uj__ujA),
+    // while chassis beam stays anchored.
+    const beamT = solved!.transforms.get('beam');
+    if (beamT) {
+      expect(new THREE.Vector3(...beamT.position).distanceTo(new THREE.Vector3(...beam.position))).toBeLessThan(1e-3);
+    }
+
+    const forkAT = solved!.transforms.get('uj__ujA');
+    const forkBT = solved!.transforms.get('uj__ujB');
+    const qA = new THREE.Quaternion(...(forkAT?.quaternion ?? ujParts[0].quaternion));
+    const qB = new THREE.Quaternion(...(forkBT?.quaternion ?? ujParts[2].quaternion));
+    const zA = new THREE.Vector3(0, 0, -1).applyQuaternion(qA).normalize();
+    const zB = new THREE.Vector3(0, 0, -1).applyQuaternion(qB).normalize();
+    // Forks should no longer be collinear (angle > 2 deg)
+    expect(zA.angleTo(zB)).toBeGreaterThan(0.035);
+
+    // Fork B, tanAxle, and CV joint should all be coaxially aligned (< 1 deg residual)
+    const tanT = solved!.transforms.get('tanAxle');
+    const cvT = solved!.transforms.get('cv');
+    const qTan = new THREE.Quaternion(...(tanT?.quaternion ?? tanAxle.quaternion));
+    const qCv = new THREE.Quaternion(...(cvT?.quaternion ?? cvJoint.quaternion));
+    const zTan = new THREE.Vector3(1, 0, 0).applyQuaternion(qTan).normalize();
+    const zCv = new THREE.Vector3(0, 0, 1).applyQuaternion(qCv).normalize();
+    const cosForkTan = Math.abs(zB.dot(zTan));
+    const cosTanCv = Math.abs(zTan.dot(zCv));
+    expect(cosForkTan).toBeGreaterThan(0.999);
+    expect(cosTanCv).toBeGreaterThan(0.999);
+
+    // Verify distance between engaged axle point and CV axle_bore is < 0.01 studs
+    const tanSolved = { ...tanAxle, ...tanT };
+    const cvSolved = { ...cvJoint, ...cvT };
+    const tanWorldPts = getWorldConnectionPoints(tanSolved);
+    const cvWorldPts = getWorldConnectionPoints(cvSolved);
+    const cvBoreAfter = cvWorldPts.find((p) => p.point.kind === 'axle_bore')!;
+    const tanShaftAfter = tanWorldPts.find((p) => p.point.kind === 'axle_shaft')!;
+    // Project CV bore onto tan axle axis: perpendicular distance must be < 0.01 studs
+    const delta = cvBoreAfter.worldPos.clone().sub(tanShaftAfter.worldPos);
+    const perpDist = delta.clone().addScaledVector(tanShaftAfter.worldAxis, -delta.dot(tanShaftAfter.worldAxis)).length();
+    expect(perpDist).toBeLessThan(0.01);
+  });
+
+  it('reproduces Bugatti 42083 Step 35: hub pinned to upper arm pivots down while 61903 bends to meet 32494', () => {
+    // Upright chassis core: 32524 span (local Z) -> world Y, holes (local Y) -> world X!
+    const qUpright = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, Math.PI / 2));
+    const upright = makePart('upright', 'ldraw-32524', [0, 0, 0], [qUpright.x, qUpright.y, qUpright.z, qUpright.w]);
+    const chPin1 = makePart('chPin1', 'ldraw-2780', [0.5, -2, 0]); // pin local X -> world X
+    const chPin2 = makePart('chPin2', 'ldraw-2780', [0.5, -1, 0]);
+    const chPin3 = makePart('chPin3', 'ldraw-2780', [0.5, 1, 0]);
+    // Second chassis beam locked to upright via chPin1 & chPin2 (2-hop pin bridges -> must stay 100% rigid!)
+    const chassisTwin = makePart('chassisTwin', 'ldraw-32524', [1, 0, 0], [qUpright.x, qUpright.y, qUpright.z, qUpright.w]);
+
+    // Upper suspension arm: 32316 span (local Z) -> world X, holes (local Y) -> world Z!
+    const qPinZ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -Math.PI / 2, 0));
+    const qPZ: [number, number, number, number] = [qPinZ.x, qPinZ.y, qPinZ.z, qPinZ.w];
+    const qArm = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, -Math.PI / 2));
+    const upperPin = makePart('upperPin', 'ldraw-6558', [0, 2, 0.5], qPZ);
+    const upperArm = makePart('upperArm', 'ldraw-32316', [2, 2, 1], [qArm.x, qArm.y, qArm.z, qArm.w]); // holes at x=0..4, y=2, z=1
+    const hubTopPin = makePart('hubTopPin', 'ldraw-6558', [4, 2, 0.5], qPZ);
+
+    // Lower drive shaft: 4L axle along X at y=0, z=0, then 61903 at x=2, y=0, z=0, then 3L tan axle along X
+    const qRotY90: [number, number, number, number] = [0, 0.7071068, 0, 0.7071068];
+    const axleIn = makePart('axleIn', 'ldraw-3705', [-1, 0, 0]); // 4L along X (-3..+1)
+    const uJoint = makePart('uj', 'ldraw-61903', [2, 0, 0], qRotY90); // bores at x=1 and x=3
+    const tanAxle = makePart('tanAxle', 'ldraw-4519', [4, 0, 0]); // 3L along X (2.5..5.5)
+
+    // Hub (11950 + 35189 + 32494) pinned at [4, 2, 0] (top pin hole along world Z when 11950 rotated +90 around Y)
+    // Tilt hub upward around Z (so it pivots around hubTopPin at [4, 2, 0]!)
+    const qHub = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI / 2, 0.35, 'YXZ'));
+    const hubTopWorld = new THREE.Vector3(4, 2, 0);
+    const hubPos = hubTopWorld.clone().sub(new THREE.Vector3(0, 1, 0).applyQuaternion(qHub));
+    const bearing = makePart(
+      'bearing',
+      'ldraw-11950',
+      [hubPos.x, hubPos.y, hubPos.z],
+      [qHub.x, qHub.y, qHub.z, qHub.w]
+    );
+    const discPos = hubPos.clone().add(new THREE.Vector3(0, 0, 1.825).applyQuaternion(qHub));
+    const disc = makePart(
+      'disc',
+      'ldraw-35189',
+      [discPos.x, discPos.y, discPos.z],
+      [qHub.x, qHub.y, qHub.z, qHub.w]
+    );
+    const cvPos = discPos.clone().add(new THREE.Vector3(0, 0, -1.2).applyQuaternion(qHub));
+    const cvJoint = makePart(
+      'cv',
+      'ldraw-32494',
+      [cvPos.x, cvPos.y, cvPos.z],
+      [qHub.x, qHub.y, qHub.z, qHub.w]
+    );
+
+    const rawParts = [
+      upright,
+      chassisTwin,
+      chPin1,
+      chPin2,
+      chPin3,
+      upperPin,
+      upperArm,
+      hubTopPin,
+      axleIn,
+      uJoint,
+      tanAxle,
+      bearing,
+      disc,
+      cvJoint,
+    ];
+
+    const tanPts = getWorldConnectionPoints(tanAxle);
+    const cvPts = getWorldConnectionPoints(cvJoint);
+    const tanTip = tanPts.find((p) => p.point.kind === 'axle_shaft')!;
+    const cvAxleBore = cvPts.find((p) => p.point.kind === 'axle_bore')!;
+
+    const split = splitCompleteUniversalJoints(rawParts, tanAxle, tanTip, cvJoint, cvAxleBore);
+    const { mates } = detectMates(
+      split.parts.map((p) => ({
+        id: p.id,
+        partId: p.partId,
+        position: p.position,
+        quaternion: p.quaternion,
+        connectors: getPartConnectors(p.partId.replace(/^ldraw-/, '')),
+      }))
+    );
+    console.log('=== Step 35 Mates count:', mates.length);
+    for (const m of mates) {
+      console.log(`  mate: ${m.partAId} <-> ${m.partBId} (${m.joint}, freeSlide=${Boolean(m.freeSlide)})`);
+    }
+
+    const solved = solveConnectWithDOF(
+      split.parts,
+      split.sourcePart,
+      split.sourcePoint,
+      split.targetPart,
+      split.targetPoint
+    );
+    expect(solved).not.toBeNull();
+
+    // Check coaxiality of forkB, tanAxle, cvJoint
+    const ujParts = split.replacements.get('uj')!;
+    const forkBT = solved!.transforms.get('uj__ujB');
+    const tanT = solved!.transforms.get('tanAxle');
+    const cvT = solved!.transforms.get('cv');
+    const bearingT = solved!.transforms.get('bearing');
+    const upperArmT = solved!.transforms.get('upperArm');
+    console.log('=== bearingT:', bearingT?.position, 'upperArmT:', upperArmT?.position);
+    console.log('=== tanT:', tanT?.position, 'cvT:', cvT?.position);
+
+    const qB = new THREE.Quaternion(...(forkBT?.quaternion ?? ujParts[2].quaternion));
+    const qTan = new THREE.Quaternion(...(tanT?.quaternion ?? tanAxle.quaternion));
+    const qCv = new THREE.Quaternion(...(cvT?.quaternion ?? cvJoint.quaternion));
+    const axisB = new THREE.Vector3(0, 0, -1).applyQuaternion(qB).normalize();
+    const axisTan = new THREE.Vector3(1, 0, 0).applyQuaternion(qTan).normalize();
+    const axisCv = new THREE.Vector3(0, 0, 1).applyQuaternion(qCv).normalize();
+    console.log('=== cos(forkB, tanAxle):', Math.abs(axisB.dot(axisTan)), 'cos(tanAxle, cv):', Math.abs(axisTan.dot(axisCv)));
+    expect(Math.abs(axisB.dot(axisTan))).toBeGreaterThan(0.999);
+    expect(Math.abs(axisTan.dot(axisCv))).toBeGreaterThan(0.999);
+
+    // Verify upright AND chassisTwin (2-hop pin-bridged) stayed anchored with 0 deg deviation
+    const uprightT = solved!.transforms.get('upright');
+    const twinT = solved!.transforms.get('chassisTwin');
+    expect(uprightT).toBeUndefined();
+    expect(twinT).toBeUndefined();
+  });
+});

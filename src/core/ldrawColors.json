@@ -1,0 +1,2538 @@
+﻿[
+    {
+        "id":  "0",
+        "code":  0,
+        "name":  "Black",
+        "hex":  "#1b2a34",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "1",
+        "code":  1,
+        "name":  "Blue",
+        "hex":  "#1e5aa8",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "2",
+        "code":  2,
+        "name":  "Green",
+        "hex":  "#00852b",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "3",
+        "code":  3,
+        "name":  "Dark Turquoise",
+        "hex":  "#069d9f",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "4",
+        "code":  4,
+        "name":  "Red",
+        "hex":  "#b40000",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "5",
+        "code":  5,
+        "name":  "Dark Pink",
+        "hex":  "#d3359d",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "6",
+        "code":  6,
+        "name":  "Brown",
+        "hex":  "#543324",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "7",
+        "code":  7,
+        "name":  "Light Grey",
+        "hex":  "#8a928d",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "8",
+        "code":  8,
+        "name":  "Dark Grey",
+        "hex":  "#545955",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "9",
+        "code":  9,
+        "name":  "Light Blue",
+        "hex":  "#97cbd9",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "10",
+        "code":  10,
+        "name":  "Bright Green",
+        "hex":  "#58ab41",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "11",
+        "code":  11,
+        "name":  "Light Turquoise",
+        "hex":  "#00aaa4",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "12",
+        "code":  12,
+        "name":  "Salmon",
+        "hex":  "#f06d61",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "13",
+        "code":  13,
+        "name":  "Pink",
+        "hex":  "#f6a9bb",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "14",
+        "code":  14,
+        "name":  "Yellow",
+        "hex":  "#fac80a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "15",
+        "code":  15,
+        "name":  "White",
+        "hex":  "#f4f4f4",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "17",
+        "code":  17,
+        "name":  "Light Green",
+        "hex":  "#add9a8",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "18",
+        "code":  18,
+        "name":  "Light Yellow",
+        "hex":  "#ffd67f",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "19",
+        "code":  19,
+        "name":  "Tan",
+        "hex":  "#d7ba8c",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20",
+        "code":  20,
+        "name":  "Light Violet",
+        "hex":  "#afbed6",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "22",
+        "code":  22,
+        "name":  "Purple",
+        "hex":  "#671f81",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "23",
+        "code":  23,
+        "name":  "Dark Blue Violet",
+        "hex":  "#0e3e9a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "25",
+        "code":  25,
+        "name":  "Orange",
+        "hex":  "#d67923",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "26",
+        "code":  26,
+        "name":  "Magenta",
+        "hex":  "#901f76",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "27",
+        "code":  27,
+        "name":  "Lime",
+        "hex":  "#a5ca18",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "28",
+        "code":  28,
+        "name":  "Dark Tan",
+        "hex":  "#897d62",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "29",
+        "code":  29,
+        "name":  "Bright Pink",
+        "hex":  "#ff9ecd",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30",
+        "code":  30,
+        "name":  "Medium Lavender",
+        "hex":  "#a06eb9",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "31",
+        "code":  31,
+        "name":  "Lavender",
+        "hex":  "#cda4de",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "68",
+        "code":  68,
+        "name":  "Very Light Orange",
+        "hex":  "#fdc383",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "69",
+        "code":  69,
+        "name":  "Bright Reddish Lilac",
+        "hex":  "#8a12a8",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "70",
+        "code":  70,
+        "name":  "Reddish Brown",
+        "hex":  "#5f3109",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "71",
+        "code":  71,
+        "name":  "Light Bluish Grey",
+        "hex":  "#969696",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "72",
+        "code":  72,
+        "name":  "Dark Bluish Grey",
+        "hex":  "#646464",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "73",
+        "code":  73,
+        "name":  "Medium Blue",
+        "hex":  "#7396c8",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "74",
+        "code":  74,
+        "name":  "Medium Green",
+        "hex":  "#7fc475",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "77",
+        "code":  77,
+        "name":  "Light Pink",
+        "hex":  "#fecccf",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "78",
+        "code":  78,
+        "name":  "Light Nougat",
+        "hex":  "#ffc995",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "84",
+        "code":  84,
+        "name":  "Medium Nougat",
+        "hex":  "#aa7d55",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "85",
+        "code":  85,
+        "name":  "Medium Lilac",
+        "hex":  "#441a91",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "86",
+        "code":  86,
+        "name":  "Light Brown",
+        "hex":  "#7b5d41",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "89",
+        "code":  89,
+        "name":  "Blue Violet",
+        "hex":  "#1c58a7",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "92",
+        "code":  92,
+        "name":  "Nougat",
+        "hex":  "#bb805a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "100",
+        "code":  100,
+        "name":  "Light Salmon",
+        "hex":  "#f9b7a5",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "110",
+        "code":  110,
+        "name":  "Violet",
+        "hex":  "#26469a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "112",
+        "code":  112,
+        "name":  "Medium Violet",
+        "hex":  "#4861ac",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "115",
+        "code":  115,
+        "name":  "Medium Lime",
+        "hex":  "#b7d425",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "118",
+        "code":  118,
+        "name":  "Aqua",
+        "hex":  "#9cd6cc",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "120",
+        "code":  120,
+        "name":  "Light Lime",
+        "hex":  "#deea92",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "121",
+        "code":  121,
+        "name":  "Light Orange",
+        "hex":  "#f89a39",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "123",
+        "code":  123,
+        "name":  "Dark Salmon",
+        "hex":  "#ee5434",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "125",
+        "code":  125,
+        "name":  "Spud Orange",
+        "hex":  "#f9a777",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "128",
+        "code":  128,
+        "name":  "Dark Nougat",
+        "hex":  "#ad6140",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "151",
+        "code":  151,
+        "name":  "Very Light Bluish Grey",
+        "hex":  "#c8c8c8",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "180",
+        "code":  180,
+        "name":  "Dark Yellow",
+        "hex":  "#dd982e",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "191",
+        "code":  191,
+        "name":  "Bright Light Orange",
+        "hex":  "#fcac00",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "212",
+        "code":  212,
+        "name":  "Bright Light Blue",
+        "hex":  "#9dc3f7",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "213",
+        "code":  213,
+        "name":  "Medium Blue Violet",
+        "hex":  "#476fb6",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "216",
+        "code":  216,
+        "name":  "Rust",
+        "hex":  "#872b17",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "218",
+        "code":  218,
+        "name":  "Reddish Lilac",
+        "hex":  "#8e5597",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "219",
+        "code":  219,
+        "name":  "Lilac",
+        "hex":  "#564e9d",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "220",
+        "code":  220,
+        "name":  "Light Lilac",
+        "hex":  "#9195ca",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "225",
+        "code":  225,
+        "name":  "Warm Yellowish Orange",
+        "hex":  "#faa964",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "226",
+        "code":  226,
+        "name":  "Bright Light Yellow",
+        "hex":  "#ffec6c",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "232",
+        "code":  232,
+        "name":  "Sky Blue",
+        "hex":  "#77c9d8",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "272",
+        "code":  272,
+        "name":  "Dark Blue",
+        "hex":  "#19325a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "288",
+        "code":  288,
+        "name":  "Dark Green",
+        "hex":  "#00451a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "295",
+        "code":  295,
+        "name":  "Flamingo Pink",
+        "hex":  "#ff94c2",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "308",
+        "code":  308,
+        "name":  "Dark Brown",
+        "hex":  "#352100",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "313",
+        "code":  313,
+        "name":  "Maersk Blue",
+        "hex":  "#abd9ff",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "320",
+        "code":  320,
+        "name":  "Dark Red",
+        "hex":  "#720012",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "321",
+        "code":  321,
+        "name":  "Dark Azure",
+        "hex":  "#469bc3",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "322",
+        "code":  322,
+        "name":  "Medium Azure",
+        "hex":  "#68c3e2",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "323",
+        "code":  323,
+        "name":  "Light Aqua",
+        "hex":  "#d3f2ea",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "326",
+        "code":  326,
+        "name":  "Yellowish Green",
+        "hex":  "#e2f99a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "330",
+        "code":  330,
+        "name":  "Olive Green",
+        "hex":  "#77774e",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "335",
+        "code":  335,
+        "name":  "Sand Red",
+        "hex":  "#88605e",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "351",
+        "code":  351,
+        "name":  "Medium Dark Pink",
+        "hex":  "#f785b1",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "353",
+        "code":  353,
+        "name":  "Coral",
+        "hex":  "#ff6d77",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "366",
+        "code":  366,
+        "name":  "Earth Orange",
+        "hex":  "#d86d2c",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "368",
+        "code":  368,
+        "name":  "Neon Yellow",
+        "hex":  "#edff21",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "370",
+        "code":  370,
+        "name":  "Medium Brown",
+        "hex":  "#755945",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "371",
+        "code":  371,
+        "name":  "Medium Tan",
+        "hex":  "#cca373",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "373",
+        "code":  373,
+        "name":  "Sand Purple",
+        "hex":  "#75657d",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "378",
+        "code":  378,
+        "name":  "Sand Green",
+        "hex":  "#708e7c",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "379",
+        "code":  379,
+        "name":  "Sand Blue",
+        "hex":  "#70819a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "402",
+        "code":  402,
+        "name":  "Reddish Orange",
+        "hex":  "#ca4c0b",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "422",
+        "code":  422,
+        "name":  "Sienna Brown",
+        "hex":  "#915c3c",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "423",
+        "code":  423,
+        "name":  "Umber Brown",
+        "hex":  "#543f33",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "424",
+        "code":  424,
+        "name":  "Ochre Yellow",
+        "hex":  "#dd9e47",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "430",
+        "code":  430,
+        "name":  "Warm Pink",
+        "hex":  "#f79b9b",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "431",
+        "code":  431,
+        "name":  "Bright Blue Violet",
+        "hex":  "#665ea7",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "450",
+        "code":  450,
+        "name":  "Fabuland Brown",
+        "hex":  "#d27744",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "462",
+        "code":  462,
+        "name":  "Medium Orange",
+        "hex":  "#f58624",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "484",
+        "code":  484,
+        "name":  "Dark Orange",
+        "hex":  "#91501c",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "503",
+        "code":  503,
+        "name":  "Very Light Grey",
+        "hex":  "#bcb4a5",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "508",
+        "code":  508,
+        "name":  "Fabuland Red",
+        "hex":  "#c65127",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "509",
+        "code":  509,
+        "name":  "Fabuland Orange",
+        "hex":  "#cf8a47",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "510",
+        "code":  510,
+        "name":  "Fabuland Lime",
+        "hex":  "#ace35a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "10015",
+        "code":  10015,
+        "name":  "Lemon",
+        "hex":  "#fff230",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "10017",
+        "code":  10017,
+        "name":  "Rose Pink",
+        "hex":  "#ff9494",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "10022",
+        "code":  10022,
+        "name":  "Yellowish Dark Pink",
+        "hex":  "#d05098",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "32",
+        "code":  32,
+        "name":  "Trans Black IR Lens",
+        "hex":  "#000000",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "33",
+        "code":  33,
+        "name":  "Trans Dark Blue",
+        "hex":  "#0020a0",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "34",
+        "code":  34,
+        "name":  "Trans Green",
+        "hex":  "#237841",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "35",
+        "code":  35,
+        "name":  "Trans Bright Green",
+        "hex":  "#56e646",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "36",
+        "code":  36,
+        "name":  "Trans Red",
+        "hex":  "#c91a09",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "37",
+        "code":  37,
+        "name":  "Trans Dark Pink",
+        "hex":  "#df6695",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "38",
+        "code":  38,
+        "name":  "Trans Neon Orange",
+        "hex":  "#ff800d",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "39",
+        "code":  39,
+        "name":  "Trans Very Light Blue",
+        "hex":  "#c1dff0",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "40",
+        "code":  40,
+        "name":  "Trans Brown",
+        "hex":  "#635f52",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "41",
+        "code":  41,
+        "name":  "Trans Medium Blue",
+        "hex":  "#559ab7",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "42",
+        "code":  42,
+        "name":  "Trans Neon Green",
+        "hex":  "#c0ff00",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "43",
+        "code":  43,
+        "name":  "Trans Light Blue",
+        "hex":  "#aee9ef",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "44",
+        "code":  44,
+        "name":  "Trans Bright Reddish Lilac",
+        "hex":  "#96709f",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "45",
+        "code":  45,
+        "name":  "Trans Pink",
+        "hex":  "#fc97ac",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "46",
+        "code":  46,
+        "name":  "Trans Yellow",
+        "hex":  "#f5cd2f",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "47",
+        "code":  47,
+        "name":  "Trans Clear",
+        "hex":  "#fcfcfc",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "52",
+        "code":  52,
+        "name":  "Trans Purple",
+        "hex":  "#a5a5cb",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "54",
+        "code":  54,
+        "name":  "Trans Neon Yellow",
+        "hex":  "#dab000",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "57",
+        "code":  57,
+        "name":  "Trans Orange",
+        "hex":  "#f08f1c",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "158",
+        "code":  158,
+        "name":  "Trans Neon Red",
+        "hex":  "#f18ebb",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "227",
+        "code":  227,
+        "name":  "Trans Bright Light Green",
+        "hex":  "#b5d96c",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "231",
+        "code":  231,
+        "name":  "Trans Bright Light Orange",
+        "hex":  "#fcb76d",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "234",
+        "code":  234,
+        "name":  "Trans Fire Yellow",
+        "hex":  "#fbe890",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "284",
+        "code":  284,
+        "name":  "Trans Reddish Lilac",
+        "hex":  "#c281a5",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "285",
+        "code":  285,
+        "name":  "Trans Light Green",
+        "hex":  "#7dc291",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "293",
+        "code":  293,
+        "name":  "Trans Light Blue Violet",
+        "hex":  "#6babe4",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "10375",
+        "code":  10375,
+        "name":  "Trans Black",
+        "hex":  "#212121",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "11015",
+        "code":  11015,
+        "name":  "Trans White",
+        "hex":  "#f4f4f4",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "11019",
+        "code":  11019,
+        "name":  "Trans Tan",
+        "hex":  "#d7ba8c",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "60",
+        "code":  60,
+        "name":  "Chrome Antique Brass",
+        "hex":  "#645a4c",
+        "opacity":  1,
+        "group":  "Chrome"
+    },
+    {
+        "id":  "61",
+        "code":  61,
+        "name":  "Chrome Blue",
+        "hex":  "#6c96bf",
+        "opacity":  1,
+        "group":  "Chrome"
+    },
+    {
+        "id":  "62",
+        "code":  62,
+        "name":  "Chrome Green",
+        "hex":  "#3cb371",
+        "opacity":  1,
+        "group":  "Chrome"
+    },
+    {
+        "id":  "63",
+        "code":  63,
+        "name":  "Chrome Pink",
+        "hex":  "#aa4d8e",
+        "opacity":  1,
+        "group":  "Chrome"
+    },
+    {
+        "id":  "64",
+        "code":  64,
+        "name":  "Chrome Black",
+        "hex":  "#1b2a34",
+        "opacity":  1,
+        "group":  "Chrome"
+    },
+    {
+        "id":  "334",
+        "code":  334,
+        "name":  "Chrome Gold",
+        "hex":  "#dfc176",
+        "opacity":  1,
+        "group":  "Chrome"
+    },
+    {
+        "id":  "383",
+        "code":  383,
+        "name":  "Chrome Silver",
+        "hex":  "#cecece",
+        "opacity":  1,
+        "group":  "Chrome"
+    },
+    {
+        "id":  "83",
+        "code":  83,
+        "name":  "Pearl Black",
+        "hex":  "#0a1327",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "134",
+        "code":  134,
+        "name":  "Copper",
+        "hex":  "#764d3b",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "135",
+        "code":  135,
+        "name":  "Pearl Light Grey",
+        "hex":  "#a0a0a0",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "137",
+        "code":  137,
+        "name":  "Metallic Blue",
+        "hex":  "#5b7590",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "142",
+        "code":  142,
+        "name":  "Pearl Light Gold",
+        "hex":  "#deac66",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "147",
+        "code":  147,
+        "name":  "Pearl Dark Gold",
+        "hex":  "#83724f",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "148",
+        "code":  148,
+        "name":  "Pearl Dark Grey",
+        "hex":  "#484d48",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "150",
+        "code":  150,
+        "name":  "Pearl Very Light Grey",
+        "hex":  "#989b99",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "176",
+        "code":  176,
+        "name":  "Pearl Red",
+        "hex":  "#945148",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "178",
+        "code":  178,
+        "name":  "Pearl Yellow",
+        "hex":  "#ab673a",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "179",
+        "code":  179,
+        "name":  "Pearl Silver",
+        "hex":  "#898788",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "183",
+        "code":  183,
+        "name":  "Pearl White",
+        "hex":  "#f6f2df",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "184",
+        "code":  184,
+        "name":  "Metallic Bright Red",
+        "hex":  "#d60026",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "185",
+        "code":  185,
+        "name":  "Metallic Bright Blue",
+        "hex":  "#0059a3",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "186",
+        "code":  186,
+        "name":  "Metallic Dark Green",
+        "hex":  "#008e3c",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "187",
+        "code":  187,
+        "name":  "Pearl Brown",
+        "hex":  "#57392c",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "189",
+        "code":  189,
+        "name":  "Reddish Gold",
+        "hex":  "#ac8247",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "200",
+        "code":  200,
+        "name":  "Lemon Metallic",
+        "hex":  "#708224",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "296",
+        "code":  296,
+        "name":  "Cool Silver",
+        "hex":  "#adadad",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "297",
+        "code":  297,
+        "name":  "Pearl Gold",
+        "hex":  "#aa7f2e",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "315",
+        "code":  315,
+        "name":  "Flat Silver",
+        "hex":  "#8c8c8c",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "316",
+        "code":  316,
+        "name":  "Titanium Metallic",
+        "hex":  "#3e3c39",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "342",
+        "code":  342,
+        "name":  "Conductive Black",
+        "hex":  "#3e3c39",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "346",
+        "code":  346,
+        "name":  "Reddish Copper",
+        "hex":  "#803d07",
+        "opacity":  1,
+        "group":  "Pearl"
+    },
+    {
+        "id":  "80",
+        "code":  80,
+        "name":  "Metallic Silver",
+        "hex":  "#767676",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "81",
+        "code":  81,
+        "name":  "Metallic Green",
+        "hex":  "#c2c06f",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "82",
+        "code":  82,
+        "name":  "Metallic Gold",
+        "hex":  "#dbac34",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "87",
+        "code":  87,
+        "name":  "Metallic Dark Grey",
+        "hex":  "#3e3c39",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "300",
+        "code":  300,
+        "name":  "Metallic Copper",
+        "hex":  "#c27f53",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "10045",
+        "code":  10045,
+        "name":  "Metallic Light Blue",
+        "hex":  "#97cbd9",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "10046",
+        "code":  10046,
+        "name":  "Metallic Pink",
+        "hex":  "#ad659a",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "10049",
+        "code":  10049,
+        "name":  "Metallic Light Pink",
+        "hex":  "#fecccf",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "332",
+        "code":  332,
+        "name":  "Fluorescent Red Ink",
+        "hex":  "#d06d4f",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "333",
+        "code":  333,
+        "name":  "Fluorescent Green Ink",
+        "hex":  "#dbea7a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "21",
+        "code":  21,
+        "name":  "Glow In Dark Opaque",
+        "hex":  "#e0ffb0",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "79",
+        "code":  79,
+        "name":  "Milky White",
+        "hex":  "#eeeeee",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "294",
+        "code":  294,
+        "name":  "Glow In Dark Trans",
+        "hex":  "#bdc6ad",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "329",
+        "code":  329,
+        "name":  "Glow In Dark White",
+        "hex":  "#f5f3d7",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "114",
+        "code":  114,
+        "name":  "Glitter Trans Dark Pink",
+        "hex":  "#df6695",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "117",
+        "code":  117,
+        "name":  "Glitter Trans Clear",
+        "hex":  "#eeeeee",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "129",
+        "code":  129,
+        "name":  "Glitter Trans Purple",
+        "hex":  "#640061",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "302",
+        "code":  302,
+        "name":  "Glitter Trans Light Blue",
+        "hex":  "#aee9ef",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "339",
+        "code":  339,
+        "name":  "Glitter Trans Neon Green",
+        "hex":  "#c0ff00",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "341",
+        "code":  341,
+        "name":  "Glitter Trans Orange",
+        "hex":  "#f08f1c",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "10351",
+        "code":  10351,
+        "name":  "Glitter Trans Bright Green",
+        "hex":  "#56e646",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "360",
+        "code":  360,
+        "name":  "Opal Trans Clear",
+        "hex":  "#fcfcfc",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "362",
+        "code":  362,
+        "name":  "Opal Trans Light Blue",
+        "hex":  "#aee9ef",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "363",
+        "code":  363,
+        "name":  "Opal Trans Black",
+        "hex":  "#635f52",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "364",
+        "code":  364,
+        "name":  "Opal Trans Dark Pink",
+        "hex":  "#df6695",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "365",
+        "code":  365,
+        "name":  "Opal Trans Purple",
+        "hex":  "#671f81",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "367",
+        "code":  367,
+        "name":  "Opal Trans Bright Green",
+        "hex":  "#56e646",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "376",
+        "code":  376,
+        "name":  "Opal Trans Yellow",
+        "hex":  "#f5cd2f",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "10366",
+        "code":  10366,
+        "name":  "Opal Trans Dark Blue",
+        "hex":  "#0020a0",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "75",
+        "code":  75,
+        "name":  "Speckle Black Copper",
+        "hex":  "#000000",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "76",
+        "code":  76,
+        "name":  "Speckle Dark Bluish Grey Silver",
+        "hex":  "#635f61",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "132",
+        "code":  132,
+        "name":  "Speckle Black Silver",
+        "hex":  "#000000",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "133",
+        "code":  133,
+        "name":  "Speckle Black Gold",
+        "hex":  "#000000",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "30000",
+        "code":  30000,
+        "name":  "Modulex Clear",
+        "hex":  "#fcfcfc",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "30001",
+        "code":  30001,
+        "name":  "Modulex White",
+        "hex":  "#f4f4f4",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30002",
+        "code":  30002,
+        "name":  "Modulex Light Grey",
+        "hex":  "#8a928d",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30003",
+        "code":  30003,
+        "name":  "Modulex Black",
+        "hex":  "#34434d",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30004",
+        "code":  30004,
+        "name":  "Modulex Terracotta",
+        "hex":  "#d27744",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30005",
+        "code":  30005,
+        "name":  "Modulex Buff",
+        "hex":  "#d7ba8c",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30006",
+        "code":  30006,
+        "name":  "Modulex Ochre Yellow",
+        "hex":  "#fed557",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30007",
+        "code":  30007,
+        "name":  "Modulex Olive Green",
+        "hex":  "#7c9051",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30008",
+        "code":  30008,
+        "name":  "Modulex Teal Blue",
+        "hex":  "#467083",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30009",
+        "code":  30009,
+        "name":  "Modulex Brown",
+        "hex":  "#907450",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30010",
+        "code":  30010,
+        "name":  "Modulex Strong Red",
+        "hex":  "#b40000",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30011",
+        "code":  30011,
+        "name":  "Modulex Pastel Blue",
+        "hex":  "#abd9ff",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30012",
+        "code":  30012,
+        "name":  "Modulex Orange",
+        "hex":  "#d86d2c",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30013",
+        "code":  30013,
+        "name":  "Modulex Red",
+        "hex":  "#c65127",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30014",
+        "code":  30014,
+        "name":  "Modulex Pastel Green",
+        "hex":  "#78fc78",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30015",
+        "code":  30015,
+        "name":  "Modulex Lemon",
+        "hex":  "#fff230",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30016",
+        "code":  30016,
+        "name":  "Modulex Pink",
+        "hex":  "#f785b1",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30032",
+        "code":  30032,
+        "name":  "Modulex Light Bluish Grey",
+        "hex":  "#afb5c7",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30033",
+        "code":  30033,
+        "name":  "Modulex Pink Red",
+        "hex":  "#f45c40",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30034",
+        "code":  30034,
+        "name":  "Modulex Aqua Green",
+        "hex":  "#27867e",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30035",
+        "code":  30035,
+        "name":  "Modulex Light Yellow",
+        "hex":  "#ffe371",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30037",
+        "code":  30037,
+        "name":  "Modulex Violet",
+        "hex":  "#bd7d85",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30038",
+        "code":  30038,
+        "name":  "Modulex Medium Blue",
+        "hex":  "#61afff",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30039",
+        "code":  30039,
+        "name":  "Modulex Light Orange",
+        "hex":  "#f7ad63",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30040",
+        "code":  30040,
+        "name":  "Modulex Charcoal Grey",
+        "hex":  "#595d60",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30054",
+        "code":  30054,
+        "name":  "Modulex Dark Brown",
+        "hex":  "#330000",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30080",
+        "code":  30080,
+        "name":  "Modulex Foil White",
+        "hex":  "#f4f4f4",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30081",
+        "code":  30081,
+        "name":  "Modulex Foil Black",
+        "hex":  "#34434d",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30082",
+        "code":  30082,
+        "name":  "Modulex Foil Dark Grey",
+        "hex":  "#595d60",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30083",
+        "code":  30083,
+        "name":  "Modulex Foil Light Grey",
+        "hex":  "#9c9c9c",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30084",
+        "code":  30084,
+        "name":  "Modulex Foil Dark Green",
+        "hex":  "#006400",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30085",
+        "code":  30085,
+        "name":  "Modulex Foil Light Green",
+        "hex":  "#7db538",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30086",
+        "code":  30086,
+        "name":  "Modulex Foil Dark Blue",
+        "hex":  "#0057a6",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30087",
+        "code":  30087,
+        "name":  "Modulex Foil Light Blue",
+        "hex":  "#68aece",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30088",
+        "code":  30088,
+        "name":  "Modulex Foil Violet",
+        "hex":  "#4b0082",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30089",
+        "code":  30089,
+        "name":  "Modulex Foil Dark Red",
+        "hex":  "#8b0000",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30090",
+        "code":  30090,
+        "name":  "Modulex Foil Yellow",
+        "hex":  "#fed557",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "30091",
+        "code":  30091,
+        "name":  "Modulex Foil Orange",
+        "hex":  "#f7ad63",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "31000",
+        "code":  31000,
+        "name":  "Modulex Dark Grey",
+        "hex":  "#6b5a5a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "31001",
+        "code":  31001,
+        "name":  "Modulex Blue",
+        "hex":  "#0057a6",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "31002",
+        "code":  31002,
+        "name":  "Modulex Very Light Grey",
+        "hex":  "#d9d5cc",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "65",
+        "code":  65,
+        "name":  "Rubber Yellow",
+        "hex":  "#fac80a",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "256",
+        "code":  256,
+        "name":  "Rubber Black",
+        "hex":  "#1b2a34",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "273",
+        "code":  273,
+        "name":  "Rubber Blue",
+        "hex":  "#1e5aa8",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "324",
+        "code":  324,
+        "name":  "Rubber Red",
+        "hex":  "#b40000",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "350",
+        "code":  350,
+        "name":  "Rubber Orange",
+        "hex":  "#d67923",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "375",
+        "code":  375,
+        "name":  "Rubber Light Grey",
+        "hex":  "#8a928d",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "406",
+        "code":  406,
+        "name":  "Rubber Dark Blue",
+        "hex":  "#19325a",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "449",
+        "code":  449,
+        "name":  "Rubber Purple",
+        "hex":  "#671f81",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "490",
+        "code":  490,
+        "name":  "Rubber Lime",
+        "hex":  "#a5ca18",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "504",
+        "code":  504,
+        "name":  "Rubber Flat Silver",
+        "hex":  "#898788",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "511",
+        "code":  511,
+        "name":  "Rubber White",
+        "hex":  "#f4f4f4",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10002",
+        "code":  10002,
+        "name":  "Rubber Green",
+        "hex":  "#00852b",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10003",
+        "code":  10003,
+        "name":  "Rubber Dark Turquoise",
+        "hex":  "#069d9f",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10005",
+        "code":  10005,
+        "name":  "Rubber Dark Pink",
+        "hex":  "#d3359d",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10008",
+        "code":  10008,
+        "name":  "Rubber Dark Grey",
+        "hex":  "#545955",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10010",
+        "code":  10010,
+        "name":  "Rubber Bright Green",
+        "hex":  "#58ab41",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10019",
+        "code":  10019,
+        "name":  "Rubber Tan",
+        "hex":  "#d7ba8c",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10026",
+        "code":  10026,
+        "name":  "Rubber Magenta",
+        "hex":  "#901f76",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10028",
+        "code":  10028,
+        "name":  "Rubber Dark Tan",
+        "hex":  "#897d62",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10029",
+        "code":  10029,
+        "name":  "Rubber Bright Pink",
+        "hex":  "#ff9ecd",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10030",
+        "code":  10030,
+        "name":  "Rubber Medium Lavender",
+        "hex":  "#a06eb9",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10031",
+        "code":  10031,
+        "name":  "Rubber Lavender",
+        "hex":  "#cda4de",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10070",
+        "code":  10070,
+        "name":  "Rubber Reddish Brown",
+        "hex":  "#5f3109",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10072",
+        "code":  10072,
+        "name":  "Rubber Dark Bluish Grey",
+        "hex":  "#646464",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10073",
+        "code":  10073,
+        "name":  "Rubber Medium Blue",
+        "hex":  "#7396c8",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10078",
+        "code":  10078,
+        "name":  "Rubber Light Nougat",
+        "hex":  "#ffc995",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10084",
+        "code":  10084,
+        "name":  "Rubber Medium Nougat",
+        "hex":  "#aa7d55",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10085",
+        "code":  10085,
+        "name":  "Rubber Medium Lilac",
+        "hex":  "#441a91",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10092",
+        "code":  10092,
+        "name":  "Rubber Nougat",
+        "hex":  "#bb805a",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10135",
+        "code":  10135,
+        "name":  "Rubber Pearl Light Grey",
+        "hex":  "#a0a0a0",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10137",
+        "code":  10137,
+        "name":  "Rubber Metallic Blue",
+        "hex":  "#5b7590",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10147",
+        "code":  10147,
+        "name":  "Rubber Pearl Dark Gold",
+        "hex":  "#83724f",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "10148",
+        "code":  10148,
+        "name":  "Rubber Pearl Dark Grey",
+        "hex":  "#484d48",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10150",
+        "code":  10150,
+        "name":  "Rubber Pearl Very Light Grey",
+        "hex":  "#989b99",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10151",
+        "code":  10151,
+        "name":  "Rubber Very Light Bluish Grey",
+        "hex":  "#c8c8c8",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10189",
+        "code":  10189,
+        "name":  "Rubber Reddish Gold",
+        "hex":  "#ac8247",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "10191",
+        "code":  10191,
+        "name":  "Rubber Bright Light Orange",
+        "hex":  "#fcac00",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10200",
+        "code":  10200,
+        "name":  "Rubber Lemon Metallic",
+        "hex":  "#708224",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10212",
+        "code":  10212,
+        "name":  "Rubber Bright Light Blue",
+        "hex":  "#9dc3f7",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10226",
+        "code":  10226,
+        "name":  "Rubber Bright Light Yellow",
+        "hex":  "#ffec6c",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10288",
+        "code":  10288,
+        "name":  "Rubber Dark Green",
+        "hex":  "#00451a",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10297",
+        "code":  10297,
+        "name":  "Rubber Pearl Gold",
+        "hex":  "#aa7f2e",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "10308",
+        "code":  10308,
+        "name":  "Rubber Dark Brown",
+        "hex":  "#352100",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10320",
+        "code":  10320,
+        "name":  "Rubber Dark Red",
+        "hex":  "#720012",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10321",
+        "code":  10321,
+        "name":  "Rubber Dark Azure",
+        "hex":  "#469bc3",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10322",
+        "code":  10322,
+        "name":  "Rubber Medium Azure",
+        "hex":  "#68c3e2",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10323",
+        "code":  10323,
+        "name":  "Rubber Light Aqua",
+        "hex":  "#d3f2ea",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10326",
+        "code":  10326,
+        "name":  "Rubber Yellowish Green",
+        "hex":  "#e2f99a",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10330",
+        "code":  10330,
+        "name":  "Rubber Olive Green",
+        "hex":  "#77774e",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10378",
+        "code":  10378,
+        "name":  "Rubber Sand Green",
+        "hex":  "#708e7c",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "10484",
+        "code":  10484,
+        "name":  "Rubber Dark Orange",
+        "hex":  "#91501c",
+        "opacity":  1,
+        "group":  "Rubber"
+    },
+    {
+        "id":  "66",
+        "code":  66,
+        "name":  "Rubber Trans Yellow",
+        "hex":  "#f5cd2f",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "67",
+        "code":  67,
+        "name":  "Rubber Trans Clear",
+        "hex":  "#fcfcfc",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "10035",
+        "code":  10035,
+        "name":  "Rubber Trans Bright Green",
+        "hex":  "#56e646",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "10036",
+        "code":  10036,
+        "name":  "Rubber Trans Red",
+        "hex":  "#c91a09",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "10043",
+        "code":  10043,
+        "name":  "Rubber Trans Light Blue",
+        "hex":  "#aee9ef",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "10057",
+        "code":  10057,
+        "name":  "Rubber Trans Orange",
+        "hex":  "#f08f1c",
+        "opacity":  0.5,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "10079",
+        "code":  10079,
+        "name":  "Rubber Milky White",
+        "hex":  "#eeeeee",
+        "opacity":  0.68,
+        "group":  "Transparent"
+    },
+    {
+        "id":  "20000",
+        "code":  20000,
+        "name":  "Canvas Black",
+        "hex":  "#1b2a34",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20001",
+        "code":  20001,
+        "name":  "Canvas Blue",
+        "hex":  "#1e5aa8",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20002",
+        "code":  20002,
+        "name":  "Canvas Green",
+        "hex":  "#00852b",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20004",
+        "code":  20004,
+        "name":  "Canvas Red",
+        "hex":  "#b40000",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20006",
+        "code":  20006,
+        "name":  "Canvas Brown",
+        "hex":  "#543324",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20007",
+        "code":  20007,
+        "name":  "Canvas Light Grey",
+        "hex":  "#8a928d",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20010",
+        "code":  20010,
+        "name":  "Canvas Bright Green",
+        "hex":  "#58ab41",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20014",
+        "code":  20014,
+        "name":  "Canvas Yellow",
+        "hex":  "#fac80a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20015",
+        "code":  20015,
+        "name":  "Canvas White",
+        "hex":  "#f4f4f4",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20019",
+        "code":  20019,
+        "name":  "Canvas Tan",
+        "hex":  "#d7ba8c",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20022",
+        "code":  20022,
+        "name":  "Canvas Purple",
+        "hex":  "#671f81",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20028",
+        "code":  20028,
+        "name":  "Canvas Dark Tan",
+        "hex":  "#897d62",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20070",
+        "code":  20070,
+        "name":  "Canvas Reddish Brown",
+        "hex":  "#5f3109",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20071",
+        "code":  20071,
+        "name":  "Canvas Light Bluish Grey",
+        "hex":  "#969696",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20072",
+        "code":  20072,
+        "name":  "Canvas Dark Bluish Grey",
+        "hex":  "#646464",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20086",
+        "code":  20086,
+        "name":  "Canvas Light Brown",
+        "hex":  "#7b5d41",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20288",
+        "code":  20288,
+        "name":  "Canvas Dark Green",
+        "hex":  "#00451a",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20320",
+        "code":  20320,
+        "name":  "Canvas Dark Red",
+        "hex":  "#720012",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20335",
+        "code":  20335,
+        "name":  "Canvas Sand Red",
+        "hex":  "#88605e",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "20500",
+        "code":  20500,
+        "name":  "Canvas Cream",
+        "hex":  "#f8f3e4",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "507",
+        "code":  507,
+        "name":  "Obsolete Light Orange Brown",
+        "hex":  "#fa9c1c",
+        "opacity":  1,
+        "group":  "Solid"
+    },
+    {
+        "id":  "493",
+        "code":  493,
+        "name":  "Magnet",
+        "hex":  "#656761",
+        "opacity":  1,
+        "group":  "Metallic"
+    },
+    {
+        "id":  "10047",
+        "code":  10047,
+        "name":  "Trans Sticker",
+        "hex":  "#ffffff",
+        "opacity":  0.35,
+        "group":  "Transparent"
+    }
+]

@@ -2,7 +2,12 @@ import * as THREE from 'three';
 import type { PartInstance, Quat, Vec3 } from '../core/types';
 import { getPartDefinition } from '../parts/library';
 import { getCachedLDrawGeometry } from '../ldraw/ldrawLoader';
-import type { Mate } from './mateDetector';
+import { toWorldConnectors, type Mate } from './mateDetector';
+import {
+  findClosedLinkLoops,
+  findMisalignedConnectors,
+  getPartLocalConnectors,
+} from './sceneMates';
 
 export interface OBB {
   center: THREE.Vector3;
@@ -22,6 +27,7 @@ export interface CollisionContext {
   localSubBoxesById: Map<string, LocalSubBox[]>;
   matedPairs: Set<string>;
   restOverlaps: Set<string>;
+  restOverlapDepths: Map<string, number>;
   restObbs: Map<string, OBB>;
 }
 
@@ -283,39 +289,45 @@ const diffVec = new THREE.Vector3();
 const crossAxis = new THREE.Vector3();
 
 /**
- * Exact 15-axis Separating Axis Theorem (SAT) test for two 3D Oriented Bounding Boxes.
+ * Shared 15-axis SAT test returning the minimum overlap gap, or null if separated.
+ * When boundaryTol > 0, touching at gap >= -boundaryTol counts as overlapping.
  */
-export function obbIntersects(a: OBB, b: OBB): boolean {
+function satMinGap(a: OBB, b: OBB, boundaryTol = 0): number | null {
   diffVec.subVectors(b.center, a.center);
-  if (diffVec.lengthSq() > (a.radius + b.radius) * (a.radius + b.radius)) {
-    return false;
+  const maxDist = a.radius + b.radius + boundaryTol;
+  if (diffVec.lengthSq() > maxDist * maxDist) {
+    return null;
   }
 
   const ha = [a.half.x, a.half.y, a.half.z];
   const hb = [b.half.x, b.half.y, b.half.z];
+  let minDepth = Infinity;
+
+  const checkAxis = (axis: THREE.Vector3, projA: number, projB: number): boolean => {
+    const gap = projA + projB - Math.abs(diffVec.dot(axis));
+    if (boundaryTol > 0 ? gap < -boundaryTol : gap <= 0) return false;
+    if (gap < minDepth) minDepth = gap;
+    return true;
+  };
 
   // 3 face normals of A
   for (let i = 0; i < 3; i++) {
     const axis = a.axes[i];
-    const dist = Math.abs(diffVec.dot(axis));
-    const proj =
-      ha[i] +
+    const projB =
       hb[0] * Math.abs(axis.dot(b.axes[0])) +
       hb[1] * Math.abs(axis.dot(b.axes[1])) +
       hb[2] * Math.abs(axis.dot(b.axes[2]));
-    if (dist > proj) return false;
+    if (!checkAxis(axis, ha[i], projB)) return null;
   }
 
   // 3 face normals of B
   for (let j = 0; j < 3; j++) {
     const axis = b.axes[j];
-    const dist = Math.abs(diffVec.dot(axis));
-    const proj =
-      hb[j] +
+    const projA =
       ha[0] * Math.abs(axis.dot(a.axes[0])) +
       ha[1] * Math.abs(axis.dot(a.axes[1])) +
       ha[2] * Math.abs(axis.dot(a.axes[2]));
-    if (dist > proj) return false;
+    if (!checkAxis(axis, projA, hb[j])) return null;
   }
 
   // 9 edge cross-product axes
@@ -324,7 +336,6 @@ export function obbIntersects(a: OBB, b: OBB): boolean {
       crossAxis.crossVectors(a.axes[i], b.axes[j]);
       if (crossAxis.lengthSq() < 1e-8) continue;
       crossAxis.normalize();
-      const dist = Math.abs(diffVec.dot(crossAxis));
       const projA =
         ha[0] * Math.abs(crossAxis.dot(a.axes[0])) +
         ha[1] * Math.abs(crossAxis.dot(a.axes[1])) +
@@ -333,147 +344,229 @@ export function obbIntersects(a: OBB, b: OBB): boolean {
         hb[0] * Math.abs(crossAxis.dot(b.axes[0])) +
         hb[1] * Math.abs(crossAxis.dot(b.axes[1])) +
         hb[2] * Math.abs(crossAxis.dot(b.axes[2]));
-      if (dist > projA + projB) return false;
+      if (!checkAxis(crossAxis, projA, projB)) return null;
     }
   }
 
-  return true;
+  return Number.isFinite(minDepth) ? Math.max(0, minDepth) : 0;
 }
 
-function subBoxesIntersect(listA: OBB[], listB: OBB[]): boolean {
+/**
+ * Computes minimum SAT penetration depth between two OBBs (0 if separated or merely touching).
+ */
+export function obbPenetrationDepth(a: OBB, b: OBB): number {
+  return satMinGap(a, b, 0) ?? 0;
+}
+
+/**
+ * Exact 15-axis Separating Axis Theorem (SAT) test for two 3D Oriented Bounding Boxes.
+ */
+export function obbIntersects(a: OBB, b: OBB): boolean {
+  return satMinGap(a, b, 1e-7) !== null;
+}
+
+function subBoxesMaxDepth(listA: OBB[], listB: OBB[]): number {
+  let maxDepth = 0;
   for (const a of listA) {
     for (const b of listB) {
-      if (obbIntersects(a, b)) return true;
+      const d = obbPenetrationDepth(a, b);
+      if (d > maxDepth) maxDepth = d;
     }
   }
-  return false;
+  return maxDepth;
 }
 
-function isTurntablePart(p: PartInstance): boolean {
-  const def = getPartDefinition(p.partId);
-  return /99009|99010|turntable/i.test(`${p.partId} ${def?.name ?? ''}`);
-}
-
-function isPassThroughShaftPart(p: PartInstance): boolean {
-  const def = getPartDefinition(p.partId);
-  if (def?.category === 'axles' || def?.category === 'pins') return true;
-  return /axle|joiner|bush|pin|universal|u-?joint|59443|6538|62462|18654|3713|32123|4265/i.test(
-    `${p.partId} ${def?.name ?? ''}`
+/**
+ * Registers bearing clearances purely from connector properties (no part-ID/name checks):
+ * parts carrying frictionless stop-bearing pins mate coaxially with nearby pin_hole receivers
+ * and clear coaxial shafts passing through the bearing bore.
+ */
+function addBearingClearancePairs(parts: PartInstance[], matedPairs: Set<string>): void {
+  const worldConns = new Map(
+    parts.map((p) => [
+      p.id,
+      toWorldConnectors({
+        id: p.id,
+        position: p.position,
+        quaternion: p.quaternion,
+        connectors: getPartLocalConnectors(p),
+      }),
+    ])
   );
-}
 
-/**
- * Registers mated/bearing clearance pairs for Technic Turntables (e.g. 99009 + 99010):
- * 1. Top & bottom halves of the same turntable rotate freely relative to each other.
- * 2. Coaxial shafts, axle joiners (e.g. 59443), pins, and bushes passing through the
- *    1-stud center bore rotate freely without triggering false voxel-corner hits.
- */
-function addTurntableClearancePairs(parts: PartInstance[], matedPairs: Set<string>): void {
-  const turntables = parts.filter(isTurntablePart);
-  if (turntables.length === 0) return;
-
-  for (const tt of turntables) {
-    const ttQuat = new THREE.Quaternion(...tt.quaternion);
-    const ttAxis = new THREE.Vector3(0, 1, 0).applyQuaternion(ttQuat).normalize();
-    const ttPos = new THREE.Vector3(...tt.position);
-
-    for (const p of parts) {
-      if (p.id === tt.id) continue;
-      if (isTurntablePart(p)) {
-        const pAxis = new THREE.Vector3(0, 1, 0)
-          .applyQuaternion(new THREE.Quaternion(...p.quaternion))
-          .normalize();
-        const pPos = new THREE.Vector3(...p.position);
-        if (Math.abs(ttAxis.dot(pAxis)) > 0.99 && ttPos.distanceTo(pPos) < 0.6) {
-          matedPairs.add(pairKey(tt.id, p.id));
-        }
-        continue;
-      }
-
-      if (!isPassThroughShaftPart(p)) continue;
-      const def = getPartDefinition(p.partId);
-      const connectors = def?.connectionPoints ?? [];
-      const pPos = new THREE.Vector3(...p.position);
-      const pQuat = new THREE.Quaternion(...p.quaternion);
-      const maxAxialDist = (def?.lengthStuds ?? 1) * 0.5 + 0.6;
-
-      let passesThrough = false;
-      for (const c of connectors) {
-        if (
-          c.kind !== 'axle_shaft' &&
-          c.kind !== 'axle_bore' &&
-          c.kind !== 'pin_male' &&
-          c.kind !== 'pin_hole'
-        ) {
-          continue;
-        }
-        const cAxis = new THREE.Vector3(...c.axis).applyQuaternion(pQuat).normalize();
-        if (Math.abs(ttAxis.dot(cAxis)) <= 0.99) continue;
-        const cOrigin = new THREE.Vector3(...c.position).applyQuaternion(pQuat).add(pPos);
-        const delta = cOrigin.clone().sub(ttPos);
-        const axial = delta.dot(ttAxis);
-        const radial = delta.clone().addScaledVector(ttAxis, -axial).length();
-        if (radial < 0.18 && Math.abs(axial) < maxAxialDist) {
-          passesThrough = true;
-          break;
-        }
-      }
-
-      if (passesThrough) {
-        matedPairs.add(pairKey(tt.id, p.id));
-      }
+  // Frictionless stopped pin_male hubs (e.g. turntable bearing bottom)
+  const bearingAxes: Array<{ partId: string; o: Vec3; a: Vec3 }> = [];
+  for (const p of parts) {
+    const conns = worldConns.get(p.id) ?? [];
+    const stoppedPin = conns.find(
+      (c) => c.connector.kind === 'pin_male' && c.connector.friction === false && c.connector.stops
+    );
+    if (stoppedPin && conns.some((c) => c.connector.kind === 'pin_hole')) {
+      bearingAxes.push({ partId: p.id, o: stoppedPin.o, a: stoppedPin.a });
     }
   }
-}
+  if (bearingAxes.length === 0) return;
 
-/**
- * Allows engine pistons (2851) and connecting rods (2852) to move freely inside
- * nearby Technic engine cylinders (2850 / 2850a / 2850b) without false OBB hits.
- */
-function addEngineCylinderClearancePairs(parts: PartInstance[], matedPairs: Set<string>): void {
-  const cylinders = parts.filter((p) => {
-    const def = getPartDefinition(p.partId);
-    return /2850|engine cylinder/i.test(`${p.partId} ${def?.name ?? p.name}`);
-  });
-  if (cylinders.length === 0) return;
-
-  const internals = parts.filter((p) => {
-    const def = getPartDefinition(p.partId);
-    return /2851|2852|engine piston|connecting rod/i.test(`${p.partId} ${def?.name ?? p.name}`);
-  });
-
-  for (const cyl of cylinders) {
-    const cp = cyl.position;
-    for (const part of internals) {
-      const pp = part.position;
-      const d = Math.hypot(pp[0] - cp[0], pp[1] - cp[1], pp[2] - cp[2]);
-      if (d < 4.0) {
-        matedPairs.add(pairKey(cyl.id, part.id));
-      }
+  const coaxialTo = (o: Vec3, a: Vec3, p: PartInstance, maxRadial: number, maxAxial: number): boolean => {
+    const conns = worldConns.get(p.id) ?? [];
+    for (const c of conns) {
+      const k = c.connector.kind;
+      if (k !== 'pin_hole' && k !== 'axle_bore' && k !== 'pin_male' && k !== 'axle_shaft') continue;
+      const dotA = Math.abs(c.a[0] * a[0] + c.a[1] * a[1] + c.a[2] * a[2]);
+      if (dotA <= 0.99) continue;
+      const dx = c.o[0] - o[0];
+      const dy = c.o[1] - o[1];
+      const dz = c.o[2] - o[2];
+      const axial = dx * a[0] + dy * a[1] + dz * a[2];
+      const radial = Math.hypot(dx - a[0] * axial, dy - a[1] * axial, dz - a[2] * axial);
+      if (radial < maxRadial && Math.abs(axial) < maxAxial) return true;
     }
-  }
-}
+    return false;
+  };
 
-/**
- * Allows chain/tread links (3711, 14696) to travel around nearby sprockets and adjacent parts
- * without triggering false OBB hits at rest.
- */
-function addChainClearancePairs(parts: PartInstance[], matedPairs: Set<string>): void {
-  const links = parts.filter((p) => {
-    const def = getPartDefinition(p.partId);
-    return /3711|14696|chain\s+link/i.test(`${p.partId} ${def?.name ?? p.name}`);
-  });
-  if (links.length === 0) return;
+  for (const hub of bearingAxes) {
+    const hubAxis = new THREE.Vector3(...hub.a);
+    const hubOrigin = new THREE.Vector3(...hub.o);
+    const matesOfBearing = [hub.partId];
 
-  for (const link of links) {
-    const lp = link.position;
+    // Pair with matching concentric bearing top halves
     for (const other of parts) {
-      if (other.id === link.id) continue;
-      const op = other.position;
-      const d = Math.hypot(op[0] - lp[0], op[1] - lp[1], op[2] - lp[2]);
-      if (d < 2.2) {
-        matedPairs.add(pairKey(link.id, other.id));
+      if (other.id === hub.partId) continue;
+      if (coaxialTo(hub.o, hub.a, other, 0.15, 0.65)) {
+        matedPairs.add(pairKey(hub.partId, other.id));
+        matesOfBearing.push(other.id);
       }
+    }
+
+    // Also allow coaxial shafts/pins/joiners passing through the central bearing bore
+    for (const other of parts) {
+      if (matesOfBearing.includes(other.id)) continue;
+      const def = getPartDefinition(other.partId);
+      const maxAxialDist = (def?.lengthStuds ?? 1) * 0.5 + 0.65;
+      const pPos = new THREE.Vector3(...other.position);
+      const delta = pPos.sub(hubOrigin);
+      const axial = delta.dot(hubAxis);
+      const radial = delta.clone().addScaledVector(hubAxis, -axial).length();
+      if (
+        (radial < 0.18 && Math.abs(axial) < maxAxialDist) ||
+        coaxialTo(hub.o, hub.a, other, 0.18, maxAxialDist)
+      ) {
+        for (const bId of matesOfBearing) {
+          matedPairs.add(pairKey(bId, other.id));
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Registers topology-derived clearance pairs for constraint linkages whose motion envelopes
+ * overlap without sharing a direct mate edge (connecting rod inside guided cylinder bore,
+ * and closed chain/tread loops around their sprockets).
+ */
+function addTopologyClearancePairs(
+  parts: PartInstance[],
+  mates: Mate[],
+  matedPairs: Set<string>
+): void {
+  // 1. Rod <-> cylinder clearance discovered purely from (cylinder <-freeSlide-> piston <-spherical-> rod)
+  const guidesByPiston = new Map<string, string[]>();
+  for (const m of mates) {
+    if (!m.freeSlide || (m.joint !== 'prismatic' && m.joint !== 'cylindrical')) continue;
+    (guidesByPiston.get(m.partAId) ?? (guidesByPiston.set(m.partAId, []), guidesByPiston.get(m.partAId)!)).push(
+      m.partBId
+    );
+    (guidesByPiston.get(m.partBId) ?? (guidesByPiston.set(m.partBId, []), guidesByPiston.get(m.partBId)!)).push(
+      m.partAId
+    );
+  }
+  for (const m of mates) {
+    if (m.joint !== 'spherical') continue;
+    for (const cyl of guidesByPiston.get(m.partAId) ?? []) {
+      matedPairs.add(pairKey(cyl, m.partBId));
+    }
+    for (const cyl of guidesByPiston.get(m.partBId) ?? []) {
+      matedPairs.add(pairKey(cyl, m.partAId));
+    }
+  }
+
+  // 1b. A ball seated in a socket also clears whatever that socket part turns in right at the ball
+  //     (a CV spindle inside a wheel hub that itself runs in a steering bearing).
+  for (const ballMate of mates) {
+    if (ballMate.joint !== 'spherical' || !ballMate.point) continue;
+    for (const host of mates) {
+      if (host === ballMate || !host.point) continue;
+      if (host.joint !== 'revolute' && host.joint !== 'cylindrical') continue;
+      const outer =
+        host.partAId === ballMate.partBId
+          ? host.partBId
+          : host.partBId === ballMate.partBId
+          ? host.partAId
+          : null;
+      if (!outer || outer === ballMate.partAId) continue;
+      const d = Math.hypot(
+        host.point[0] - ballMate.point[0],
+        host.point[1] - ballMate.point[1],
+        host.point[2] - ballMate.point[2]
+      );
+      if (d < 0.6) matedPairs.add(pairKey(ballMate.partAId, outer));
+    }
+  }
+
+  // 2. Closed chain/tread loops discovered geometrically (zero name/ID checks)
+  const loops = findClosedLinkLoops(parts);
+  for (const loop of loops) {
+    const loopSet = new Set(loop.map((l) => l.id));
+    for (let i = 0; i < loop.length; i++) {
+      const a = loop[i];
+      for (let j = i + 1; j < loop.length; j++) {
+        const b = loop[j];
+        const d = Math.hypot(
+          b.position[0] - a.position[0],
+          b.position[1] - a.position[1],
+          b.position[2] - a.position[2]
+        );
+        if (d < 2.2) matedPairs.add(pairKey(a.id, b.id));
+      }
+      for (const other of parts) {
+        if (loopSet.has(other.id)) continue;
+        const d = Math.hypot(
+          other.position[0] - a.position[0],
+          other.position[1] - a.position[1],
+          other.position[2] - a.position[2]
+        );
+        if (d < 2.2) matedPairs.add(pairKey(a.id, other.id));
+      }
+    }
+  }
+
+  // 3. Concentric connectorless riders mounted on a host (e.g. rubber tyre fitted over a wheel rim)
+  const directNeighbors = new Map<string, string[]>();
+  for (const m of mates) {
+    (directNeighbors.get(m.partAId) ?? (directNeighbors.set(m.partAId, []), directNeighbors.get(m.partAId)!)).push(m.partBId);
+    (directNeighbors.get(m.partBId) ?? (directNeighbors.set(m.partBId, []), directNeighbors.get(m.partBId)!)).push(m.partAId);
+  }
+  const hasMate = new Set(directNeighbors.keys());
+  for (const p of parts) {
+    if (hasMate.has(p.id) || getPartLocalConnectors(p).length > 0) continue;
+    let nearestHost: PartInstance | null = null;
+    let nearestDist = 0.75;
+    for (const host of parts) {
+      if (host.id === p.id || !hasMate.has(host.id)) continue;
+      const d = Math.hypot(
+        host.position[0] - p.position[0],
+        host.position[1] - p.position[1],
+        host.position[2] - p.position[2]
+      );
+      if (d < nearestDist) {
+        nearestDist = d;
+        nearestHost = host;
+      }
+    }
+    if (!nearestHost) continue;
+    matedPairs.add(pairKey(p.id, nearestHost.id));
+    for (const adjId of directNeighbors.get(nearestHost.id) ?? []) {
+      matedPairs.add(pairKey(p.id, adjId));
     }
   }
 }
@@ -490,14 +583,14 @@ export function buildCollisionContext(
   const restObbs = new Map<string, OBB>();
   const matedPairs = new Set<string>();
   const restOverlaps = new Set<string>();
+  const restOverlapDepths = new Map<string, number>();
 
   for (const m of mates) {
     matedPairs.add(pairKey(m.partAId, m.partBId));
   }
 
-  addTurntableClearancePairs(parts, matedPairs);
-  addEngineCylinderClearancePairs(parts, matedPairs);
-  addChainClearancePairs(parts, matedPairs);
+  addBearingClearancePairs(parts, matedPairs);
+  addTopologyClearancePairs(parts, mates, matedPairs);
 
   for (const p of parts) {
     const { half, center, subBoxes } = getPartCollisionShape(p);
@@ -531,16 +624,27 @@ export function buildCollisionContext(
         const key = pairKey(pA.id, pB.id);
         if (matedPairs.has(key)) continue;
         const obbB = restObbs.get(pB.id)!;
-        if (!obbIntersects(obbA, obbB)) continue;
+        const boxDepth = obbPenetrationDepth(obbA, obbB);
+        if (boxDepth <= 0) continue;
         const hasSubs = localSubBoxesById.has(pA.id) || localSubBoxesById.has(pB.id);
-        if (!hasSubs || subBoxesIntersect(getRestSubs(pA, obbA), getRestSubs(pB, obbB))) {
+        const depth = hasSubs ? subBoxesMaxDepth(getRestSubs(pA, obbA), getRestSubs(pB, obbB)) : boxDepth;
+        if (depth > 0.01) {
           restOverlaps.add(key);
+          restOverlapDepths.set(key, depth);
         }
       }
     }
   }
 
-  return { localHalfById, localCenterById, localSubBoxesById, matedPairs, restOverlaps, restObbs };
+  return {
+    localHalfById,
+    localCenterById,
+    localSubBoxesById,
+    matedPairs,
+    restOverlaps,
+    restOverlapDepths,
+    restObbs,
+  };
 }
 
 export function detectPoseCollisions(
@@ -590,21 +694,28 @@ export function detectPoseCollisions(
 
     for (const m of movedObbs) {
       const key = pairKey(m.id, p.id);
-      if (context.matedPairs.has(key) || context.restOverlaps.has(key) || extraIgnoredPairs?.has(key)) {
+      if (context.matedPairs.has(key) || extraIgnoredPairs?.has(key)) {
         continue;
       }
-      if (!obbIntersects(m.obb, staticObb)) continue;
+      const boxDepth = obbPenetrationDepth(m.obb, staticObb);
+      if (boxDepth <= 0) continue;
 
       const subsM = context.localSubBoxesById.get(m.id);
       const hasSubs = Boolean(subsM && subsM.length > 0) || context.localSubBoxesById.has(p.id);
+      let curDepth = boxDepth;
       if (hasSubs) {
         if (!m.subObbs) {
           m.subObbs =
             subsM && subsM.length > 0 ? transformSubBoxes(m.position, m.quaternion, subsM) : [m.obb];
         }
-        if (!subBoxesIntersect(m.subObbs, getStaticSubs(p, staticObb))) {
-          continue;
-        }
+        curDepth = subBoxesMaxDepth(m.subObbs, getStaticSubs(p, staticObb));
+        if (curDepth <= 0) continue;
+      }
+
+      // Only suppress a rest-overlapping pair if its penetration depth has not grown during motion
+      if (context.restOverlaps.has(key)) {
+        const restDepth = context.restOverlapDepths.get(key) ?? Infinity;
+        if (curDepth <= restDepth + 0.04) continue;
       }
 
       count++;
@@ -719,8 +830,8 @@ export function probeBoundaryCollisions(
 }
 
 /**
- * Detects non-mated overlapping part pairs and separates movable parts along
- * the shortest axis-aligned clearance step (0.1M increments) until clear.
+ * Attempts to resolve non-mated overlaps by snapping nearby misaligned connectors into
+ * coaxially/ball-aligned engagement without blindly pushing connected pins out of their holes.
  */
 export function autoResolvePartOverlaps(
   parts: PartInstance[],
@@ -732,16 +843,26 @@ export function autoResolvePartOverlaps(
     quaternion: [...p.quaternion] as Quat,
   }));
   let resolvedCount = 0;
+  const matedCountByPart = new Map<string, number>();
+  for (const m of mates) {
+    matedCountByPart.set(m.partAId, (matedCountByPart.get(m.partAId) ?? 0) + 1);
+    matedCountByPart.set(m.partBId, (matedCountByPart.get(m.partBId) ?? 0) + 1);
+  }
 
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < 3; pass++) {
     const ctx = buildCollisionContext(working, mates);
     if (ctx.restOverlaps.size === 0) break;
 
+    const misaligned = findMisalignedConnectors(working, mates);
+    if (misaligned.length === 0) break;
+
     let movedThisPass = false;
-    for (const key of ctx.restOverlaps) {
-      const [idA, idB] = key.split('|');
-      const idxA = working.findIndex((p) => p.id === idA);
-      const idxB = working.findIndex((p) => p.id === idB);
+    for (const mc of misaligned) {
+      const key = pairKey(mc.partAId, mc.partBId);
+      if (!ctx.restOverlaps.has(key)) continue;
+
+      const idxA = working.findIndex((p) => p.id === mc.partAId);
+      const idxB = working.findIndex((p) => p.id === mc.partBId);
       if (idxA < 0 || idxB < 0) continue;
 
       const pA = working[idxA];
@@ -750,41 +871,37 @@ export function autoResolvePartOverlaps(
       const fixedB = Boolean(pB.mechanical?.fixed);
       if (fixedA && fixedB) continue;
 
-      const moveIdx = fixedA ? idxB : fixedB ? idxA : idxB;
-      const anchorIdx = moveIdx === idxA ? idxB : idxA;
+      // Prefer shifting an unmated / lighter movable side along the exact connector offset
+      const degA = matedCountByPart.get(pA.id) ?? 0;
+      const degB = matedCountByPart.get(pB.id) ?? 0;
+      const moveA = !fixedA && (fixedB || degA <= degB);
+      const moveIdx = moveA ? idxA : idxB;
+      const sign = moveA ? 1 : -1;
       const moving = working[moveIdx];
-      const anchor = working[anchorIdx];
-      const halfM = ctx.localHalfById.get(moving.id)!;
-      const obbAnchor = ctx.restObbs.get(anchor.id)!;
+      const other = working[moveA ? idxB : idxA];
 
-      // Try minimal shifts along +/- X, Y, Z to clear the overlap
-      let bestShift: Vec3 | null = null;
-      let bestDist = Infinity;
-      const dirs: Vec3[] = [
-        [1, 0, 0], [-1, 0, 0],
-        [0, 1, 0], [0, -1, 0],
-        [0, 0, 1], [0, 0, -1],
+      const candPos: Vec3 = [
+        moving.position[0] + mc.deltaA[0] * sign,
+        moving.position[1] + mc.deltaA[1] * sign,
+        moving.position[2] + mc.deltaA[2] * sign,
       ];
-      for (const dir of dirs) {
-        for (let step = 0.1; step <= 2.0; step += 0.1) {
-          const candPos: Vec3 = [
-            moving.position[0] + dir[0] * step,
-            moving.position[1] + dir[1] * step,
-            moving.position[2] + dir[2] * step,
-          ];
-          const candObb = createOBB(candPos, moving.quaternion, halfM);
-          if (!obbIntersects(candObb, obbAnchor)) {
-            if (step < bestDist) {
-              bestDist = step;
-              bestShift = candPos;
-            }
-            break;
-          }
-        }
+      const halfM = ctx.localHalfById.get(moving.id)!;
+      const centerM = ctx.localCenterById.get(moving.id);
+      const candObb = createOBB(candPos, moving.quaternion, halfM, centerM);
+      const otherObb = ctx.restObbs.get(other.id)!;
+      const oldDepth = ctx.restOverlapDepths.get(key) ?? 0;
+      const subsM = ctx.localSubBoxesById.get(moving.id);
+      const subsO = ctx.localSubBoxesById.get(other.id);
+      let newDepth = obbPenetrationDepth(candObb, otherObb);
+      if (newDepth > 0 && ((subsM && subsM.length > 0) || (subsO && subsO.length > 0))) {
+        const listM = subsM && subsM.length > 0 ? transformSubBoxes(candPos, moving.quaternion, subsM) : [candObb];
+        const listO = subsO && subsO.length > 0 ? transformSubBoxes(other.position, other.quaternion, subsO) : [otherObb];
+        newDepth = subBoxesMaxDepth(listM, listO);
       }
 
-      if (bestShift) {
-        working[moveIdx] = { ...moving, position: bestShift };
+      // Accept only if aligning the connector resolves or substantially reduces the overlap
+      if (newDepth <= 0.01 || newDepth < oldDepth - 0.01) {
+        working[moveIdx] = { ...moving, position: candPos };
         movedThisPass = true;
         resolvedCount++;
       }

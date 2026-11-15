@@ -78,6 +78,8 @@ export interface ChainLoop {
 export interface SliderCrank {
   rodPartId: string;
   pistonPartId: string;
+  /** The part carrying the crank pin the rod turns on (its pose gives the pin exactly). */
+  crankPartId?: string;
   crankPinRest: Vec3;
   pistonBallRest: Vec3;
   cylinderAxis: Vec3;
@@ -86,6 +88,7 @@ export interface SliderCrank {
 export interface MechanismAnalysis {
   anchoredIds: Set<string>;
   movableIds: Set<string>;
+  passiveDof?: number;
   assemblies: MechanismAssembly[];
   assemblyByPartId: Map<string, MechanismAssembly>;
   mates?: Mate[];
@@ -151,10 +154,10 @@ export function classifyKinematicRole(
   }
 
   const def = getPartDefinition(part.partId);
-  if (def?.category === 'wheels') return 'wheel';
-  if (def?.category === 'gears') return 'gear';
-  if (def?.category === 'axles') return 'axle';
-  if (def?.category === 'pins') return 'pin';
+  if (def?.category === 'Wheels' || def?.category === 'Tires') return 'wheel';
+  if (def?.category === 'Gears') return 'gear';
+  if (def?.category === 'Axles') return 'axle';
+  if (def?.category === 'Pins') return 'pin';
 
   const hasJoint = connections.some(
     (c) =>

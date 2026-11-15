@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   Star,
-  Clock,
   Layers,
   Plus,
   ChevronDown,
@@ -14,10 +13,14 @@ import {
   CheckCircle2,
   AlertTriangle,
   Car,
+  Folder,
+  FolderOpen,
+  RotateCcw,
 } from 'lucide-react';
 import { PART_CATEGORIES, type PartCategory } from '../../core/constants';
 import type { PartDefinition } from '../../core/types';
 import { PARTS_LIBRARY } from '../../parts/library';
+import { matchesPartSearch } from '../../parts/ldrawCatalog';
 import {
   getPartThumbnail,
   getPartThumbnailAsync,
@@ -44,7 +47,7 @@ function getBaseLdrawId(part: PartDefinition): string {
   return (m ? m[1] : raw).toLowerCase();
 }
 
-const PartThumbnailImg: React.FC<{ part: PartDefinition; className?: string }> = React.memo(
+export const PartThumbnailImg: React.FC<{ part: PartDefinition; className?: string }> = React.memo(
   ({ part, className = 'w-20 h-20' }) => {
     const [src, setSrc] = useState<string | null>(() => getPartThumbnail(part));
 
@@ -83,6 +86,23 @@ const PartThumbnailImg: React.FC<{ part: PartDefinition; className?: string }> =
 
 const MODEL_THUMB_CACHE_PREFIX = 'technic_studio_model_thumb_';
 
+let modelThumbnailTail: Promise<void> = Promise.resolve();
+
+async function waitWhileModelLoading(): Promise<void> {
+  while (useStudioStore.getState().modelLoadingProgress !== null) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 60));
+  }
+}
+
+function enqueueModelThumbnailTask(task: () => Promise<void>): void {
+  modelThumbnailTail = modelThumbnailTail
+    .then(async () => {
+      await waitWhileModelLoading();
+      await task();
+    })
+    .catch(() => {});
+}
+
 const ModelThumbnailImg: React.FC<{ entry: ModelLibraryEntry }> = React.memo(({ entry }) => {
   const [src, setSrc] = useState<string | null>(() => {
     if (entry.thumbnail) return entry.thumbnail;
@@ -96,6 +116,11 @@ const ModelThumbnailImg: React.FC<{ entry: ModelLibraryEntry }> = React.memo(({ 
   useEffect(() => {
     if (entry.thumbnail) {
       setSrc(entry.thumbnail);
+      try {
+        localStorage.setItem(`${MODEL_THUMB_CACHE_PREFIX}${entry.id}`, entry.thumbnail);
+      } catch {
+        // Ignore quota errors
+      }
       return;
     }
     try {
@@ -108,10 +133,15 @@ const ModelThumbnailImg: React.FC<{ entry: ModelLibraryEntry }> = React.memo(({ 
       // Ignore storage errors
     }
     let cancelled = false;
-    (async () => {
+    enqueueModelThumbnailTask(async () => {
+      if (cancelled) return;
       try {
-        const project = entry.project ?? (entry.mpdUrl ? await resolveModelProject(entry) : null);
+        const project =
+          entry.project ??
+          (entry.mpdUrl || entry.projectFactory ? await resolveModelProject(entry) : null);
         if (!project || cancelled) return;
+        await waitWhileModelLoading();
+        if (cancelled) return;
         const url = await renderModelThumbnailAsync(
           `model:${entry.id}:${entry.updatedAt}`,
           project.scene.parts
@@ -127,7 +157,7 @@ const ModelThumbnailImg: React.FC<{ entry: ModelLibraryEntry }> = React.memo(({ 
       } catch {
         // Keep fallback icon on error
       }
-    })();
+    });
     return () => {
       cancelled = true;
     };
@@ -156,15 +186,17 @@ export const PartsSidebar: React.FC = () => {
   const [search, setSearch] = useState('');
   const [lengthFilter, setLengthFilter] = useState<string>('ALL');
   const [holesFilter, setHolesFilter] = useState<string>('ALL');
-  const [tab, setTab] = useState<'all' | 'favorites' | 'recent' | 'models'>('all');
+  const [tab, setTab] = useState<'all' | 'favorites' | 'scene' | 'models'>('all');
   const [models, setModels] = useState<ModelLibraryEntry[]>(() => getModelLibraryEntries());
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [loadingModelId, setLoadingModelId] = useState<string | null>(null);
-  const [expandedCats, setExpandedCats] = useState<Set<PartCategory>>(
-    () => new Set<PartCategory>(['Technic Beams', 'Pins', 'Axles'])
-  );
+  const [expandedCats, setExpandedCats] = useState<Set<PartCategory>>(() => new Set<PartCategory>());
   const [expandedLimits, setExpandedLimits] = useState<Record<string, number>>({});
   const [expandedVariantId, setExpandedVariantId] = useState<string | null>(null);
+  const [targetFolder, setTargetFolder] = useState('Proiectele Mele');
+  const [targetSubfolder, setTargetSubfolder] = useState('Generale');
+  const [collapsedModelFolders, setCollapsedModelFolders] = useState<Set<string>>(() => new Set());
+  const [collapsedModelSubfolders, setCollapsedModelSubfolders] = useState<Set<string>>(() => new Set());
   const [hoverPreview, setHoverPreview] = useState<{
     part: PartDefinition;
     variants: PartDefinition[];
@@ -184,27 +216,82 @@ export const PartsSidebar: React.FC = () => {
   };
 
   const addPart = useStudioStore((s) => s.addPart);
+  const setPartSearchOpen = useStudioStore((s) => s.setPartSearchOpen);
   const favoritePartIds = useStudioStore((s) => s.favoritePartIds);
-  const recentPartIds = useStudioStore((s) => s.recentPartIds);
   const toggleFavoritePart = useStudioStore((s) => s.toggleFavoritePart);
   const sceneParts = useStudioStore((s) => s.parts);
+
+  const scenePartCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of sceneParts) {
+      counts.set(p.partId, (counts.get(p.partId) ?? 0) + 1);
+    }
+    return counts;
+  }, [sceneParts]);
+  const projectId = useStudioStore((s) => s.projectId);
+  const projectName = useStudioStore((s) => s.projectName);
   const toProjectData = useStudioStore((s) => s.toProjectData);
+  const markSaved = useStudioStore((s) => s.markSaved);
   const loadModelWithProgress = useStudioStore((s) => s.loadModelWithProgress);
   const setModelLoadingProgress = useStudioStore((s) => s.setModelLoadingProgress);
 
-  const handleSaveCurrentModel = async () => {
+  const activeModelEntry = useMemo(
+    () =>
+      models.find((m) => m.id === projectId) ??
+      models.find((m) => m.name.trim().toLowerCase() === projectName.trim().toLowerCase()) ??
+      null,
+    [models, projectId, projectName]
+  );
+
+  useEffect(() => {
+    if (activeModelEntry) {
+      setTargetFolder(activeModelEntry.folder || 'Proiectele Mele');
+      setTargetSubfolder(activeModelEntry.subfolder || 'Generale');
+    } else {
+      setTargetFolder('Proiectele Mele');
+      setTargetSubfolder('Generale');
+    }
+  }, [activeModelEntry?.id, projectId]);
+
+  const handleSaveCurrentModel = async (saveAsNew = false) => {
     if (sceneParts.length === 0) return;
     const project = toProjectData();
     const thumb = await renderModelThumbnailAsync(
       `custom:${project.id}:${Date.now()}`,
       project.scene.parts
     ).catch(() => undefined);
-    const { overlapCount } = saveModelToLibrary(project, thumb);
+    const { entry, overlapCount, project: savedProject } = saveModelToLibrary(project, thumb, {
+      folder: targetFolder,
+      subfolder: targetSubfolder,
+      saveAsNew,
+    });
+    if (savedProject.id !== projectId) {
+      useStudioStore.setState({ projectId: savedProject.id });
+    }
+    markSaved();
+    setCollapsedModelFolders((prev) => {
+      const next = new Set(prev);
+      next.delete(entry.folder);
+      return next;
+    });
+    if (entry.subfolder) {
+      const subKey = `${entry.folder}::${entry.subfolder}`;
+      setCollapsedModelSubfolders((prev) => {
+        const next = new Set(prev);
+        next.delete(subKey);
+        return next;
+      });
+    }
     setModels(getModelLibraryEntries());
+    const actionLabel = saveAsNew
+      ? `Salvat ca nou "${entry.name}"`
+      : activeModelEntry
+        ? `Suprascris "${entry.name}"`
+        : `Salvat "${entry.name}"`;
     setSaveNotice(
       overlapCount === 0
-        ? `Salvat "${project.name}" (0 coliziuni)`
-        : `Salvat "${project.name}" (${overlapCount} suprapuneri detectate)`
+        ? `${actionLabel} (0 coliziuni)`
+        : `${actionLabel} (${overlapCount} suprapuneri detectate)`
     );
     setTimeout(() => setSaveNotice(null), 4000);
   };
@@ -234,28 +321,64 @@ export const PartsSidebar: React.FC = () => {
     const q = search.trim().toLowerCase();
     if (!q) return models;
     return models.filter((m) =>
-      `${m.name} ${m.category} ${m.description}`.toLowerCase().includes(q)
+      `${m.name} ${m.category} ${m.folder} ${m.subfolder ?? ''} ${m.description}`
+        .toLowerCase()
+        .includes(q)
     );
   }, [models, search]);
+
+  const modelFoldersTree = useMemo(() => {
+    const folders = new Map<string, Map<string, ModelLibraryEntry[]>>();
+    for (const m of filteredModels) {
+      const folderName = m.folder || 'Proiectele Mele';
+      const subName = m.subfolder || 'Generale';
+      let subMap = folders.get(folderName);
+      if (!subMap) {
+        subMap = new Map<string, ModelLibraryEntry[]>();
+        folders.set(folderName, subMap);
+      }
+      const list = subMap.get(subName);
+      if (list) list.push(m);
+      else subMap.set(subName, [m]);
+    }
+    return Array.from(folders.entries()).map(([folder, subMap]) => ({
+      folder,
+      subfolders: Array.from(subMap.entries()).map(([subfolder, entries]) => ({
+        subfolder,
+        entries,
+      })),
+      totalCount: Array.from(subMap.values()).reduce((sum, list) => sum + list.length, 0),
+    }));
+  }, [filteredModels]);
+
+  const availableModelFolders = useMemo(
+    () => Array.from(new Set(['Proiectele Mele', ...models.map((m) => m.folder).filter(Boolean)])),
+    [models]
+  );
+  const availableModelSubfolders = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          ['Generale', ...models.filter((m) => m.folder === targetFolder).map((m) => m.subfolder || 'Generale')]
+        )
+      ),
+    [models, targetFolder]
+  );
 
   const isFiltering =
     search.trim().length > 0 || lengthFilter !== 'ALL' || holesFilter !== 'ALL' || tab !== 'all';
 
   const filteredParts = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return PARTS_LIBRARY.filter((p) => {
       if (p.geometrySpec.kind !== 'ldraw') return false;
       if (tab === 'favorites' && !favoritePartIds.includes(p.id)) return false;
-      if (tab === 'recent' && !recentPartIds.includes(p.id)) return false;
+      if (tab === 'scene' && !scenePartCounts.has(p.id)) return false;
       if (lengthFilter !== 'ALL' && p.lengthStuds !== Number(lengthFilter)) return false;
       if (holesFilter !== 'ALL' && p.holeCount !== Number(holesFilter)) return false;
-      if (q) {
-        const hay = `${p.name} ${p.category} ${p.id} ${p.functionality.join(' ')}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+      if (search.trim() && !matchesPartSearch(p, search)) return false;
       return true;
     });
-  }, [search, lengthFilter, holesFilter, tab, favoritePartIds, recentPartIds]);
+  }, [search, lengthFilter, holesFilter, tab, favoritePartIds, scenePartCounts]);
 
   const groupedByCategory = useMemo(() => {
     const map = new Map<PartCategory, PartDefinition[]>();
@@ -285,6 +408,15 @@ export const PartsSidebar: React.FC = () => {
             : variants;
         groups.push({ base: ordered[0], variants: ordered });
       }
+      groups.sort((a, b) => {
+        if (a.base.lengthStuds !== b.base.lengthStuds) {
+          return a.base.lengthStuds - b.base.lengthStuds;
+        }
+        if (a.base.holeCount !== b.base.holeCount) {
+          return a.base.holeCount - b.base.holeCount;
+        }
+        return a.base.name.localeCompare(b.base.name, undefined, { numeric: true });
+      });
       return {
         category: cat,
         parts: groups,
@@ -332,19 +464,45 @@ export const PartsSidebar: React.FC = () => {
           <span className="text-xs font-semibold uppercase tracking-wider text-neutral-300">
             Bibliotecă Piese
           </span>
-          <span className="text-[11px] text-neutral-500">{filteredParts.length} piese</span>
+          <div className="flex items-center gap-2">
+            {tab !== 'models' && !isFiltering && (
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedCats((prev) =>
+                    prev.size > 0 ? new Set() : new Set(groupedByCategory.map((g) => g.category))
+                  )
+                }
+                className="text-[10px] text-neutral-400 hover:text-neutral-200 transition"
+                title={expandedCats.size > 0 ? 'Restrânge toate categoriile' : 'Extinde toate categoriile'}
+              >
+                {expandedCats.size > 0 ? 'Restrânge' : 'Extinde'}
+              </button>
+            )}
+            <span className="text-[11px] text-neutral-500">{filteredParts.length} piese</span>
+          </div>
         </div>
 
-        {/* Search */}
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Caută piesă, cod LDraw, funcție..."
-            className="w-full bg-[#15181d] border border-neutral-700/70 rounded pl-8 pr-2.5 py-1.5 text-xs text-neutral-200 placeholder-neutral-500 focus:outline-none focus:border-blue-500"
-          />
+        {/* Search + Ctrl+K Quick Modal Trigger */}
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1">
+            <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Caută piesă, cod..."
+              className="w-full bg-[#15181d] border border-neutral-700/70 rounded pl-8 pr-2 py-1.5 text-xs text-neutral-200 placeholder-neutral-500 focus:outline-none focus:border-blue-500"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setPartSearchOpen(true)}
+            className="shrink-0 px-2 py-1.5 rounded bg-[#15181d] hover:bg-neutral-800 border border-neutral-700/70 text-[10px] font-mono text-neutral-300 hover:text-white transition"
+            title="Căutare vizuală mare (Ctrl+K)"
+          >
+            Ctrl+K
+          </button>
         </div>
 
         {/* Tabs */}
@@ -370,14 +528,15 @@ export const PartsSidebar: React.FC = () => {
             <Star className="w-3 h-3" /> Fav
           </button>
           <button
-            onClick={() => setTab('recent')}
+            onClick={() => setTab('scene')}
             className={`flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium transition ${
-              tab === 'recent'
+              tab === 'scene'
                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                 : 'bg-[#15181d] text-neutral-400 hover:text-neutral-200'
             }`}
+            title="Piesele folosite în documentul curent"
           >
-            <Clock className="w-3 h-3" /> Rec
+            <Boxes className="w-3 h-3" /> Doc
           </button>
           <button
             onClick={() => {
@@ -428,67 +587,249 @@ export const PartsSidebar: React.FC = () => {
 
       {tab === 'models' ? (
         <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
-          <button
-            type="button"
-            disabled={sceneParts.length === 0}
-            onClick={handleSaveCurrentModel}
-            className="w-full py-1.5 px-2.5 rounded bg-purple-600 hover:bg-purple-500 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium text-white flex items-center justify-center gap-1.5 transition"
-            title="Verifică coliziunile la salvare și salvează modelul curent în librăria locală"
-          >
-            <Save className="w-3.5 h-3.5" /> Salvează modelul curent
-          </button>
+          {/* Save & folder placement controls */}
+          <div className="rounded-lg bg-[#15181d] border border-neutral-800 p-2 space-y-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
+              <div>
+                <label className="block text-[9px] uppercase tracking-wider text-neutral-500 mb-0.5">
+                  Folder
+                </label>
+                <input
+                  type="text"
+                  list="model-folders-list"
+                  value={targetFolder}
+                  onChange={(e) => setTargetFolder(e.target.value)}
+                  placeholder="Proiectele Mele"
+                  className="w-full bg-[#1e2228] border border-neutral-700/70 rounded px-1.5 py-1 text-[11px] text-neutral-200 focus:outline-none focus:border-purple-500"
+                />
+                <datalist id="model-folders-list">
+                  {availableModelFolders.map((f) => (
+                    <option key={f} value={f} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label className="block text-[9px] uppercase tracking-wider text-neutral-500 mb-0.5">
+                  Subfolder
+                </label>
+                <input
+                  type="text"
+                  list="model-subfolders-list"
+                  value={targetSubfolder}
+                  onChange={(e) => setTargetSubfolder(e.target.value)}
+                  placeholder="Generale"
+                  className="w-full bg-[#1e2228] border border-neutral-700/70 rounded px-1.5 py-1 text-[11px] text-neutral-200 focus:outline-none focus:border-purple-500"
+                />
+                <datalist id="model-subfolders-list">
+                  {availableModelSubfolders.map((sf) => (
+                    <option key={sf} value={sf} />
+                  ))}
+                </datalist>
+              </div>
+            </div>
+
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                disabled={sceneParts.length === 0}
+                onClick={() => handleSaveCurrentModel(false)}
+                className="flex-1 min-w-0 py-1.5 px-2.5 rounded bg-purple-600 hover:bg-purple-500 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium text-white flex items-center justify-center gap-1.5 transition"
+                title={
+                  activeModelEntry
+                    ? `Suprascrie modelul deschis (${activeModelEntry.name})`
+                    : 'Verifică coliziunile la salvare și salvează modelul curent în librăria locală'
+                }
+              >
+                <Save className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {activeModelEntry ? `Suprascrie „${activeModelEntry.name}”` : 'Salvează modelul curent'}
+                </span>
+              </button>
+              {activeModelEntry && (
+                <button
+                  type="button"
+                  disabled={sceneParts.length === 0}
+                  onClick={() => handleSaveCurrentModel(true)}
+                  className="shrink-0 py-1.5 px-2 rounded bg-neutral-700 hover:bg-neutral-600 disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-medium text-neutral-100 flex items-center gap-1 transition"
+                  title="Salvează o copie nouă separată în folderul ales"
+                >
+                  <Plus className="w-3 h-3" /> Nou
+                </button>
+              )}
+            </div>
+          </div>
+
           {saveNotice && (
             <div className="rounded px-2.5 py-1.5 text-[11px] bg-emerald-950/60 border border-emerald-500/40 text-emerald-200">
               {saveNotice}
             </div>
           )}
 
-          {filteredModels.map((entry) => (
-            <div
-              key={entry.id}
-              onClick={() => handleLoadModel(entry)}
-              className="group rounded-lg bg-[#15181d] hover:bg-[#1a1f27] border border-neutral-800 hover:border-purple-500/50 p-2 flex gap-2.5 cursor-pointer transition"
-            >
-              <ModelThumbnailImg entry={entry} />
-              <div className="min-w-0 flex-1 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-start justify-between gap-1">
-                    <span className="text-xs font-semibold text-neutral-100 truncate">
-                      {entry.name}
-                    </span>
-                    {!entry.builtIn && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteModel(entry.id);
-                        }}
-                        className="text-neutral-500 hover:text-red-400 p-0.5"
-                        title="Șterge model"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+          {modelFoldersTree.length === 0 ? (
+            <div className="text-center text-[11px] text-neutral-500 py-6">
+              Niciun model găsit pentru filtrul curent.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {modelFoldersTree.map(({ folder, subfolders, totalCount }) => {
+                const isSearching = search.trim().length > 0;
+                const folderOpen = isSearching || !collapsedModelFolders.has(folder);
+                return (
+                  <div
+                    key={folder}
+                    className="rounded-lg border border-neutral-800 bg-[#171a20] overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCollapsedModelFolders((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(folder)) next.delete(folder);
+                          else next.add(folder);
+                          return next;
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 flex items-center justify-between bg-[#1b1f26] hover:bg-[#222730] transition text-left"
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        {folderOpen ? (
+                          <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        ) : (
+                          <Folder className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
+                        )}
+                        <span className="text-[11px] font-semibold text-neutral-200 truncate">
+                          {folder}
+                        </span>
+                      </span>
+                      <span className="text-[10px] text-neutral-400 tabular-nums shrink-0 ml-1">
+                        {totalCount}
+                      </span>
+                    </button>
+
+                    {folderOpen && (
+                      <div className="p-1.5 space-y-1.5">
+                        {subfolders.map(({ subfolder, entries }) => {
+                          const subKey = `${folder}::${subfolder}`;
+                          const subOpen = isSearching || !collapsedModelSubfolders.has(subKey);
+                          return (
+                            <div key={subKey} className="space-y-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCollapsedModelSubfolders((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(subKey)) next.delete(subKey);
+                                    else next.add(subKey);
+                                    return next;
+                                  })
+                                }
+                                className="w-full px-1.5 py-1 flex items-center justify-between rounded hover:bg-[#21262e] transition text-left"
+                              >
+                                <span className="flex items-center gap-1 min-w-0">
+                                  {subOpen ? (
+                                    <ChevronDown className="w-3 h-3 text-neutral-500 shrink-0" />
+                                  ) : (
+                                    <ChevronRight className="w-3 h-3 text-neutral-500 shrink-0" />
+                                  )}
+                                  <span className="text-[10px] font-medium text-neutral-400 truncate">
+                                    {subfolder}
+                                  </span>
+                                </span>
+                                <span className="text-[10px] text-neutral-500 tabular-nums">
+                                  {entries.length}
+                                </span>
+                              </button>
+
+                              {subOpen && (
+                                <div className="space-y-1.5 pl-1.5">
+                                  {entries.map((entry) => {
+                                    const isActive = entry.id === projectId;
+                                    return (
+                                      <div
+                                        key={entry.id}
+                                        onClick={() => handleLoadModel(entry)}
+                                        className={`group rounded-lg p-2 flex gap-2.5 cursor-pointer transition border ${
+                                          isActive
+                                            ? 'bg-[#1a1f29] border-purple-500/80 ring-1 ring-purple-500/30'
+                                            : 'bg-[#15181d] hover:bg-[#1a1f27] border-neutral-800 hover:border-purple-500/50'
+                                        }`}
+                                      >
+                                        <ModelThumbnailImg entry={entry} />
+                                        <div className="min-w-0 flex-1 flex flex-col justify-between">
+                                          <div>
+                                            <div className="flex items-start justify-between gap-1">
+                                              <span className="text-xs font-semibold text-neutral-100 truncate">
+                                                {entry.name}
+                                              </span>
+                                              <div className="flex items-center gap-1 shrink-0">
+                                                {isActive && (
+                                                  <span className="text-[9px] px-1 py-0.5 rounded bg-purple-600/30 text-purple-200 border border-purple-500/40">
+                                                    Deschis
+                                                  </span>
+                                                )}
+                                                {entry.modifiedBuiltIn ? (
+                                                  <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                      e.stopPropagation();
+                                                      handleDeleteModel(entry.id);
+                                                    }}
+                                                    className="text-amber-400 hover:text-amber-300 p-0.5"
+                                                    title="Resetează la varianta originală"
+                                                  >
+                                                    <RotateCcw className="w-3 h-3" />
+                                                  </button>
+                                                ) : (
+                                                  !entry.builtIn && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        handleDeleteModel(entry.id);
+                                                      }}
+                                                      className="text-neutral-500 hover:text-red-400 p-0.5"
+                                                      title="Șterge model"
+                                                    >
+                                                      <Trash2 className="w-3 h-3" />
+                                                    </button>
+                                                  )
+                                                )}
+                                              </div>
+                                            </div>
+                                            <p className="text-[10px] text-neutral-400 line-clamp-2 mt-0.5">
+                                              {entry.description}
+                                            </p>
+                                          </div>
+                                          <div className="flex items-center justify-between text-[10px] mt-1">
+                                            <span className="text-amber-300 font-medium">
+                                              {entry.partCount} piese
+                                            </span>
+                                            {entry.validatedClean ? (
+                                              <span className="inline-flex items-center gap-0.5 text-emerald-400">
+                                                <CheckCircle2 className="w-3 h-3" /> Validat
+                                              </span>
+                                            ) : (
+                                              <span className="inline-flex items-center gap-0.5 text-amber-400">
+                                                <AlertTriangle className="w-3 h-3" /> {entry.overlapCount} suprap.
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
-                  <p className="text-[10px] text-neutral-400 line-clamp-2 mt-0.5">
-                    {entry.description}
-                  </p>
-                </div>
-                <div className="flex items-center justify-between text-[10px] mt-1">
-                  <span className="text-amber-300 font-medium">{entry.partCount} piese</span>
-                  {entry.validatedClean ? (
-                    <span className="inline-flex items-center gap-0.5 text-emerald-400">
-                      <CheckCircle2 className="w-3 h-3" /> Validat
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-0.5 text-amber-400">
-                      <AlertTriangle className="w-3 h-3" /> {entry.overlapCount} suprap.
-                    </span>
-                  )}
-                </div>
-              </div>
+                );
+              })}
             </div>
-          ))}
+          )}
         </div>
       ) : (
       /* Category Accordion List */
@@ -577,7 +918,17 @@ export const PartsSidebar: React.FC = () => {
                               {part.name}
                             </div>
                             <div className="flex items-center justify-between mt-1 text-[10px] text-neutral-500 gap-1">
-                              <span>{part.lengthStuds}M</span>
+                              <span className="flex items-center gap-1">
+                                <span>{part.lengthStuds}M</span>
+                                {scenePartCounts.get(part.id) ? (
+                                  <span
+                                    className="px-1 rounded bg-emerald-500/15 text-emerald-300 font-mono text-[9px]"
+                                    title="Număr de bucăți în documentul curent"
+                                  >
+                                    ×{scenePartCounts.get(part.id)}
+                                  </span>
+                                ) : null}
+                              </span>
                               {hasVariants ? (
                                 <button
                                   type="button"

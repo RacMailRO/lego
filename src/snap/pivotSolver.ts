@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { Connection, PartInstance, Vec3 } from '../core/types';
+import { getPartDefinition } from '../parts/library';
+import { getPartWorldBounds } from '../parts/partBounds';
 import { getWorldConnectionPoints } from './snapEngine';
 
 export interface RotationPivotInfo {
@@ -29,7 +31,7 @@ export function getRotationPivotForSelection(
 
   const sum = new THREE.Vector3();
   for (const p of selectedParts) {
-    sum.add(new THREE.Vector3(...p.position));
+    sum.add(getPartWorldBounds(p, getPartDefinition(p.partId)).center);
   }
   sum.divideScalar(selectedParts.length);
   const centroid: Vec3 = [sum.x, sum.y, sum.z];

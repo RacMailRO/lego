@@ -19,7 +19,9 @@ const dummy = new THREE.Object3D();
 const tempColor = new THREE.Color();
 const edgesCache = new WeakMap<THREE.BufferGeometry, THREE.EdgesGeometry>();
 
-function getCachedEdgesGeometry(geom: THREE.BufferGeometry): THREE.EdgesGeometry {
+function getCachedEdgesGeometry(geom: THREE.BufferGeometry): THREE.EdgesGeometry | null {
+  const pos = geom.getAttribute('position');
+  if (!pos || pos.count === 0) return null;
   let cached = edgesCache.get(geom);
   if (!cached) {
     cached = new THREE.EdgesGeometry(geom, 28);
@@ -36,6 +38,7 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
   const editorMode = useStudioStore((s) => s.editorMode);
   const activeTool = useStudioStore((s) => s.activeTool);
   const showEdges = useStudioStore((s) => s.showEdges);
+  const renderStyle = useStudioStore((s) => s.renderStyle);
   const selectPart = useStudioStore((s) => s.selectPart);
   const setHoveredId = useStudioStore((s) => s.setHoveredId);
   const addMeasurePoint = useStudioStore((s) => s.addMeasurePoint);
@@ -45,15 +48,25 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
   const geometry = usePartGeometry(def?.geometrySpec);
   const printedGeometry = usePartPrintedGeometry(def?.geometrySpec);
 
+  const edgeSourceGeometry =
+    geometry && geometry.getAttribute('position')?.count
+      ? geometry
+      : printedGeometry && printedGeometry.getAttribute('position')?.count
+        ? printedGeometry
+        : null;
+
   const instancedEdgeGeo = useMemo(() => {
-    if (!geometry || !showEdges) return null;
-    const baseEdges = getCachedEdgesGeometry(geometry);
+    if (!edgeSourceGeometry || !showEdges) return null;
+    const baseEdges = getCachedEdgesGeometry(edgeSourceGeometry);
+    if (!baseEdges || !baseEdges.attributes.position || baseEdges.attributes.position.count === 0) {
+      return null;
+    }
     const ig = new THREE.InstancedBufferGeometry();
     ig.index = baseEdges.index;
     ig.attributes.position = baseEdges.attributes.position;
     ig.instanceCount = instances.length;
     return ig;
-  }, [geometry, showEdges, instances.length]);
+  }, [edgeSourceGeometry, showEdges, instances.length]);
 
   const edgeMaterial = useMemo(() => {
     return new THREE.ShaderMaterial({
@@ -65,7 +78,7 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
         void main() {
           vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
           float camDist = length(mvPos.xyz);
-          vFade = mix(0.04, 1.0, smoothstep(30.0, 5.5, camDist));
+          vFade = mix(0.45, 1.0, smoothstep(85.0, 14.0, camDist));
           vEdgeColor = instanceEdgeColor;
           gl_Position = projectionMatrix * mvPos;
         }
@@ -116,24 +129,29 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
       mesh.setMatrixAt(i, dummy.matrix);
       printedRef.current?.setMatrixAt(i, dummy.matrix);
 
-      tempColor.set(inst.color);
+      tempColor.set(renderStyle === 'clay' ? '#d4d8e0' : inst.color);
       mesh.setColorAt(i, tempColor);
 
       if (edgeColors) {
         const lum = 0.2126 * tempColor.r + 0.7152 * tempColor.g + 0.0722 * tempColor.b;
         const base = i * 4;
-        if (lum < 0.14) {
-          // Dark parts (black tires, dark fenders): light silver-white semi-transparent edge
-          edgeColors[base] = 0.85;
-          edgeColors[base + 1] = 0.89;
-          edgeColors[base + 2] = 0.95;
-          edgeColors[base + 3] = 0.30;
+        if (renderStyle === 'clay') {
+          edgeColors[base] = 0.15;
+          edgeColors[base + 1] = 0.18;
+          edgeColors[base + 2] = 0.22;
+          edgeColors[base + 3] = 0.38;
+        } else if (lum < 0.14) {
+          // Dark parts (black beams, dark tires): subtle slate-gray edge, not harsh white
+          edgeColors[base] = 0.55;
+          edgeColors[base + 1] = 0.60;
+          edgeColors[base + 2] = 0.68;
+          edgeColors[base + 3] = 0.26;
         } else {
-          // Light/medium parts: dark semi-transparent edge
-          edgeColors[base] = 0.04;
-          edgeColors[base + 1] = 0.055;
-          edgeColors[base + 2] = 0.085;
-          edgeColors[base + 3] = 0.45;
+          // Light/medium parts: soft dark edge
+          edgeColors[base] = 0.05;
+          edgeColors[base + 1] = 0.07;
+          edgeColors[base + 2] = 0.10;
+          edgeColors[base + 3] = 0.30;
         }
       }
     }
@@ -155,13 +173,14 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
       );
       instancedEdgeGeo.instanceCount = instances.length;
     }
-  }, [instances, instancedEdgeGeo]);
+  }, [instances, instancedEdgeGeo, renderStyle]);
 
   if (!def || !geometry || instances.length === 0) return null;
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
     if (editorMode === 'preview') return;
     e.stopPropagation();
+    if (e.delta > 5 || activeTool === 'connect') return;
     if (activeTool === 'measure') {
       addMeasurePoint([e.point.x, e.point.y, e.point.z]);
       return;
@@ -170,7 +189,7 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
     const inst = instances[e.instanceId];
     if (!inst) return;
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
-    selectPart(inst.id, additive);
+    selectPart(inst.id, additive, e.altKey);
   };
 
   const handlePointerOver = (e: ThreeEvent<PointerEvent>) => {
@@ -267,8 +286,17 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
         onPointerDown={handlePointerDown}
       >
         <meshStandardMaterial
-          roughness={isTransparent ? 0.08 : 0.28}
-          metalness={isTransparent ? 0.1 : 0.04}
+          roughness={
+            isTransparent
+              ? 0.08
+              : renderStyle === 'glossy'
+                ? 0.28
+                : renderStyle === 'clay'
+                  ? 0.88
+                  : 0.72
+          }
+          metalness={isTransparent ? 0.1 : renderStyle === 'glossy' ? 0.04 : 0}
+          envMapIntensity={renderStyle === 'glossy' ? 1.0 : 0.22}
           side={THREE.DoubleSide}
           polygonOffset
           polygonOffsetFactor={1}

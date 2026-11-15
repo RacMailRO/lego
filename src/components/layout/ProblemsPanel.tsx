@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Eye, EyeOff, RefreshCw, Sparkles, X, Unlink, Layers } from 'lucide-react';
+import { AlertTriangle, Eye, EyeOff, RefreshCw, Sparkles, X, Unlink, Layers, Wrench } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { structuralValidator } from '../../simulation/simulationInterface';
-import { detectMates } from '../../simulation/mateDetector';
-import { getPartLocalConnectors } from '../../simulation/sceneMates';
+import {
+  detectSceneMatesCached,
+  findMisalignedConnectors,
+  type MisalignedConnector,
+} from '../../simulation/sceneMates';
 import { buildCollisionContext } from '../../simulation/collision';
 import { getPartDefinition } from '../../parts/library';
 
@@ -14,6 +17,7 @@ export const ProblemsPanel: React.FC = () => {
   const setInspectedIssue = useStudioStore((s) => s.setInspectedIssue);
   const selectPart = useStudioStore((s) => s.selectPart);
   const autoResolveOverlaps = useStudioStore((s) => s.autoResolveOverlaps);
+  const alignMisalignedConnector = useStudioStore((s) => s.alignMisalignedConnector);
   const setProblemsPanelOpen = useStudioStore((s) => s.setProblemsPanelOpen);
 
   const [tab, setTab] = useState<'overlaps' | 'unconnected'>('overlaps');
@@ -26,25 +30,26 @@ export const ProblemsPanel: React.FC = () => {
     return issues.flatMap((i) => i.partIds);
   }, [parts, connections]);
 
-  const overlapPairs = useMemo(() => {
+  const { overlapPairs, misalignedConnectors } = useMemo(() => {
     // Re-scan when scanTick changes or parts length changes
     void scanTick;
-    if (parts.length < 2) return [] as Array<{ idA: string; idB: string }>;
-    const { mates } = detectMates(
-      parts.map((p) => ({
-        id: p.id,
-        position: p.position,
-        quaternion: p.quaternion,
-        connectors: getPartLocalConnectors(p),
-      }))
-    );
+    if (parts.length < 2) {
+      return {
+        overlapPairs: [] as Array<{ idA: string; idB: string }>,
+        misalignedConnectors: [] as MisalignedConnector[],
+      };
+    }
+    const { mates } = detectSceneMatesCached(parts);
     const ctx = buildCollisionContext(parts, mates, { checkRestOverlaps: true });
     const pairs: Array<{ idA: string; idB: string }> = [];
     for (const key of ctx.restOverlaps) {
       const [idA, idB] = key.split('|');
       if (idA && idB) pairs.push({ idA, idB });
     }
-    return pairs;
+    return {
+      overlapPairs: pairs,
+      misalignedConnectors: findMisalignedConnectors(parts, mates),
+    };
   }, [parts, scanTick]);
 
   const labelFor = (id: string) => {
@@ -110,7 +115,7 @@ export const ProblemsPanel: React.FC = () => {
               : 'border-transparent text-neutral-400 hover:text-neutral-200'
           }`}
         >
-          <Layers className="w-3 h-3" /> Suprapuse ({overlapPairs.length})
+          <Layers className="w-3 h-3" /> Suprapuse ({overlapPairs.length + misalignedConnectors.length})
         </button>
         <button
           type="button"
@@ -143,38 +148,96 @@ export const ProblemsPanel: React.FC = () => {
                 </button>
               </div>
             )}
-            {overlapPairs.length === 0 ? (
+            {overlapPairs.length === 0 && misalignedConnectors.length === 0 ? (
               <div className="text-[11px] text-emerald-400 py-3 text-center">
-                Nicio suprapunere OBB detectată în repaus.
+                Nicio suprapunere OBB sau conector nealiniat detectat în repaus.
               </div>
             ) : (
-              overlapPairs.map(({ idA, idB }, idx) => {
-                const isActive =
-                  inspectedIssue?.movingIds[0] === idA && inspectedIssue?.obstacleIds[0] === idB;
-                return (
-                  <button
-                    key={`${idA}-${idB}`}
-                    type="button"
-                    onClick={() => {
-                      selectPart(idA, false);
-                      setInspectedIssue({ movingIds: [idA], obstacleIds: [idB] });
-                    }}
-                    className={`w-full text-left px-2 py-1.5 rounded border transition flex items-start justify-between gap-1.5 ${
-                      isActive
-                        ? 'bg-orange-950/50 border-orange-500/60 text-orange-100'
-                        : 'bg-[#1a1e24] border-neutral-800 hover:border-neutral-700 text-neutral-300'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="text-[10px] text-orange-300 truncate">
-                        #{idx + 1} • {labelFor(idA)}
+              <>
+                {overlapPairs.map(({ idA, idB }, idx) => {
+                  const isActive =
+                    inspectedIssue?.movingIds[0] === idA && inspectedIssue?.obstacleIds[0] === idB;
+                  return (
+                    <button
+                      key={`${idA}-${idB}`}
+                      type="button"
+                      onClick={() => {
+                        selectPart(idA, false);
+                        setInspectedIssue({ movingIds: [idA], obstacleIds: [idB] });
+                      }}
+                      className={`w-full text-left px-2 py-1.5 rounded border transition flex items-start justify-between gap-1.5 ${
+                        isActive
+                          ? 'bg-orange-950/50 border-orange-500/60 text-orange-100'
+                          : 'bg-[#1a1e24] border-neutral-800 hover:border-neutral-700 text-neutral-300'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="text-[10px] text-orange-300 truncate">
+                          #{idx + 1} • {labelFor(idA)}
+                        </div>
+                        <div className="text-[10px] text-red-300 truncate">↔ {labelFor(idB)}</div>
                       </div>
-                      <div className="text-[10px] text-red-300 truncate">↔ {labelFor(idB)}</div>
+                      <Eye className="w-3.5 h-3.5 shrink-0 mt-0.5 text-neutral-400" />
+                    </button>
+                  );
+                })}
+                {misalignedConnectors.length > 0 && (
+                  <div className="pt-1.5 mt-1 border-t border-neutral-800/70 space-y-1">
+                    <div className="text-[10px] font-semibold text-amber-300/90 px-0.5">
+                      Conectori nealiniați ({misalignedConnectors.length})
                     </div>
-                    <Eye className="w-3.5 h-3.5 shrink-0 mt-0.5 text-neutral-400" />
-                  </button>
-                );
-              })
+                    {misalignedConnectors.map((item) => {
+                      const isActive =
+                        inspectedIssue?.movingIds[0] === item.partAId &&
+                        inspectedIssue?.obstacleIds[0] === item.partBId;
+                      return (
+                        <div
+                          key={`${item.partAId}-${item.connectorAId}-${item.partBId}-${item.connectorBId}`}
+                          className={`w-full px-2 py-1.5 rounded border transition space-y-1 ${
+                            isActive
+                              ? 'bg-orange-950/50 border-orange-500/60 text-orange-100'
+                              : 'bg-[#1a1e24] border-neutral-800 hover:border-neutral-700 text-neutral-300'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              selectPart(item.partAId, false);
+                              setInspectedIssue({ movingIds: [item.partAId], obstacleIds: [item.partBId] });
+                            }}
+                            className="w-full text-left flex items-start justify-between gap-1.5"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="text-[10px] text-orange-300 truncate">
+                                {labelFor(item.partAId)} ({item.connectorAId})
+                              </div>
+                              <div className="text-[10px] text-neutral-300 truncate">
+                                ↔ {labelFor(item.partBId)} ({item.connectorBId})
+                              </div>
+                              <div className="text-[9px] text-amber-400/90">
+                                {item.jointKind} • decalaj {item.distance.toFixed(2)} stud
+                              </div>
+                            </div>
+                            <Eye className="w-3.5 h-3.5 shrink-0 mt-0.5 text-neutral-400" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              alignMisalignedConnector(item.partAId, item.deltaA);
+                              setInspectedIssue(null);
+                              setScanTick((t) => t + 1);
+                            }}
+                            className="w-full inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded bg-sky-700/80 hover:bg-sky-600 text-white text-[10px] font-medium transition"
+                            title="Mută piesa A exact pe conectorul corespunzător al piesei B"
+                          >
+                            <Wrench className="w-2.5 h-2.5" /> Aliniază conector
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </>
         ) : unconnectedIds.length === 0 ? (

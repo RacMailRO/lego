@@ -120,7 +120,14 @@ export function composePreviewPoses(
 
   // Stage 4: refine closed kinematic loops (4-bar linkages, steering tie-rods) at large angles
   if (analysis.mates && analysis.mates.length > 0 && poses.size > 0) {
-    solveClosedLoopPoses(poses, analysis.mates, analysis.anchoredIds, rest, drivenPartIds);
+    // Slider-crank rods and pistons are placed exactly in Stage 6; keeping them out of the
+    // iterative solver stops their first-order error from dragging the crank off its axis
+    const solvedExactly = new Set<string>();
+    for (const sc of analysis.sliderCranks ?? []) {
+      solvedExactly.add(sc.rodPartId);
+      solvedExactly.add(sc.pistonPartId);
+    }
+    solveClosedLoopPoses(poses, analysis.mates, analysis.anchoredIds, rest, drivenPartIds, 14, solvedExactly);
   }
 
   // Stage 5: advance chain/tread loops along their closed polyline driven by coupled sprockets
@@ -187,16 +194,16 @@ export function composePreviewPoses(
     const dVec = new THREE.Vector3();
     const ballNow = new THREE.Vector3();
     const vRestDir = new THREE.Vector3();
-    const vCurDir = new THREE.Vector3();
     const vNowDir = new THREE.Vector3();
     const qAlign = new THREE.Quaternion();
     const rodDeltaQ = new THREE.Quaternion();
     const pinOffsetCur = new THREE.Vector3();
 
     for (const sc of analysis.sliderCranks) {
-      const rodPose = poses.get(sc.rodPartId);
+      const rodPose = poseOf(sc.rodPartId);
       const restRod = rest.get(sc.rodPartId);
       const restPiston = rest.get(sc.pistonPartId);
+      const restCrank = sc.crankPartId ? rest.get(sc.crankPartId) : undefined;
       if (!rodPose || !restRod || !restPiston) continue;
 
       cylAxis.set(...sc.cylinderAxis).normalize();
@@ -208,9 +215,26 @@ export function composePreviewPoses(
       rodRestPos.set(...restRod.position);
       rodRestQuat.set(...restRod.quaternion);
       rodRestQuatInv.copy(rodRestQuat).invert();
-
       pinOffsetLocal.copy(pinRest).sub(rodRestPos).applyQuaternion(rodRestQuatInv);
-      pinNow.copy(pinOffsetLocal).applyQuaternion(rodPose.quaternion).add(rodPose.position);
+
+      // The crank pin rides on the crank, which turns about a fixed axis and is therefore
+      // posed exactly; the rod's own first-order pose is not used at all
+      const crankPose = sc.crankPartId ? poses.get(sc.crankPartId) : undefined;
+      if (crankPose && restCrank) {
+        rodDeltaQ.set(...restCrank.quaternion).invert();
+        pinNow
+          .copy(pinRest)
+          .sub(vRestDir.set(...restCrank.position))
+          .applyQuaternion(rodDeltaQ)
+          .applyQuaternion(crankPose.quaternion)
+          .add(crankPose.position);
+      } else if (sc.crankPartId) {
+        // The crank has not moved
+        pinNow.copy(pinRest);
+      } else {
+        // No crank part is known: the pin follows the rod's own first-order pose
+        pinNow.copy(pinOffsetLocal).applyQuaternion(rodPose.quaternion).add(rodPose.position);
+      }
 
       dVec.copy(pinRest).sub(ballRest);
       const sign = -dVec.dot(cylAxis) >= 0 ? 1 : -1;
@@ -227,14 +251,12 @@ export function composePreviewPoses(
         pistonPose.quaternion.set(...restPiston.quaternion);
       }
 
+      // Rod: its rest orientation, swung so that it points from the pin to the piston ball
       ballNow.copy(ballRest).addScaledVector(cylAxis, t);
       vRestDir.copy(ballRest).sub(pinRest).normalize();
-      rodDeltaQ.copy(rodPose.quaternion).multiply(rodRestQuatInv);
-      vCurDir.copy(vRestDir).applyQuaternion(rodDeltaQ).normalize();
       vNowDir.copy(ballNow).sub(pinNow).normalize();
-
-      qAlign.setFromUnitVectors(vCurDir, vNowDir);
-      rodPose.quaternion.premultiply(qAlign).normalize();
+      qAlign.setFromUnitVectors(vRestDir, vNowDir);
+      rodPose.quaternion.copy(rodRestQuat).premultiply(qAlign).normalize();
       pinOffsetCur.copy(pinOffsetLocal).applyQuaternion(rodPose.quaternion);
       rodPose.position.copy(pinNow).sub(pinOffsetCur);
     }

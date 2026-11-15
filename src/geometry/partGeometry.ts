@@ -19,6 +19,8 @@ function specKey(spec: GeometrySpec): string {
       return 'connector_perp';
     case 'motor':
       return 'motor';
+    case 'ldraw':
+      return `ldraw:${spec.ldrawId}`;
   }
 }
 
@@ -50,6 +52,9 @@ export function getPartGeometry(spec: GeometrySpec): THREE.BufferGeometry {
       break;
     case 'motor':
       geom = createMotorGeometry();
+      break;
+    case 'ldraw':
+      geom = new THREE.BoxGeometry(1, 1, 1);
       break;
   }
 

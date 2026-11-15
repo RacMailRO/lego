@@ -49,6 +49,8 @@ export interface Mate {
   overlap: number;
   /** Pin with friction ribs. */
   friction?: boolean;
+  /** True when axial sliding is an intentional linear guide (e.g. rack carriage on guide rail). */
+  freeSlide?: boolean;
   gear?: {
     kind: GearMeshKind;
     teethA: number;
@@ -90,7 +92,7 @@ export const MATE_TOLERANCE = {
   /** Minimum engaged length for a pin or axle to count as inserted. */
   minOverlap: 0.2,
   /** Maximum distance between a ball centre and its socket centre. */
-  ballDistance: 0.1,
+  ballDistance: 0.15,
   /** Gear centre-distance error accepted as meshing. */
   gearDistance: 0.08,
   /** Gear centre-distance error reported as "almost meshing". */
@@ -136,8 +138,8 @@ export function toWorldConnectors(part: MatePart): WorldConnector[] {
   }));
 }
 
-const MALE_KINDS = new Set(['pin_male', 'axle_shaft', 'ball_stud']);
-const FEMALE_KINDS = new Set(['pin_hole', 'axle_bore', 'ball_socket']);
+const MALE_KINDS = new Set(['pin_male', 'axle_shaft', 'ball_stud', 'slider']);
+const FEMALE_KINDS = new Set(['pin_hole', 'axle_bore', 'ball_socket', 'slider_bore']);
 
 function jointFor(maleKind: string, femaleKind: string): JointType | null {
   if (maleKind === 'pin_male' && (femaleKind === 'pin_hole' || femaleKind === 'axle_bore')) {
@@ -146,6 +148,8 @@ function jointFor(maleKind: string, femaleKind: string): JointType | null {
   if (maleKind === 'axle_shaft' && femaleKind === 'pin_hole') return 'cylindrical';
   if (maleKind === 'axle_shaft' && femaleKind === 'axle_bore') return 'prismatic';
   if (maleKind === 'ball_stud' && femaleKind === 'ball_socket') return 'spherical';
+  // A piston in its cylinder is a linear guide: it travels along the bore and nothing else
+  if (maleKind === 'slider' && femaleKind === 'slider_bore') return 'prismatic';
   return null;
 }
 
@@ -386,6 +390,8 @@ export function detectMates(parts: MatePart[]): MateDetectionResult {
         axis: match.axis,
         overlap: match.overlap,
         ...(male.connector.kind === 'pin_male' ? { friction: Boolean(male.connector.friction) } : {}),
+        // Unlike an axle in a cross hole, a slider is meant to travel: never treat it as held by friction
+        ...(male.connector.kind === 'slider' ? { freeSlide: true } : {}),
       });
     }
   }

@@ -50,6 +50,37 @@ export function areConnectorsCompatible(
   return COMPATIBILITY_MATRIX[kindA]?.[kindB]?.connectionType ?? null;
 }
 
+export function canConnectOrAlign(
+  kindA: ConnectorKind,
+  kindB: ConnectorKind
+): { connectionType: ConnectionType | null; alignOnly: boolean } {
+  const connectionType = areConnectorsCompatible(kindA, kindB);
+  if (connectionType) return { connectionType, alignOnly: false };
+  if (kindA === kindB) return { connectionType: null, alignOnly: true };
+  return { connectionType: null, alignOnly: false };
+}
+
+export function computeDirectPointAlignment(
+  movingPart: PartInstance,
+  movingPoint: WorldConnectionPoint,
+  targetPoint: WorldConnectionPoint
+): { candidate: SnapCandidate; isPhysicalConnection: boolean } | null {
+  const { connectionType, alignOnly } = canConnectOrAlign(
+    movingPoint.point.kind,
+    targetPoint.point.kind
+  );
+  if (!connectionType && !alignOnly) return null;
+  const dist = movingPoint.worldPos.distanceTo(targetPoint.worldPos);
+  const candidate = buildSnapCandidate(
+    movingPart,
+    movingPoint,
+    targetPoint,
+    connectionType ?? 'rigid',
+    dist
+  );
+  return { candidate, isPhysicalConnection: connectionType !== null };
+}
+
 export interface WorldConnectionPoint {
   partInstanceId: string;
   point: ConnectionPoint;
@@ -99,6 +130,257 @@ function quaternionFromTo(fromDir: THREE.Vector3, toDir: THREE.Vector3): THREE.Q
 }
 
 /**
+ * Computes the aligned pose & SnapCandidate for snapping `mPt` on `movingPart` into `tPt`.
+ */
+function buildSnapCandidate(
+  movingPart: PartInstance,
+  mPt: WorldConnectionPoint,
+  tPt: WorldConnectionPoint,
+  connType: ConnectionType,
+  dist: number
+): SnapCandidate {
+  const bidirectional = Boolean(mPt.point.bidirectional || tPt.point.bidirectional);
+  const desiredAxis = tPt.worldAxis.clone();
+  if (bidirectional) {
+    const dot = mPt.worldAxis.dot(tPt.worldAxis);
+    if (Math.abs(dot) >= 0.25) {
+      // Align to whichever direction (+ or -) is closest to current orientation
+      if (dot < 0) desiredAxis.negate();
+    } else {
+      // When nearly perpendicular, insert from the side the moving part is approaching from
+      const approach = tPt.worldPos.clone().sub(mPt.worldPos);
+      if (approach.lengthSq() > 1e-4 && approach.dot(tPt.worldAxis) < 0) {
+        desiredAxis.negate();
+      }
+    }
+  } else {
+    // Plug & socket face each other
+    desiredAxis.negate();
+  }
+
+  const currentQuat = new THREE.Quaternion(...movingPart.quaternion);
+  const alignQuat = quaternionFromTo(mPt.worldAxis, desiredAxis);
+  const alignedQuat = alignQuat.clone().multiply(currentQuat).normalize();
+
+  // Snap roll around desiredAxis to nearest 90° relative to target's up vector
+  const currentUpAfterAlign = new THREE.Vector3(...mPt.point.up)
+    .applyQuaternion(alignedQuat)
+    .normalize();
+  const projMovingUp = currentUpAfterAlign
+    .clone()
+    .addScaledVector(desiredAxis, -currentUpAfterAlign.dot(desiredAxis));
+  const projTargetUp = tPt.worldUp
+    .clone()
+    .addScaledVector(desiredAxis, -tPt.worldUp.dot(desiredAxis));
+
+  let finalQuat = alignedQuat;
+  if (projMovingUp.lengthSq() > 1e-4 && projTargetUp.lengthSq() > 1e-4) {
+    projMovingUp.normalize();
+    projTargetUp.normalize();
+    const cross = new THREE.Vector3().crossVectors(projTargetUp, projMovingUp);
+    const signedAngle = Math.atan2(cross.dot(desiredAxis), projTargetUp.dot(projMovingUp));
+    const snappedAngle = Math.round(signedAngle / (Math.PI / 2)) * (Math.PI / 2);
+    const deltaRoll = snappedAngle - signedAngle;
+    const rollQuat = new THREE.Quaternion().setFromAxisAngle(desiredAxis, deltaRoll);
+    finalQuat = rollQuat.multiply(alignedQuat).normalize();
+  }
+
+  // Compute exact world position so mPt lands on tPt.worldPos
+  const localOffset = new THREE.Vector3(...mPt.point.position).applyQuaternion(finalQuat);
+  const targetPos = tPt.worldPos.clone().sub(localOffset);
+
+  return {
+    targetPosition: [targetPos.x, targetPos.y, targetPos.z] as Vec3,
+    targetQuaternion: [finalQuat.x, finalQuat.y, finalQuat.z, finalQuat.w] as Quat,
+    distance: dist,
+    movingPartId: movingPart.id,
+    movingPointId: mPt.point.id,
+    movingWorldPos: [mPt.worldPos.x, mPt.worldPos.y, mPt.worldPos.z],
+    targetPartId: tPt.partInstanceId,
+    targetPointId: tPt.point.id,
+    targetWorldPos: [tPt.worldPos.x, tPt.worldPos.y, tPt.worldPos.z],
+    connectionType: connType,
+  };
+}
+
+/**
+ * Returns all connection points on `targetPart` compatible with at least one point on `movingPart`.
+ */
+export function getCompatibleTargetPoints(
+  movingPart: PartInstance,
+  targetPart: PartInstance
+): WorldConnectionPoint[] {
+  const movingPoints = getWorldConnectionPoints(movingPart);
+  if (movingPoints.length === 0) return [];
+  const targetPoints = getWorldConnectionPoints(targetPart);
+  return targetPoints.filter((tPt) =>
+    movingPoints.some((mPt) => areConnectorsCompatible(mPt.point.kind, tPt.point.kind) !== null)
+  );
+}
+
+/**
+ * Computes a direct snap candidate placing `movingPart` into a specific `targetPoint`,
+ * regardless of `movingPart`'s current orientation or distance.
+ */
+export function computeSnapToTargetPoint(
+  movingPart: PartInstance,
+  targetPoint: WorldConnectionPoint
+): SnapCandidate | null {
+  const movingPoints = getWorldConnectionPoints(movingPart);
+  let bestMPt: WorldConnectionPoint | null = null;
+  let bestConnType: ConnectionType | null = null;
+  let bestDist = Infinity;
+
+  for (const mPt of movingPoints) {
+    const connType = areConnectorsCompatible(mPt.point.kind, targetPoint.point.kind);
+    if (!connType) continue;
+    const dist = mPt.worldPos.distanceTo(targetPoint.worldPos);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestMPt = mPt;
+      bestConnType = connType;
+    }
+  }
+
+  if (!bestMPt || !bestConnType) return null;
+  return buildSnapCandidate(movingPart, bestMPt, targetPoint, bestConnType, bestDist);
+}
+
+/**
+ * Returns all connection points on `targetPart` compatible with at least one point across `movingParts`.
+ */
+export function getCompatibleTargetPointsForGroup(
+  movingParts: PartInstance[],
+  targetPart: PartInstance
+): WorldConnectionPoint[] {
+  const movingPoints: WorldConnectionPoint[] = [];
+  for (const mp of movingParts) {
+    movingPoints.push(...getWorldConnectionPoints(mp));
+  }
+  if (movingPoints.length === 0) return [];
+  const targetPoints = getWorldConnectionPoints(targetPart);
+  return targetPoints.filter((tPt) =>
+    movingPoints.some((mPt) => areConnectorsCompatible(mPt.point.kind, tPt.point.kind) !== null)
+  );
+}
+
+/**
+ * Finds the best (movingPart, mPt) across a group of selected parts to snap onto `targetPoint`.
+ */
+export function computeGroupFirstSnap(
+  movingParts: PartInstance[],
+  targetPoint: WorldConnectionPoint
+): SnapCandidate | null {
+  let best: SnapCandidate | null = null;
+  let bestDist = Infinity;
+
+  for (const mp of movingParts) {
+    const cand = computeSnapToTargetPoint(mp, targetPoint);
+    if (cand && cand.distance < bestDist) {
+      bestDist = cand.distance;
+      best = cand;
+    }
+  }
+  return best;
+}
+
+export interface GroupSecondSnapResult {
+  deltaQuat: Quat;
+  pivot: Vec3;
+  movingPartId: string;
+  movingPointId: string;
+  targetPartId: string;
+  targetPointId: string;
+  connectionType: ConnectionType;
+}
+
+/**
+ * Given a group already anchored at `anchorWorldPos` (via `anchorPartId`/`anchorPointId`),
+ * computes the rigid rotation around `anchorWorldPos` that aligns a second compatible point
+ * in the group onto `targetPoint2`.
+ */
+export function computeGroupSecondSnap(
+  movingParts: PartInstance[],
+  anchorWorldPos: Vec3,
+  anchorPartId: string,
+  anchorPointId: string,
+  targetPoint2: WorldConnectionPoint
+): GroupSecondSnapResult | null {
+  const anchorVec = new THREE.Vector3(...anchorWorldPos);
+  const vDst = targetPoint2.worldPos.clone().sub(anchorVec);
+  const dstLen = vDst.length();
+  if (dstLen < 1e-4) return null;
+  const vDstDir = vDst.clone().divideScalar(dstLen);
+
+  let bestPart: PartInstance | null = null;
+  let bestMPt: WorldConnectionPoint | null = null;
+  let bestConnType: ConnectionType | null = null;
+  let bestScore = Infinity;
+
+  for (const mp of movingParts) {
+    for (const mPt of getWorldConnectionPoints(mp)) {
+      if (mp.id === anchorPartId && mPt.point.id === anchorPointId) continue;
+      const connType = areConnectorsCompatible(mPt.point.kind, targetPoint2.point.kind);
+      if (!connType) continue;
+      const srcLen = mPt.worldPos.distanceTo(anchorVec);
+      if (srcLen < 1e-4) continue;
+      // Prefer points whose spacing from anchor matches the target spacing, breaking ties by proximity
+      const lenDiff = Math.abs(srcLen - dstLen);
+      const prox = mPt.worldPos.distanceTo(targetPoint2.worldPos);
+      const score = lenDiff * 10 + prox;
+      if (score < bestScore) {
+        bestScore = score;
+        bestPart = mp;
+        bestMPt = mPt;
+        bestConnType = connType;
+      }
+    }
+  }
+
+  if (!bestPart || !bestMPt || !bestConnType) return null;
+
+  const vSrcDir = bestMPt.worldPos.clone().sub(anchorVec).normalize();
+  const qYaw = quaternionFromTo(vSrcDir, vDstDir);
+
+  // Align roll around vDstDir so the 2nd connector's axis matches targetPoint2's axis
+  const axisAfterYaw = bestMPt.worldAxis.clone().applyQuaternion(qYaw).normalize();
+  const bidirectional = Boolean(bestMPt.point.bidirectional || targetPoint2.point.bidirectional);
+  const desiredAxis = targetPoint2.worldAxis.clone();
+  if (bidirectional) {
+    if (axisAfterYaw.dot(targetPoint2.worldAxis) < 0) desiredAxis.negate();
+  } else {
+    desiredAxis.negate();
+  }
+
+  const projSrcAxis = axisAfterYaw.clone().addScaledVector(vDstDir, -axisAfterYaw.dot(vDstDir));
+  const projDstAxis = desiredAxis.clone().addScaledVector(vDstDir, -desiredAxis.dot(vDstDir));
+
+  let totalQuat = qYaw;
+  if (projSrcAxis.lengthSq() > 1e-4 && projDstAxis.lengthSq() > 1e-4) {
+    projSrcAxis.normalize();
+    projDstAxis.normalize();
+    const qRoll = new THREE.Quaternion().setFromAxisAngle(
+      vDstDir,
+      Math.atan2(
+        new THREE.Vector3().crossVectors(projSrcAxis, projDstAxis).dot(vDstDir),
+        projSrcAxis.dot(projDstAxis)
+      )
+    );
+    totalQuat = qRoll.multiply(qYaw).normalize();
+  }
+
+  return {
+    deltaQuat: [totalQuat.x, totalQuat.y, totalQuat.z, totalQuat.w],
+    pivot: anchorWorldPos,
+    movingPartId: bestPart.id,
+    movingPointId: bestMPt.point.id,
+    targetPartId: targetPoint2.partInstanceId,
+    targetPointId: targetPoint2.point.id,
+    connectionType: bestConnType,
+  };
+}
+
+/**
  * Finds the best geometric snap candidate for a moving part against all stationary parts.
  */
 export function findBestSnapCandidate(
@@ -127,64 +409,8 @@ export function findBestSnapCandidate(
       const dist = mPt.worldPos.distanceTo(tPt.worldPos);
       if (dist > bestDist) continue;
 
-      // Determine target axis direction for moving point's axis
-      const bidirectional = Boolean(mPt.point.bidirectional || tPt.point.bidirectional);
-      const desiredAxis = tPt.worldAxis.clone();
-      if (bidirectional) {
-        // Align to whichever direction (+ or -) is closest to current orientation
-        if (mPt.worldAxis.dot(tPt.worldAxis) < 0) {
-          desiredAxis.negate();
-        }
-      } else {
-        // Plug & socket face each other
-        desiredAxis.negate();
-      }
-
-      const currentQuat = new THREE.Quaternion(...movingPart.quaternion);
-      const alignQuat = quaternionFromTo(mPt.worldAxis, desiredAxis);
-      const alignedQuat = alignQuat.clone().multiply(currentQuat).normalize();
-
-      // Snap roll around desiredAxis to nearest 90° relative to target's up vector
-      const currentUpAfterAlign = new THREE.Vector3(...mPt.point.up)
-        .applyQuaternion(alignedQuat)
-        .normalize();
-      // Project both up vectors onto plane perpendicular to desiredAxis
-      const projMovingUp = currentUpAfterAlign
-        .clone()
-        .addScaledVector(desiredAxis, -currentUpAfterAlign.dot(desiredAxis));
-      const projTargetUp = tPt.worldUp
-        .clone()
-        .addScaledVector(desiredAxis, -tPt.worldUp.dot(desiredAxis));
-
-      let finalQuat = alignedQuat;
-      if (projMovingUp.lengthSq() > 1e-4 && projTargetUp.lengthSq() > 1e-4) {
-        projMovingUp.normalize();
-        projTargetUp.normalize();
-        const cross = new THREE.Vector3().crossVectors(projTargetUp, projMovingUp);
-        const signedAngle = Math.atan2(cross.dot(desiredAxis), projTargetUp.dot(projMovingUp));
-        const snappedAngle = Math.round(signedAngle / (Math.PI / 2)) * (Math.PI / 2);
-        const deltaRoll = snappedAngle - signedAngle;
-        const rollQuat = new THREE.Quaternion().setFromAxisAngle(desiredAxis, deltaRoll);
-        finalQuat = rollQuat.multiply(alignedQuat).normalize();
-      }
-
-      // Compute exact world position so mPt lands on tPt.worldPos
-      const localOffset = new THREE.Vector3(...mPt.point.position).applyQuaternion(finalQuat);
-      const targetPos = tPt.worldPos.clone().sub(localOffset);
-
       bestDist = dist;
-      best = {
-        targetPosition: [targetPos.x, targetPos.y, targetPos.z] as Vec3,
-        targetQuaternion: [finalQuat.x, finalQuat.y, finalQuat.z, finalQuat.w] as Quat,
-        distance: dist,
-        movingPartId: movingPart.id,
-        movingPointId: mPt.point.id,
-        movingWorldPos: [mPt.worldPos.x, mPt.worldPos.y, mPt.worldPos.z],
-        targetPartId: tPt.partInstanceId,
-        targetPointId: tPt.point.id,
-        targetWorldPos: [tPt.worldPos.x, tPt.worldPos.y, tPt.worldPos.z],
-        connectionType: connType,
-      };
+      best = buildSnapCandidate(movingPart, mPt, tPt, connType, dist);
     }
   }
 

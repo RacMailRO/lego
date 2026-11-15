@@ -7,10 +7,10 @@ import type { PartInstance, Vec3 } from '../core/types';
 import type { ExtractedConnector } from '../ldraw/connectorExtractor';
 import { getCachedLDrawGeometry } from '../ldraw/ldrawLoader';
 import { getPartDefinition } from '../parts/library';
-import { detectMates, type Mate, type MatePart, type MateWarning } from './mateDetector';
+import { type Mate, type MatePart, type MateWarning } from './mateDetector';
 import type { AssemblyMode, ChainLoop, MechanismAnalysis, MechanismAssembly, SliderCrank } from './mechanismGraph';
 import { analyzeMobility, type Mechanism, type MobilityPart, type MobilityResult } from './mobility';
-import { getPartLocalConnectors } from './sceneMates';
+import { detectSceneMatesCached, findClosedLinkLoops } from './sceneMates';
 
 /** Parts wider than this across their axis (wheels, gears, turntables) are never "passive". */
 const SLENDER_MAX_WIDTH = 1.3;
@@ -56,9 +56,8 @@ function describePart(part: PartInstance, connectors: ExtractedConnector[]): Mob
   const hasGear = connectors.some((c) => c.kind === 'gear');
   const isNonChassis =
     hasGear ||
-    /tyre|tire|wheel|rim|chain\s+link|piston|connecting\s+rod|steering\s+arm|steering\s+link|crankshaft|3711|2851|2852|2853|6571|6572|2739|55976|56145/i.test(
-      `${part.partId} ${part.name}`
-    );
+    connectors.some((c) => c.kind === 'ball_stud' || c.kind === 'ball_socket' || c.kind === 'slider') ||
+    connectors.length === 0;
   return {
     id: part.id,
     position: part.position,
@@ -119,86 +118,8 @@ function formatRatios(ratios: number[]): string {
   return unique.length > 4 ? `${shown.join(' · ')} …` : shown.join(' · ');
 }
 
-const CHAIN_MIN_PITCH = 0.35;
-const CHAIN_MAX_PITCH = 1.35;
-
-function isChainLinkPart(p: PartInstance): boolean {
-  const def = getPartDefinition(p.partId);
-  const lid = def?.geometrySpec.kind === 'ldraw' ? def.geometrySpec.ldrawId.toLowerCase() : p.partId.toLowerCase();
-  const base = lid.replace(/\.dat$/, '');
-  if (base === '3711' || base === '3711a' || base === '3711b' || base === '14696') return true;
-  return /chain\s+link/i.test(p.name);
-}
-
 function dist3(a: Vec3, b: Vec3): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
-
-/**
- * Finds closed loops of chain/tread links in the scene.
- */
-function findRawChainLoops(parts: PartInstance[]): PartInstance[][] {
-  const chainParts = parts.filter(isChainLinkPart);
-  if (chainParts.length < 6) return [];
-
-  const neighbors = new Map<string, PartInstance[]>();
-  for (const p of chainParts) neighbors.set(p.id, []);
-  for (let i = 0; i < chainParts.length; i++) {
-    for (let j = i + 1; j < chainParts.length; j++) {
-      const d = dist3(chainParts[i].position, chainParts[j].position);
-      if (d >= CHAIN_MIN_PITCH && d <= CHAIN_MAX_PITCH) {
-        neighbors.get(chainParts[i].id)!.push(chainParts[j]);
-        neighbors.get(chainParts[j].id)!.push(chainParts[i]);
-      }
-    }
-  }
-
-  const visited = new Set<string>();
-  const rawLoops: PartInstance[][] = [];
-  for (const start of chainParts) {
-    if (visited.has(start.id)) continue;
-    const comp: PartInstance[] = [];
-    const queue: PartInstance[] = [start];
-    visited.add(start.id);
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      comp.push(cur);
-      for (const nb of neighbors.get(cur.id) ?? []) {
-        if (!visited.has(nb.id)) {
-          visited.add(nb.id);
-          queue.push(nb);
-        }
-      }
-    }
-    if (comp.length < 6) continue;
-
-    const ordered: PartInstance[] = [comp[0]];
-    const used = new Set<string>([comp[0].id]);
-    while (ordered.length < comp.length) {
-      const cur = ordered[ordered.length - 1];
-      let bestNb: PartInstance | null = null;
-      let bestDist = Infinity;
-      for (const nb of neighbors.get(cur.id) ?? []) {
-        if (used.has(nb.id)) continue;
-        const d = dist3(cur.position, nb.position);
-        if (d < bestDist) {
-          bestDist = d;
-          bestNb = nb;
-        }
-      }
-      if (!bestNb) break;
-      ordered.push(bestNb);
-      used.add(bestNb.id);
-    }
-
-    if (ordered.length === comp.length) {
-      const closeDist = dist3(ordered[ordered.length - 1].position, ordered[0].position);
-      if (closeDist >= CHAIN_MIN_PITCH && closeDist <= CHAIN_MAX_PITCH) {
-        rawLoops.push(ordered);
-      }
-    }
-  }
-  return rawLoops;
 }
 
 /**
@@ -267,6 +188,7 @@ function injectChainCouplingMates(
         connectorBId: 'chain',
         point: [primary.center.x, primary.center.y, primary.center.z],
         axis: [primary.axis.x, primary.axis.y, primary.axis.z],
+        overlap: 0,
         gear: {
           kind: 'chain',
           teethA: primary.teeth,
@@ -411,24 +333,73 @@ function detectChainLoops(
 export function analyzeSceneMobility(parts: PartInstance[]): SceneMobilityReport {
   const t0 = now();
   const partById = new Map(parts.map((p) => [p.id, p]));
-  const mateParts: MatePart[] = parts.map((p) => ({
-    id: p.id,
-    position: p.position,
-    quaternion: p.quaternion,
-    connectors: getPartLocalConnectors(p),
-  }));
-  const { mates: rawMates, warnings: mateWarnings } = detectMates(mateParts);
+  const { mateParts, mates: rawMates, warnings: mateWarnings } = detectSceneMatesCached(parts);
   // A motor housing is fixed, but its output axle_bore spins freely around its axis to drive the attached axle.
   const isMotor = (id: string): boolean => {
     const p = partById.get(id);
-    return Boolean(p && (p.partId === 'motor-m' || p.mechanical?.rpm !== undefined));
+    return Boolean(p && (p.mechanical?.rpm !== undefined || getPartDefinition(p.partId)?.category === 'Motors'));
   };
   const mates = rawMates.map((m) =>
     m.joint === 'prismatic' && (isMotor(m.partAId) || isMotor(m.partBId))
       ? { ...m, joint: 'revolute' as const }
       : m
   );
-  const rawChainLoops = findRawChainLoops(parts);
+  // Allow linear guide rails on rack carriages to slide freely along the rack tangent
+  const rackTangents: Vec3[] = [];
+  const rackSeeds = new Set<string>();
+  const isRackPart = (id: string) => {
+    const idx = parts.findIndex((p) => p.id === id);
+    return idx >= 0 && mateParts[idx].connectors.some((c) => c.kind === 'gear' && c.gear?.type === 'rack');
+  };
+  for (const m of mates) {
+    if (m.joint === 'gear' && m.gear?.kind === 'rack') {
+      rackTangents.push(m.gear.tangent);
+      if (isRackPart(m.partAId)) rackSeeds.add(m.partAId);
+      if (isRackPart(m.partBId)) rackSeeds.add(m.partBId);
+    }
+  }
+  if (rackSeeds.size > 0) {
+    const isAlignedWithRack = (axis: Vec3) =>
+      rackTangents.some(
+        (t) => Math.abs(axis[0] * t[0] + axis[1] * t[1] + axis[2] * t[2]) > 0.99
+      );
+    const carriage = new Set<string>(rackSeeds);
+    const depthByPart = new Map<string, number>();
+    for (const seed of rackSeeds) depthByPart.set(seed, 0);
+
+    const adj = new Map<string, string[]>();
+    for (const m of mates) {
+      if (m.joint === 'gear' || m.joint === 'spherical') continue;
+      // Do not cross the sliding guide rail itself into the stationary chassis
+      if ((m.joint === 'prismatic' || m.joint === 'cylindrical') && isAlignedWithRack(m.axis)) {
+        continue;
+      }
+      if (!partById.get(m.partAId)?.mechanical?.fixed && !partById.get(m.partBId)?.mechanical?.fixed) {
+        (adj.get(m.partAId) ?? (adj.set(m.partAId, []), adj.get(m.partAId)!)).push(m.partBId);
+        (adj.get(m.partBId) ?? (adj.set(m.partBId, []), adj.get(m.partBId)!)).push(m.partAId);
+      }
+    }
+    const queue = [...rackSeeds];
+    while (queue.length > 0 && carriage.size < 12) {
+      const cur = queue.shift()!;
+      const curDepth = depthByPart.get(cur) ?? 0;
+      if (curDepth >= 2) continue;
+      for (const nxt of adj.get(cur) ?? []) {
+        if (!carriage.has(nxt)) {
+          carriage.add(nxt);
+          depthByPart.set(nxt, curDepth + 1);
+          if (carriage.size >= 12) break;
+          queue.push(nxt);
+        }
+      }
+    }
+    for (const m of mates) {
+      if (m.joint !== 'prismatic' && m.joint !== 'cylindrical') continue;
+      if (!carriage.has(m.partAId) && !carriage.has(m.partBId)) continue;
+      if (isAlignedWithRack(m.axis)) m.freeSlide = true;
+    }
+  }
+  const rawChainLoops = findClosedLinkLoops(parts, mateParts);
   injectChainCouplingMates(rawChainLoops, mateParts, mates);
   const t1 = now();
 
@@ -521,49 +492,69 @@ export function analyzeSceneMobility(parts: PartInstance[]): SceneMobilityReport
     }
   }
 
-  // Detect slider-crank pairs (connecting rod 2852 <-> piston 2851)
-  const isRod = (p: PartInstance | undefined): boolean =>
-    Boolean(p && /2852|connecting\s+rod/i.test(`${p.partId} ${p.name}`));
-  const isPiston = (p: PartInstance | undefined): boolean =>
-    Boolean(p && /2851|engine\s+piston/i.test(`${p.partId} ${p.name}`));
+  // Discover slider-crank linkages purely from constraint topology:
+  // spherical joint between rod & piston + freeSlide linear guide on piston + revolute/cylindrical crank pin on rod.
+  const guideMateOf = (partId: string): Mate | undefined =>
+    mates.find(
+      (cm) =>
+        cm.freeSlide &&
+        (cm.joint === 'prismatic' || cm.joint === 'cylindrical') &&
+        (cm.partAId === partId || cm.partBId === partId)
+    );
+  const crankMateOf = (rodId: string, exclude: Mate): Mate | undefined =>
+    mates.find(
+      (cm) =>
+        cm !== exclude &&
+        !cm.freeSlide &&
+        (cm.joint === 'revolute' || cm.joint === 'cylindrical') &&
+        (cm.partAId === rodId || cm.partBId === rodId)
+    );
+
   const sliderCranks: SliderCrank[] = [];
   for (const m of mates) {
     if (m.joint !== 'spherical') continue;
-    const pA = partById.get(m.partAId);
-    const pB = partById.get(m.partBId);
-    let rod: PartInstance | undefined;
-    let piston: PartInstance | undefined;
-    if (isRod(pA) && isPiston(pB)) {
-      rod = pA;
-      piston = pB;
-    } else if (isRod(pB) && isPiston(pA)) {
-      rod = pB;
-      piston = pA;
+    const guideA = guideMateOf(m.partAId);
+    const guideB = guideMateOf(m.partBId);
+    let pistonId: string | null = null;
+    let rodId: string | null = null;
+    let guideMate: Mate | undefined;
+    let crankMate: Mate | undefined;
+
+    if (guideA) {
+      const candidateCrank = crankMateOf(m.partBId, m);
+      if (candidateCrank) {
+        pistonId = m.partAId;
+        rodId = m.partBId;
+        guideMate = guideA;
+        crankMate = candidateCrank;
+      }
     }
-    if (!rod || !piston) continue;
-    const crankMate = mates.find(
-      (cm) =>
-        cm !== m &&
-        (cm.joint === 'revolute' || cm.joint === 'cylindrical') &&
-        (cm.partAId === rod!.id || cm.partBId === rod!.id)
-    );
-    if (!crankMate) continue;
-    const cylAxis = new THREE.Vector3(0, 1, 0)
-      .applyQuaternion(new THREE.Quaternion(...piston.quaternion))
-      .normalize();
+    if (!pistonId && guideB) {
+      const candidateCrank = crankMateOf(m.partAId, m);
+      if (candidateCrank) {
+        pistonId = m.partBId;
+        rodId = m.partAId;
+        guideMate = guideB;
+        crankMate = candidateCrank;
+      }
+    }
+    if (!pistonId || !rodId || !guideMate || !crankMate) continue;
+
+    const cylAxis = new THREE.Vector3(...guideMate.axis).normalize();
     sliderCranks.push({
-      rodPartId: rod.id,
-      pistonPartId: piston.id,
+      rodPartId: rodId,
+      pistonPartId: pistonId,
+      crankPartId: crankMate.partAId === rodId ? crankMate.partBId : crankMate.partAId,
       crankPinRest: crankMate.point,
       pistonBallRest: m.point,
       cylinderAxis: [cylAxis.x, cylAxis.y, cylAxis.z],
     });
-    anchoredIds.delete(piston.id);
-    movableIds.add(piston.id);
-    const rodAsm = assemblyByPartId.get(rod.id);
+    anchoredIds.delete(pistonId);
+    movableIds.add(pistonId);
+    const rodAsm = assemblyByPartId.get(rodId);
     if (rodAsm) {
-      if (!rodAsm.partIds.includes(piston.id)) rodAsm.partIds.push(piston.id);
-      assemblyByPartId.set(piston.id, rodAsm);
+      if (!rodAsm.partIds.includes(pistonId)) rodAsm.partIds.push(pistonId);
+      assemblyByPartId.set(pistonId, rodAsm);
     }
   }
 
@@ -571,6 +562,7 @@ export function analyzeSceneMobility(parts: PartInstance[]): SceneMobilityReport
     analysis: {
       anchoredIds,
       movableIds,
+      passiveDof: mobility.passiveDof,
       assemblies,
       assemblyByPartId,
       mates,

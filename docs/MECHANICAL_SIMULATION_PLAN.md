@@ -395,3 +395,19 @@ Testarea pe 42122 a arătat două probleme: subansamble incomplete și duplicate
 2. Cinci intrări de câte 2 piese sunt piese mici pe un singur pin; reale, dar puțin interesante.
 3. Mișcarea vizuală la unghi mare rămâne de ordinul întâi pentru lanțurile închise (bara de direcție se desprinde treptat de butuci). Etapa 4 o corectează.
 4. Tragerea cu mouse-ul a fost verificată prin apelarea acelorași funcții din consolă, nu prin gesturi reale de mouse.
+
+## 12. Bielă-manivelă: pistonul ghidat de cilindru (2026-11-15)
+
+Modelul „507 #82: Bielă-Manivelă” trecea testele, dar pistonul nu se mișca. Cauze și remedii:
+
+| Cauză | Remediu |
+|---|---|
+| Bila bielei era la 0,25 stud de cupa pistonului, iar alezajul era decalat cu 0,5 față de axul vibrochenului | Pozițiile din `movements507Demo.ts` sunt recalculate din geometrie: alezaj deasupra axului, bielă înclinată cu `asin(0,5 / 2)`, piston cu cupa exact pe bilă |
+| Pistonul `2851` lipsea din `connectors.json` (date vechi), deci nu avea nicio cupă | Fișierul a fost regenerat cu `npm run extract:connectors` |
+| Nimic nu lega pistonul de cilindru | Tipuri noi de conector, `slider` și `slider_bore`, declarate în `connectorOverrides.json` pentru `2851` și `2850`/`2850a`/`2850b`. Perechea dă o articulație prismatică marcată `freeSlide`, pe care analiza nu o blochează prin frecare |
+| Solverul iterativ trata punctul de repaus al unui culisor ca ancoră și îl trăgea înapoi | `positionSolver.ts` ignoră îmbinările `freeSlide` și piesele rezolvate exact în altă parte |
+| Poziția exactă a bielei pornea de la poziția ei aproximativă de ordinul întâi | Manetonul se ia din poziția vibrochenului (`SliderCrank.crankPartId`), care se rotește în jurul unei axe fixe; biela și pistonul rezultă analitic |
+
+Rezultat, identic în teste și în aplicație: 6 îmbinări, o singură mișcare care antrenează axul, vibrochenul, volanta, biela și pistonul. La o rotație completă pistonul urcă de la 1,5 la 2,5 studuri deasupra axului (cursă de 1 stud = de două ori raza manivelei), rămâne pe axa alezajului, iar distanțele maneton–ochi și bilă–cupă rămân sub 1e-15. Nu apar suprapuneri în repaus și nici coliziuni la cele opt unghiuri verificate.
+
+Ce rămâne: recunoașterea perechii bielă–piston pentru poziționarea exactă se face încă după ID-urile `2851`/`2852`. Descoperirea mișcării nu mai depinde de ele, dar un solver de poziții care să trateze ghidajele ca linii, nu ca puncte, ar elimina și acest caz special.

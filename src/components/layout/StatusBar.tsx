@@ -57,7 +57,15 @@ export const StatusBar: React.FC = () => {
       <div className="flex items-center gap-3">
         {activeSnapCandidate && (
           <span className="text-cyan-400 font-medium animate-pulse">
-            Snap: {activeSnapCandidate.connectionType.toUpperCase()} pregătit
+            Snap: {activeSnapCandidate.connectionType.toUpperCase()} pregătit (Enter)
+          </span>
+        )}
+        {editorMode === 'edit' && !activeSnapCandidate && (
+          <span
+            className="hidden xl:inline text-neutral-500"
+            title="Săgeți / PgUp-PgDn: mută (Shift: fin) • Q/E, W/S, A/D sau X/Y/Z: rotește 90° • C: clonează • Hover altă piesă + click punct: snap direct"
+          >
+            Săgeți: mută • Q/E/W/S/A/D: rotește • C: clonează • Click punct hover: snap
           </span>
         )}
         <span>

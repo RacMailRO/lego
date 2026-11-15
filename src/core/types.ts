@@ -152,7 +152,7 @@ export interface SnapCandidate {
   connectionType: ConnectionType;
 }
 
-export type ToolMode = 'select' | 'move' | 'rotate' | 'measure';
+export type ToolMode = 'select' | 'move' | 'rotate' | 'connect' | 'measure';
 export type StudioMode = 'construction' | 'simulation';
 export type MirrorAxis = 'x' | 'y' | 'z';
 export type CameraPreset = 'reset' | 'front' | 'side' | 'top' | 'iso' | 'fit_selection' | 'fit_model';

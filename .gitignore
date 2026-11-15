@@ -12,6 +12,7 @@ dist
 dist-ssr
 *.local
 public/ldraw/
+modele/
 
 # Editor directories and files
 .vscode/*

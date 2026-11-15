@@ -1,12 +1,16 @@
 import { useEffect } from 'react';
+import * as THREE from 'three';
 import { TopToolbar } from './components/layout/TopToolbar';
 import { PartsSidebar } from './components/layout/PartsSidebar';
+import { PartSearchModal } from './components/layout/PartSearchModal';
 import { InspectorPanel } from './components/layout/InspectorPanel';
 import { StatusBar } from './components/layout/StatusBar';
-import { Viewport3D } from './components/viewport/Viewport3D';
+import { Viewport3D, getViewportCamera } from './components/viewport/Viewport3D';
 import { useStudioStore } from './store/useStudioStore';
 import { saveProjectToDB } from './storage/projectStorage';
 import { runThumbnailProbe } from './geometry/thumbnailExporter';
+import { findBestSnapCandidate } from './snap/snapEngine';
+import { getRotationPivotForSelection } from './snap/pivotSolver';
 
 if (import.meta.env.DEV) {
   (window as any).__runThumbnailProbe = runThumbnailProbe;
@@ -23,6 +27,19 @@ export function App() {
 
   useEffect(() => {
     const handleKeyDown = async (e: KeyboardEvent) => {
+      const ctrl = e.ctrlKey || e.metaKey;
+      if (ctrl && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        const state = useStudioStore.getState();
+        state.setPartSearchOpen(!state.partSearchOpen);
+        return;
+      }
+      if (ctrl && e.key.toLowerCase() === 'u') {
+        e.preventDefault();
+        useStudioStore.getState().ungroupSelection();
+        return;
+      }
+
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -32,7 +49,6 @@ export function App() {
       }
 
       const state = useStudioStore.getState();
-      const ctrl = e.ctrlKey || e.metaKey;
 
       if (ctrl && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
@@ -48,6 +64,11 @@ export function App() {
         e.preventDefault();
         await saveProjectToDB(state.toProjectData(), 'Salvare manuală');
         state.markSaved();
+        return;
+      }
+      if (ctrl && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        if (state.editorMode === 'edit') state.selectAllParts();
         return;
       }
       if (ctrl && e.key.toLowerCase() === 'c') {
@@ -92,20 +113,164 @@ export function App() {
         return;
       }
 
-      // Single-key tool shortcuts
-      switch (e.key.toLowerCase()) {
-        case 'v':
-          state.setActiveTool('select');
-          break;
-        case 'g':
-          state.setActiveTool('move');
-          break;
-        case 'r':
-          state.setActiveTool('rotate');
-          break;
-        case 'm':
-          state.setActiveTool('measure');
-          break;
+      const key = e.key.toLowerCase();
+      const code = e.code;
+
+      // Fit camera to selection or model
+      if (!ctrl && (key === 'f' || code === 'KeyF')) {
+        e.preventDefault();
+        state.triggerCamera(state.selectedIds.length > 0 ? 'fit_selection' : 'fit_model');
+        return;
+      }
+      if (!ctrl && (key === 'l' || code === 'KeyL') && state.editorMode === 'edit' && state.selectedIds.length > 0) {
+        e.preventDefault();
+        if (e.shiftKey) state.selectSamePartType();
+        else state.selectConnectedAssembly();
+        return;
+      }
+
+      // Construction shortcuts (Edit mode with selection)
+      if (state.editorMode === 'edit' && state.selectedIds.length > 0 && !ctrl) {
+        const isArrow =
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'PageUp' ||
+          e.key === 'PageDown';
+
+        if (isArrow) {
+          e.preventDefault();
+          const cam = getViewportCamera();
+          const snapToCardinal = (v: THREE.Vector3) => {
+            const ax = Math.abs(v.x);
+            const ay = Math.abs(v.y);
+            const az = Math.abs(v.z);
+            if (ax >= ay && ax >= az) return new THREE.Vector3(Math.sign(v.x) || 1, 0, 0);
+            if (ay >= ax && ay >= az) return new THREE.Vector3(0, Math.sign(v.y) || 1, 0);
+            return new THREE.Vector3(0, 0, Math.sign(v.z) || 1);
+          };
+
+          const camRightRaw = cam
+            ? new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0).setY(0)
+            : new THREE.Vector3(1, 0, 0);
+          const horizRight = camRightRaw.lengthSq() > 1e-6
+            ? snapToCardinal(camRightRaw)
+            : new THREE.Vector3(1, 0, 0);
+          const horizFwd = new THREE.Vector3(0, 1, 0).cross(horizRight).normalize();
+
+          if (state.activeTool === 'rotate') {
+            const stepDeg = e.shiftKey ? state.rotationStepDeg : 90;
+            let axis: THREE.Vector3 | null = null;
+            let deg = 0;
+            if (e.key === 'ArrowLeft') { axis = horizFwd; deg = -stepDeg; }
+            else if (e.key === 'ArrowRight') { axis = horizFwd; deg = stepDeg; }
+            else if (e.key === 'ArrowUp') { axis = horizRight; deg = -stepDeg; }
+            else if (e.key === 'ArrowDown') { axis = horizRight; deg = stepDeg; }
+            else if (e.key === 'PageUp') { axis = new THREE.Vector3(0, 1, 0); deg = stepDeg; }
+            else if (e.key === 'PageDown') { axis = new THREE.Vector3(0, 1, 0); deg = -stepDeg; }
+
+            if (axis) {
+              const pivotInfo = getRotationPivotForSelection(
+                state.selectedIds,
+                state.parts,
+                state.connections,
+                state.rotationPivotMode,
+                state.activePivotConnectionId
+              );
+              const pivotPos = pivotInfo?.position ?? [0, 0, 0];
+              const dq = new THREE.Quaternion().setFromAxisAngle(
+                axis,
+                THREE.MathUtils.degToRad(deg)
+              );
+              state.rotateSelectionDelta([dq.x, dq.y, dq.z, dq.w], pivotPos, true);
+              state.pruneConnections();
+            }
+            return;
+          }
+
+          // Move mode / Select mode: arrow keys move relative to camera view
+          const moveStep = e.shiftKey || state.fineTransform ? 0.25 : 1;
+
+          const moveVec = new THREE.Vector3();
+          if (e.key === 'ArrowLeft') moveVec.copy(horizRight).multiplyScalar(-moveStep);
+          else if (e.key === 'ArrowRight') moveVec.copy(horizRight).multiplyScalar(moveStep);
+          else if (e.key === 'ArrowUp') {
+            if (e.altKey) moveVec.set(0, moveStep, 0);
+            else moveVec.copy(horizFwd).multiplyScalar(moveStep);
+          } else if (e.key === 'ArrowDown') {
+            if (e.altKey) moveVec.set(0, -moveStep, 0);
+            else moveVec.copy(horizFwd).multiplyScalar(-moveStep);
+          } else if (e.key === 'PageUp') moveVec.set(0, moveStep, 0);
+          else if (e.key === 'PageDown') moveVec.set(0, -moveStep, 0);
+
+          state.moveSelectionDelta([moveVec.x, moveVec.y, moveVec.z], true);
+          state.pruneConnections();
+          const latest = useStudioStore.getState();
+          if (latest.snapEnabled) {
+            const primary = latest.parts.find((p) => p.id === latest.selectedIds[0]);
+            latest.setActiveSnapCandidate(
+              primary
+                ? findBestSnapCandidate(primary, latest.parts, new Set(latest.selectedIds), latest.snapDistance)
+                : null
+            );
+          }
+          return;
+        }
+
+        if (e.key === 'Enter' && state.activeSnapCandidate) {
+          e.preventDefault();
+          state.pushHistory();
+          state.applySnapCandidate(state.activeSnapCandidate);
+          return;
+        }
+
+        if (key === 'c' || code === 'KeyC') {
+          e.preventDefault();
+          state.duplicateSelection();
+          return;
+        }
+
+        const rotStep = e.shiftKey ? state.rotationStepDeg : 90;
+        let rotAxis: THREE.Vector3 | null = null;
+        let rotDeg = 0;
+        if (key === 'q' || code === 'KeyQ') { rotAxis = new THREE.Vector3(0, 1, 0); rotDeg = -rotStep; }
+        else if (key === 'e' || code === 'KeyE') { rotAxis = new THREE.Vector3(0, 1, 0); rotDeg = rotStep; }
+        else if (key === 'w' || code === 'KeyW') { rotAxis = new THREE.Vector3(1, 0, 0); rotDeg = -rotStep; }
+        else if (key === 's' || code === 'KeyS') { rotAxis = new THREE.Vector3(1, 0, 0); rotDeg = rotStep; }
+        else if (key === 'a' || code === 'KeyA') { rotAxis = new THREE.Vector3(0, 0, 1); rotDeg = -rotStep; }
+        else if (key === 'd' || code === 'KeyD') { rotAxis = new THREE.Vector3(0, 0, 1); rotDeg = rotStep; }
+        else if (key === 'x' || code === 'KeyX') { rotAxis = new THREE.Vector3(1, 0, 0); rotDeg = e.shiftKey ? -90 : 90; }
+        else if (key === 'y' || code === 'KeyY') { rotAxis = new THREE.Vector3(0, 1, 0); rotDeg = e.shiftKey ? -90 : 90; }
+        else if (key === 'z' || code === 'KeyZ') { rotAxis = new THREE.Vector3(0, 0, 1); rotDeg = e.shiftKey ? -90 : 90; }
+
+        if (rotAxis) {
+          e.preventDefault();
+          const pivotInfo = getRotationPivotForSelection(
+            state.selectedIds,
+            state.parts,
+            state.connections,
+            state.rotationPivotMode,
+            state.activePivotConnectionId
+          );
+          const pivotPos = pivotInfo?.position ?? [0, 0, 0];
+          const dq = new THREE.Quaternion().setFromAxisAngle(
+            rotAxis,
+            THREE.MathUtils.degToRad(rotDeg)
+          );
+          state.rotateSelectionDelta([dq.x, dq.y, dq.z, dq.w], pivotPos, true);
+          state.pruneConnections();
+          return;
+        }
+      }
+
+      // Single-key tool shortcuts (work even when no part is selected)
+      if (!ctrl) {
+        if (key === 'v' || code === 'KeyV') state.setActiveTool('select');
+        else if (key === 'g' || code === 'KeyG') state.setActiveTool('move');
+        else if (key === 'r' || code === 'KeyR') state.setActiveTool('rotate');
+        else if (key === 'c' || code === 'KeyC') state.setActiveTool('connect');
+        else if (key === 'm' || code === 'KeyM') state.setActiveTool('measure');
       }
     };
 
@@ -136,6 +301,7 @@ export function App() {
         <InspectorPanel />
       </main>
       <StatusBar />
+      <PartSearchModal />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Eye, EyeOff, Cog, Lock, Move, AlertTriangle, CheckCircle2, RotateCcw, Play, Pause, Zap } from 'lucide-react';
 import { getPreviewModeLimits, useStudioStore } from '../../store/useStudioStore';
 import { type MechanismAnalysis } from '../../simulation/mechanismGraph';
@@ -42,7 +42,10 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
   }, [previewCollisionDebug, parts]);
 
   const hasMotor = useMemo(
-    () => parts.some((p) => p.partId === 'motor-m' || p.mechanical?.rpm !== undefined),
+    () =>
+      parts.some(
+        (p) => getPartDefinition(p.partId)?.category === 'Motors' || p.mechanical?.rpm !== undefined
+      ),
     [parts]
   );
   const hasGearboxSlide = Boolean(
@@ -80,6 +83,36 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
 
   const valueDeg = activeMode ? Math.round(((modeValues[activeMode.id] ?? 0) * 180) / Math.PI) : 0;
   const anyDisplaced = Object.values(modeValues).some((v) => v !== 0);
+  const [autoOscillating, setAutoOscillating] = useState(false);
+
+  useEffect(() => {
+    setAutoOscillating(false);
+  }, [activeMode?.id, isolatedAssembly]);
+
+  useEffect(() => {
+    if (!autoOscillating || !activeMode) return;
+    const lowDeg = modeLimits?.boundedNeg ? minDeg : Math.max(minDeg, -90);
+    const highDeg = modeLimits?.boundedPos ? maxDeg : Math.min(maxDeg, 90);
+    const span = highDeg - lowDeg;
+    if (span <= 1) return;
+    const startTime = performance.now();
+    const mid = (lowDeg + highDeg) * 0.5;
+    const amp = span * 0.5;
+    const timer = setInterval(() => {
+      const elapsedSec = (performance.now() - startTime) / 1000;
+      const deg = mid + amp * Math.sin(elapsedSec * 1.6);
+      setPreviewModeValue(activeMode.id, (deg * Math.PI) / 180);
+    }, 30);
+    return () => clearInterval(timer);
+  }, [
+    autoOscillating,
+    activeMode,
+    minDeg,
+    maxDeg,
+    modeLimits?.boundedNeg,
+    modeLimits?.boundedPos,
+    setPreviewModeValue,
+  ]);
 
   return (
     <div className="border-t border-neutral-800 flex flex-col max-h-[45vh] bg-[#15181d] text-xs text-neutral-200 overflow-hidden shrink-0">
@@ -117,6 +150,14 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
           <Lock className="w-3 h-3 text-neutral-500" />
           Ancorate: <strong className="text-neutral-200">{analysis.anchoredIds.size}</strong>
         </span>
+        {(analysis.passiveDof ?? 0) > 0 && (
+          <span
+            className="text-[10px] text-neutral-500"
+            title="Grade de libertate pasive (pini/bucșe/bielete care se rotesc în gol) filtrate automat"
+          >
+            +{analysis.passiveDof} pasive
+          </span>
+        )}
         <span className="inline-flex items-center gap-1 text-emerald-400">
           <Move className="w-3 h-3" />
           Mobile: <strong>{analysis.movableIds.size}</strong>
@@ -273,7 +314,22 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
                 <span className="font-mono text-emerald-300">{valueDeg}°</span>
                 <button
                   type="button"
-                  onClick={() => setPreviewModeValue(activeMode.id, 0)}
+                  onClick={() => setAutoOscillating((v) => !v)}
+                  className={`p-0.5 rounded transition ${
+                    autoOscillating
+                      ? 'bg-emerald-600 text-white'
+                      : 'hover:bg-emerald-900/50 text-emerald-300'
+                  }`}
+                  title={autoOscillating ? 'Oprește animația' : 'Animează automat între limite'}
+                >
+                  {autoOscillating ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAutoOscillating(false);
+                    setPreviewModeValue(activeMode.id, 0);
+                  }}
                   className="p-0.5 rounded hover:bg-emerald-900/50 text-emerald-300"
                   title="Resetează această mișcare"
                 >

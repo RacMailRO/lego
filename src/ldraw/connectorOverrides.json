@@ -1,8 +1,56 @@
 {
-  "99010": {
-    "note": "Turntable 28 Tooth Top: turns on the bottom half about the part's Y axis through its origin. The bearing between the halves is not modelled with primitives.",
+  "42924": {
+    "note": "Technic Pin Long with Friction Type 2 (same 3L pin geometry as 6558 along local X).",
     "add": [
-      { "kind": "pin_hole", "origin": [0, 0, 0], "axis": [0, 1, 0], "length": 1 }
+      { "kind": "pin_male", "origin": [-1, 0, 0], "axis": [-1, 0, 0], "length": 1 },
+      { "kind": "pin_male", "origin": [0, 0, 0], "axis": [1, 0, 0], "length": 1 },
+      { "kind": "pin_male", "origin": [1, 0, 0], "axis": [1, 0, 0], "length": 1 }
+    ]
+  },
+  "39888": {
+    "note": "Technic Pin Long without Friction Type 2 (3L pin along local X).",
+    "add": [
+      { "kind": "pin_male", "origin": [-1, 0, 0], "axis": [-1, 0, 0], "length": 1 },
+      { "kind": "pin_male", "origin": [0, 0, 0], "axis": [1, 0, 0], "length": 1 },
+      { "kind": "pin_male", "origin": [1, 0, 0], "axis": [1, 0, 0], "length": 1 }
+    ]
+  },
+  "61332": {
+    "note": "Technic Pin with Friction Type 2 (2L pin along local X, same as 2780).",
+    "add": [
+      { "kind": "pin_male", "origin": [-0.5, 0, 0], "axis": [-1, 0, 0], "length": 1 },
+      { "kind": "pin_male", "origin": [0.5, 0, 0], "axis": [1, 0, 0], "length": 1 }
+    ]
+  },
+  "2851": {
+    "note": "Engine Piston Round: slides in the cylinder bore along its own Y axis. The body spans y -0.4..0.8 around the ball socket at the origin.",
+    "add": [
+      { "kind": "slider", "origin": [0, 0.2, 0], "axis": [0, 1, 0], "length": 1.2 }
+    ]
+  },
+  "2850": {
+    "note": "Engine Cylinder: the bore runs along Y through the part origin, over the full height of the block (y -2.4..0.2).",
+    "add": [
+      { "kind": "slider_bore", "origin": [0, -1.1, 0], "axis": [0, 1, 0], "length": 2.6 }
+    ]
+  },
+  "2850a": {
+    "note": "Engine Cylinder Head with Side Slots: same bore as 2850.",
+    "add": [
+      { "kind": "slider_bore", "origin": [0, -1.1, 0], "axis": [0, 1, 0], "length": 2.6 }
+    ]
+  },
+  "2850b": {
+    "note": "Engine Cylinder Head without Side Slots: same bore as 2850.",
+    "add": [
+      { "kind": "slider_bore", "origin": [0, -1.1, 0], "axis": [0, 1, 0], "length": 2.6 }
+    ]
+  },
+  "99010": {
+    "note": "Turntable 28 Tooth Top: turns on the bottom half about the part's Y axis through its origin, and meshes externally along y=0.35 via its 28-tooth ring gear.",
+    "add": [
+      { "kind": "pin_hole", "origin": [0, 0, 0], "axis": [0, 1, 0], "length": 1 },
+      { "kind": "gear", "origin": [0, 0.35, 0], "axis": [0, 1, 0], "length": 0, "gear": { "teeth": 28, "type": "spur", "pitchRadius": 1.45 } }
     ]
   },
   "99009": {
@@ -25,6 +73,118 @@
       { "kind": "pin_male", "origin": [-0.225, 0, 0], "axis": [-1, 0, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
       { "kind": "pin_male", "origin": [0, 0.225, 0], "axis": [0, 1, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
       { "kind": "pin_male", "origin": [0, -0.225, 0], "axis": [0, -1, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } }
+    ]
+  },
+  "3712": {
+    "note": "Universal Joint 4L End with Bush End: fork ear pin holes sit at z = +1.5 studs in Studio frame along X axis.",
+    "add": [
+      { "kind": "pin_hole", "origin": [0, 0, 1.5], "axis": [1, 0, 0], "length": 0.9 }
+    ]
+  },
+  "3326": {
+    "note": "Universal Joint 4L Centre: cross with two perpendicular trunnions through the origin.",
+    "add": [
+      { "kind": "pin_male", "origin": [0.225, 0, 0], "axis": [1, 0, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [-0.225, 0, 0], "axis": [-1, 0, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [0, 0.225, 0], "axis": [0, 1, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [0, -0.225, 0], "axis": [0, -1, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } }
+    ]
+  },
+  "3326a": {
+    "note": "Universal Joint Centre Type 1: cross with two perpendicular trunnions through the origin.",
+    "add": [
+      { "kind": "pin_male", "origin": [0.225, 0, 0], "axis": [1, 0, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [-0.225, 0, 0], "axis": [-1, 0, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [0, 0.225, 0], "axis": [0, 1, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [0, -0.225, 0], "axis": [0, -1, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } }
+    ]
+  },
+  "3326b": {
+    "note": "Universal Joint Centre Type 2: cross with two perpendicular trunnions through the origin.",
+    "add": [
+      { "kind": "pin_male", "origin": [0.225, 0, 0], "axis": [1, 0, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [-0.225, 0, 0], "axis": [-1, 0, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [0, 0.225, 0], "axis": [0, 1, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [0, -0.225, 0], "axis": [0, -1, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } }
+    ]
+  },
+  "3326c": {
+    "note": "Universal Joint Centre Type 3: cross with two perpendicular trunnions through the origin.",
+    "add": [
+      { "kind": "pin_male", "origin": [0.225, 0, 0], "axis": [1, 0, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [-0.225, 0, 0], "axis": [-1, 0, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [0, 0.225, 0], "axis": [0, 1, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [0, -0.225, 0], "axis": [0, -1, 0], "length": 0.45, "friction": false, "stops": { "neg": true, "pos": false } }
+    ]
+  },
+  "32556": {
+    "note": "Technic Pin Long without Friction (3L): middle stud section between the two outer connect2 primitives.",
+    "add": [
+      { "kind": "pin_male", "origin": [0, 0, 0], "axis": [1, 0, 0], "length": 1, "friction": false, "stops": { "neg": true, "pos": false } }
+    ]
+  },
+  "32556a": {
+    "note": "Technic Pin Long without Friction with Single Slot (3L): middle stud section between the two outer connect2 primitives.",
+    "add": [
+      { "kind": "pin_male", "origin": [0, 0, 0], "axis": [1, 0, 0], "length": 1, "friction": false, "stops": { "neg": true, "pos": false } }
+    ]
+  },
+  "56908": {
+    "note": "Wheel Rim 26 x 43 with 6 Spokes and 6 Pegholes (not in technicPartsIndex): central axle bore + 6 pin holes.",
+    "add": [
+      { "kind": "axle_bore", "origin": [0, 0, 0.5], "axis": [0, 0, 1], "length": 1 },
+      { "kind": "pin_hole", "origin": [-0.8661, -0.5, 0], "axis": [0, 0, 1], "length": 1 },
+      { "kind": "pin_hole", "origin": [-0.8661, 0.5, 0], "axis": [0, 0, 1], "length": 1 },
+      { "kind": "pin_hole", "origin": [0, -1, 0], "axis": [0, 0, 1], "length": 1 },
+      { "kind": "pin_hole", "origin": [0, 1, 0], "axis": [0, 0, 1], "length": 1 },
+      { "kind": "pin_hole", "origin": [0.8661, -0.5, 0], "axis": [0, 0, 1], "length": 1 },
+      { "kind": "pin_hole", "origin": [0.8661, 0.5, 0], "axis": [0, 0, 1], "length": 1 }
+    ]
+  },
+  "44772": {
+    "note": "Wheel Rim 34 x 56 with 6 Spokes and 3 Pegholes (supercar rim): central 2M axle bore + 3 pin holes.",
+    "add": [
+      { "kind": "axle_bore", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 2 },
+      { "kind": "pin_hole", "origin": [-0.8661, 0.5, 0.1], "axis": [0, 0, 1], "length": 1 },
+      { "kind": "pin_hole", "origin": [0, -1, 0.1], "axis": [0, 0, 1], "length": 1 },
+      { "kind": "pin_hole", "origin": [0.8661, 0.5, 0.1], "axis": [0, 0, 1], "length": 1 }
+    ]
+  },
+  "55982": {
+    "note": "Wheel Rim 14 x 18 with Axlehole (compact/micro wheel).",
+    "add": [
+      { "kind": "axle_bore", "origin": [0, 0, -0.5], "axis": [0, 0, 1], "length": 1 }
+    ]
+  },
+  "56904": {
+    "note": "Wheel Rim 14 x 30 with 6 Spokes.",
+    "add": [
+      { "kind": "axle_bore", "origin": [0, 0, 0.5], "axis": [0, 0, 1], "length": 1 }
+    ]
+  },
+  "56145": {
+    "note": "Wheel Rim 20 x 30 with 6 Dual Spokes.",
+    "add": [
+      { "kind": "axle_bore", "origin": [0, 0, 0.5], "axis": [0, 0, 1], "length": 1 }
+    ]
+  },
+  "11950": {
+    "note": "Technic Steering Wheel Bearing with 2 Pegholes: central bearing bore receiving wheel hub 35189 / 92909.",
+    "add": [
+      { "kind": "pin_hole", "origin": [0, 0, 0.9], "axis": [0, 0, 1], "length": 0.8 }
+    ]
+  },
+  "35189": {
+    "note": "Technic Steering Wheel Hub with Brake Disc and 3 Pegholes: bearing shaft (pin_male) for 11950 and inner CV socket (ball_socket) for 32494.",
+    "add": [
+      { "kind": "pin_male", "origin": [0, 0, -0.925], "axis": [0, 0, -1], "length": 0.8, "friction": false },
+      { "kind": "ball_socket", "origin": [0, 0, -1.2], "axis": [0, 0, -1], "length": 0, "radius": 0.3 }
+    ]
+  },
+  "32494": {
+    "note": "Technic Wheel Spindle Axle Driver (CV Joint Male): 6-LDU CV ball stud at origin.",
+    "add": [
+      { "kind": "ball_stud", "origin": [0, 0, 0], "axis": [0, 0, -1], "length": 0, "radius": 0.3 }
     ]
   }
 }

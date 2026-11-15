@@ -29,6 +29,7 @@ import {
   Play,
   Wrench,
   Crosshair,
+  Link2,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
@@ -90,6 +91,10 @@ export const TopToolbar: React.FC = () => {
   const setShowConnectors = useStudioStore((s) => s.setShowConnectors);
   const viewportTheme = useStudioStore((s) => s.viewportTheme);
   const setViewportTheme = useStudioStore((s) => s.setViewportTheme);
+  const renderStyle = useStudioStore((s) => s.renderStyle);
+  const setRenderStyle = useStudioStore((s) => s.setRenderStyle);
+  const buildStepsOpen = useStudioStore((s) => s.buildStepsOpen);
+  const setBuildStepsOpen = useStudioStore((s) => s.setBuildStepsOpen);
   const triggerCamera = useStudioStore((s) => s.triggerCamera);
   const setModelLoadingProgress = useStudioStore((s) => s.setModelLoadingProgress);
 
@@ -103,12 +108,17 @@ export const TopToolbar: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     const baseName = file.name.replace(/\.(mpd|ldr|json)$/i, '');
-    setModelLoadingProgress({ name: baseName, loaded: 0, total: 1 });
+    setModelLoadingProgress({ name: baseName, loaded: 2, total: 100, stage: 'Citire fișier…' });
+    await new Promise<void>((r) =>
+      typeof requestAnimationFrame !== 'undefined'
+        ? requestAnimationFrame(() => setTimeout(r, 0))
+        : setTimeout(r, 16)
+    );
     try {
       if (/\.(mpd|ldr)$/i.test(file.name)) {
         const text = await file.text();
-        const data = await importMPDToProject(text, baseName, (loaded, total) => {
-          setModelLoadingProgress({ name: baseName, loaded, total });
+        const data = await importMPDToProject(text, baseName, (loaded, total, stage) => {
+          setModelLoadingProgress({ name: baseName, loaded, total, stage });
         });
         await loadModelWithProgress(data);
       } else {
@@ -266,6 +276,13 @@ export const TopToolbar: React.FC = () => {
             <RotateCw className="w-3.5 h-3.5" />
           </button>
           <button
+            onClick={() => setActiveTool('connect')}
+            className={iconBtn(activeTool === 'connect')}
+            title="Conectare / Aliniere 2 puncte (C)"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+          </button>
+          <button
             onClick={() => setActiveTool('measure')}
             className={iconBtn(activeTool === 'measure')}
             title="Measure (M)"
@@ -323,7 +340,7 @@ export const TopToolbar: React.FC = () => {
             onClick={ungroupSelection}
             disabled={selectedCount === 0}
             className={iconBtn(false, selectedCount === 0)}
-            title="Ungroup (Ctrl+Shift+G)"
+            title="Ungroup (Ctrl+U / Ctrl+Shift+G)"
           >
             <Ungroup className="w-3.5 h-3.5" />
           </button>
@@ -434,6 +451,29 @@ export const TopToolbar: React.FC = () => {
           >
             <Box className="w-3.5 h-3.5" />
             <span className="text-[10px]">Muchii</span>
+          </button>
+
+          <button
+            onClick={() =>
+              setRenderStyle(
+                renderStyle === 'matte' ? 'clay' : renderStyle === 'clay' ? 'glossy' : 'matte'
+              )
+            }
+            className={iconBtn(renderStyle !== 'glossy')}
+            title="Stil randare: Mat (Studio) / Clay (alb uniform) / Lucios"
+          >
+            <span className="text-[10px] font-medium">
+              {renderStyle === 'matte' ? 'Mat' : renderStyle === 'clay' ? 'Clay' : 'Lucios'}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setBuildStepsOpen(!buildStepsOpen)}
+            className={iconBtn(buildStepsOpen)}
+            title="Pași construcție (animație & derulare istoric)"
+          >
+            <History className="w-3.5 h-3.5" />
+            <span className="text-[10px]">Pași</span>
           </button>
 
           <button

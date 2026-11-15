@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
+  autoResolvePartOverlaps,
   buildCollisionContext,
   buildGeometrySubBoxes,
   createOBB,
@@ -9,6 +10,17 @@ import {
   obbIntersects,
   probeBoundaryCollisions,
 } from './collision';
+import { detectSceneMatesCached, findMisalignedConnectors } from './sceneMates';
+import { preloadNodeProjectGeometries } from '../ldraw/nodeLDrawLoader';
+import { getCachedLDrawGeometry } from '../ldraw/ldrawLoader';
+import { getPartDefinition } from '../parts/library';
+import { buildTwoSpeedGearboxProject } from './gearboxDemo';
+import {
+  buildChainDriveDemoProject,
+  buildGearTrainDemoProject,
+  buildRackPinionDemoProject,
+  buildSliderCrankDemoProject,
+} from './movements507Demo';
 import type { PartInstance, Quat, Vec3 } from '../core/types';
 
 function makeBeamPart(id: string, pos: Vec3, quat: Quat = [0, 0, 0, 1]): PartInstance {
@@ -19,6 +31,7 @@ function makeBeamPart(id: string, pos: Vec3, quat: Quat = [0, 0, 0, 1]): PartIns
     position: pos,
     quaternion: quat,
     color: '#ffffff',
+    groupId: null,
     lockedAxes: { x: false, y: false, z: false },
   };
 }
@@ -172,6 +185,8 @@ describe('collision (Stage 5 OBB SAT & automatic travel limits)', () => {
       color: '#555555',
       position: [0, 0, 0],
       quaternion: [0, 0, 0, 1],
+      groupId: null,
+      lockedAxes: { x: false, y: false, z: false },
     };
     const ttTop: PartInstance = {
       id: 'tt-top',
@@ -180,8 +195,57 @@ describe('collision (Stage 5 OBB SAT & automatic travel limits)', () => {
       color: '#222222',
       position: [0, 0.2, 0],
       quaternion: [0, 0, 0, 1],
+      groupId: null,
+      lockedAxes: { x: false, y: false, z: false },
     };
     const ctx = buildCollisionContext([ttBase, ttTop], [], { checkRestOverlaps: false });
     expect(ctx.matedPairs.has('tt-base|tt-top')).toBe(true);
+  });
+
+  it('validates built-in demo models with real LDraw geometries loaded from disk', async () => {
+    const models = [
+      buildTwoSpeedGearboxProject(),
+      buildChainDriveDemoProject(),
+      buildGearTrainDemoProject(),
+      buildRackPinionDemoProject(),
+      buildSliderCrankDemoProject(),
+    ];
+
+    for (const proj of models) {
+      await preloadNodeProjectGeometries(proj.scene.parts);
+      for (const p of proj.scene.parts) {
+        const def = getPartDefinition(p.partId);
+        if (def?.geometrySpec.kind === 'ldraw') {
+          expect(getCachedLDrawGeometry(def.geometrySpec.ldrawId)).toBeDefined();
+        }
+      }
+      const { mates } = detectSceneMatesCached(proj.scene.parts);
+      const ctx = buildCollisionContext(proj.scene.parts, mates, { checkRestOverlaps: true });
+      expect(ctx.localSubBoxesById.size).toBeGreaterThan(0);
+      expect(Array.from(ctx.restOverlaps)).toEqual([]);
+    }
+  });
+
+  it('autoResolvePartOverlaps realigns offset connected parts onto their mating connector without breaking joints', async () => {
+    const proj = buildSliderCrankDemoProject();
+    await preloadNodeProjectGeometries(proj.scene.parts);
+    const { mates: baselineMates } = detectSceneMatesCached(proj.scene.parts);
+
+    // Offset sc-piston horizontally into sc-cylinder wall so a rest overlap + misaligned slide/ball occurs
+    const nudged = proj.scene.parts.map((p) =>
+      p.id === 'sc-piston'
+        ? { ...p, position: [p.position[0] + 0.25, p.position[1] - 0.15, p.position[2]] as Vec3 }
+        : p
+    );
+    const { mates: nudgedMates } = detectSceneMatesCached(nudged);
+    const mis = findMisalignedConnectors(nudged, nudgedMates);
+    expect(mis.length).toBeGreaterThan(0);
+    const nudgedCtx = buildCollisionContext(nudged, nudgedMates, { checkRestOverlaps: true });
+    expect(nudgedCtx.restOverlaps.size).toBeGreaterThan(0);
+
+    const { parts: resolved, resolvedCount } = autoResolvePartOverlaps(nudged, nudgedMates);
+    expect(resolvedCount).toBeGreaterThan(0);
+    const { mates: resolvedMates } = detectSceneMatesCached(resolved);
+    expect(resolvedMates.length).toBeGreaterThanOrEqual(baselineMates.length);
   });
 });

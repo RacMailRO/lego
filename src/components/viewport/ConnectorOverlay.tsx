@@ -15,6 +15,8 @@ const KIND_COLORS: Record<ExtractedConnectorKind, string> = {
   ball_socket: '#c084fc',
   stud: '#94a3b8',
   gear: '#f87171',
+  slider: '#a3e635',
+  slider_bore: '#65a30d',
 };
 
 /** Drawing every connector of a large selection would hide the model. */

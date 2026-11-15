@@ -9,7 +9,8 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
-    "extract:connectors": "node --disable-warning=ExperimentalWarning scripts/extractConnectors.ts"
+    "extract:connectors": "node --disable-warning=ExperimentalWarning scripts/extractConnectors.ts",
+    "download:models": "node --disable-warning=ExperimentalWarning scripts/downloadModels.ts"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",
