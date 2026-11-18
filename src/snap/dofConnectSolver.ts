@@ -43,7 +43,7 @@ function parentConnector(part: MatePart | undefined, pointId: string) {
  * may slide only while at least `MIN_SLIDE_ENGAGEMENT` of it stays inside the hole.
  * Expressed like the solver's axial error: (female anchor - male anchor) . axis, zero at rest.
  */
-function computeSlideLimits(mates: Mate[], partsById: Map<string, MatePart>): Map<string, SlideLimit> {
+export function computeSlideLimits(mates: Mate[], partsById: Map<string, MatePart>): Map<string, SlideLimit> {
   const limits = new Map<string, SlideLimit>();
   for (const m of mates) {
     if (m.joint !== 'prismatic' && m.joint !== 'cylindrical' && !m.freeSlide) continue;
@@ -74,7 +74,7 @@ function computeSlideLimits(mates: Mate[], partsById: Map<string, MatePart>): Ma
  * shaft on a line through the ball centre is a drive (CV) joint: it only works within a limited
  * angle, unlike a tow-ball link, which is left free.
  */
-function computeDriveBallSwingLimits(mates: Mate[], partsById: Map<string, MatePart>): Map<string, number> {
+export function computeDriveBallSwingLimits(mates: Mate[], partsById: Map<string, MatePart>): Map<string, number> {
   const limits = new Map<string, number>();
   for (const m of mates) {
     if (m.joint !== 'spherical') continue;
@@ -94,7 +94,7 @@ function computeDriveBallSwingLimits(mates: Mate[], partsById: Map<string, MateP
 }
 
 /** Parts made only of collinear pin ends (plain pins): they carry no torque of their own. */
-function findPlainPins(mateParts: MatePart[]): Set<string> {
+export function findPlainPins(mateParts: MatePart[]): Set<string> {
   const pins = new Set<string>();
   for (const mp of mateParts) {
     if (mp.connectors.length === 0 || !mp.connectors.every((c) => c.kind === 'pin_male')) continue;
@@ -126,7 +126,8 @@ export function solveConnectWithDOF(
   sourcePoint: WorldConnectionPoint,
   targetPart: PartInstance,
   targetPoint: WorldConnectionPoint,
-  explicitMovingGroupIds?: string[]
+  explicitMovingGroupIds?: string[],
+  extraAnchoredIds?: ReadonlySet<string>
 ): DofConnectResult | null {
   const { connectionType, alignOnly } = canConnectOrAlign(
     sourcePoint.point.kind,
@@ -187,6 +188,22 @@ export function solveConnectWithDOF(
     const oldQuat = new THREE.Quaternion(...sourcePart.quaternion);
     const newPos = new THREE.Vector3(...direct.candidate.targetPosition);
     const newQuat = new THREE.Quaternion(...direct.candidate.targetQuaternion);
+
+    // Aligning two same-kind female holes (alignOnly): keep them coaxial & side-by-side instead of overlapping
+    if (alignOnly) {
+      const mpSrc = mateParts.find((mp) => mp.id === sourcePart.id);
+      const mpTgt = mateParts.find((mp) => mp.id === targetPart.id);
+      const cSrc = parentConnector(mpSrc, sourcePoint.point.id);
+      const cTgt = parentConnector(mpTgt, targetPoint.point.id);
+      if (cSrc && cTgt && AXIAL_KINDS.has(cSrc.kind) && AXIAL_KINDS.has(cTgt.kind)) {
+        const minSep = (cSrc.length + cTgt.length) / 2;
+        const proj = sourcePoint.worldPos.clone().sub(targetPoint.worldPos).dot(targetPoint.worldAxis);
+        const sign = proj >= 0 ? 1 : -1;
+        const sep = Math.max(minSep, Math.abs(proj));
+        newPos.addScaledVector(targetPoint.worldAxis, sign * sep);
+      }
+    }
+
     const deltaPos = newPos.clone().sub(oldPos);
     const deltaQuat = newQuat.clone().multiply(oldQuat.clone().invert());
 
@@ -195,7 +212,7 @@ export function solveConnectWithDOF(
       if (!groupSet.has(p.id)) continue;
       if (p.id === sourcePart.id) {
         transforms.set(p.id, {
-          position: direct.candidate.targetPosition,
+          position: [newPos.x, newPos.y, newPos.z],
           quaternion: direct.candidate.targetQuaternion,
         });
       } else {
@@ -381,7 +398,8 @@ export function solveConnectWithDOF(
 
   // Parts the user marked as fixed never move, whichever side of the connection they are on
   for (const p of parts) {
-    if (p.mechanical?.fixed && (component.has(p.id) || targetComponent.has(p.id))) anchoredIds.add(p.id);
+    const isFixed = Boolean(p.mechanical?.fixed) || Boolean(extraAnchoredIds?.has(p.id));
+    if (isFixed && (component.has(p.id) || targetComponent.has(p.id))) anchoredIds.add(p.id);
   }
 
   if (anchoredIds.has(targetPart.id) && targetPart.groupId) {
@@ -455,10 +473,6 @@ export function solveConnectWithDOF(
   if (sourceConn && targetConn && AXIAL_KINDS.has(sourceConn.kind) && AXIAL_KINDS.has(targetConn.kind)) {
     goalLocalA.set(...(sourceConn.origin as Vec3));
     goalLocalB.set(...(targetConn.origin as Vec3));
-    // Full engagement of the shorter connector; an axle may stop up to a quarter stud short of it
-    const isAxle = sourceConn.kind === 'axle_shaft' || targetConn.kind === 'axle_shaft';
-    const flush = Math.abs(sourceConn.length - targetConn.length) / 2;
-    const reach = flush + (isAxle ? AXLE_SEATING_PLAY : 0);
     const worldOf = (local: THREE.Vector3, part: PartInstance) =>
       local
         .clone()
@@ -467,7 +481,24 @@ export function solveConnectWithDOF(
     const toTarget = worldOf(goalLocalB, targetPart)
       .sub(worldOf(goalLocalA, sourcePart))
       .dot(sourcePoint.worldAxis);
-    goalSlide = { min: -reach, max: reach, preferred: toTarget >= 0 ? flush : -flush };
+
+    if (alignOnly) {
+      // Aligning two holes (female-to-female): keep them coaxial & separated along the axis
+      // by at least the sum of their half-thicknesses so the parts never intersect.
+      const minSep = (sourceConn.length + targetConn.length) / 2;
+      const sign = toTarget >= 0 ? 1 : -1;
+      const sep = Math.max(minSep, Math.abs(toTarget));
+      goalSlide =
+        sign > 0
+          ? { min: minSep, max: 100, preferred: sep }
+          : { min: -100, max: -minSep, preferred: -sep };
+    } else {
+      // Full engagement of the shorter connector; an axle may stop up to a quarter stud short of it
+      const isAxle = sourceConn.kind === 'axle_shaft' || targetConn.kind === 'axle_shaft';
+      const flush = Math.abs(sourceConn.length - targetConn.length) / 2;
+      const reach = flush + (isAxle ? AXLE_SEATING_PLAY : 0);
+      goalSlide = { min: -reach, max: reach, preferred: toTarget >= 0 ? flush : -flush };
+    }
   }
 
   const solverMates = nonGearMates.filter((m) => restPoses.has(m.partAId) && restPoses.has(m.partBId));
@@ -507,7 +538,7 @@ export function solveConnectWithDOF(
     sourcePart.id < targetPart.id
       ? `${sourcePart.id}|${targetPart.id}`
       : `${targetPart.id}|${sourcePart.id}`;
-  const extraIgnored = new Set<string>([newGoalPair]);
+  const extraIgnored = new Set<string>(isPhysicalConnection ? [newGoalPair] : []);
   const updates: Array<{ id: string; position: Vec3; quaternion: Quat }> = [];
   for (const [id, pose] of poses) {
     if (anchoredIds.has(id)) continue;

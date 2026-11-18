@@ -40,12 +40,46 @@ export interface ConnectGoal {
   slide?: SlideLimit & { preferred?: number };
 }
 
-export interface ConnectSolveInput {
+export type RelativeGoal =
+  | {
+      kind: 'angle';
+      partAId: string;
+      localAxisA: THREE.Vector3;
+      partBId: string;
+      localAxisB: THREE.Vector3;
+      /** Desired angle between the two world axes in radians [0, PI]. */
+      targetAngleRad: number;
+    }
+  | {
+      kind: 'distance';
+      partAId: string;
+      localA: THREE.Vector3;
+      partBId: string;
+      localB: THREE.Vector3;
+      /** Desired distance between the two world points in studs. */
+      targetDistance: number;
+    }
+  | {
+      kind: 'coaxial';
+      partAId: string;
+      localA: THREE.Vector3;
+      localAxisA: THREE.Vector3;
+      partBId: string;
+      localB: THREE.Vector3;
+      localAxisB: THREE.Vector3;
+    }
+  | {
+      kind: 'pose';
+      partId: string;
+      targetPosition: THREE.Vector3;
+      targetQuaternion: THREE.Quaternion;
+    };
+
+export interface ConnectSolveBaseInput {
   /** Rest pose of every part taking part in the solve (anchored ones included). */
   restPoses: Map<string, RestPose>;
   /** Joint mates between those parts (gear meshes excluded). */
   mates: Mate[];
-  goal: ConnectGoal;
   anchoredIds: Set<string>;
   /** Parts made only of collinear pin ends: they ride with the part they sit in. */
   plainPinIds?: Set<string>;
@@ -55,6 +89,14 @@ export interface ConnectSolveInput {
   swingLimits?: Map<string, number>;
   /** Above this many moving bodies the dense solve is too slow; the caller should fall back. */
   maxBodies?: number;
+}
+
+export interface ConnectSolveInput extends ConnectSolveBaseInput {
+  goal: ConnectGoal;
+}
+
+export interface RelativeSolveInput extends ConnectSolveBaseInput {
+  goal: RelativeGoal;
 }
 
 export interface ConnectSolveResult {
@@ -75,6 +117,7 @@ const W_SWING_NEUTRAL = 0.5;
 const W_GOAL_DEPTH = 0.02;
 /** Among equally valid poses, the one closest to where the parts already are. */
 const W_STAY = 0.03;
+const W_DRAG = 0.25;
 const MAX_ROTATION_STEP = 0.35;
 const MAX_TRANSLATION_STEP = 1.5;
 
@@ -88,7 +131,7 @@ interface Body {
 }
 
 interface Constraint {
-  kind: Mate['joint'] | 'goal';
+  kind: Mate['joint'] | 'goal' | 'angle' | 'distance' | 'pose';
   a: Body;
   b: Body;
   /** Rest world anchors and axes carried by each body. */
@@ -108,6 +151,12 @@ interface Constraint {
   slideRest: number;
   friction: boolean;
   swingLimit?: number;
+  /** Target angle in radians [0, PI] for `kind === 'angle'`. */
+  targetAngleRad?: number;
+  /** Target distance in studs for `kind === 'distance'`. */
+  targetDistance?: number;
+  /** Target delta rotation for `kind === 'pose'`. */
+  targetDeltaRot?: THREE.Quaternion;
   rows: number;
 }
 
@@ -146,7 +195,7 @@ function coaxial(p1: THREE.Vector3, a1: THREE.Vector3, p2: THREE.Vector3, a2: TH
  * Groups parts that cannot move relative to each other: everything anchored, plain pins with the
  * part they sit in, and any two groups joined by pin/axle joints on two different axes.
  */
-function groupRigidBodies(input: ConnectSolveInput): UnionFind {
+function groupRigidBodies(input: ConnectSolveBaseInput): UnionFind {
   const uf = new UnionFind();
   const anchored = Array.from(input.anchoredIds).filter((id) => input.restPoses.has(id));
   for (let i = 1; i < anchored.length; i++) uf.union(anchored[0], anchored[i]);
@@ -213,16 +262,72 @@ function bodyPoint(b: Body, rest: THREE.Vector3, out: THREE.Vector3): THREE.Vect
 }
 
 /** Writes the weighted residual rows of one constraint; returns its unweighted joint separation. */
+const tmpQuatErr = new THREE.Quaternion();
+
 function evaluate(c: Constraint, softScale: number, out: Float64Array, offset: number): number {
-  bodyPoint(c.a, c.pA, tmpP);
-  bodyPoint(c.b, c.pB, tmpQ);
-  tmpD.subVectors(tmpQ, tmpP);
+  if (c.kind === 'pose') {
+    bodyPoint(c.a, c.pA, tmpP);
+    out[offset] = W_DRAG * (tmpP.x - c.pB.x);
+    out[offset + 1] = W_DRAG * (tmpP.y - c.pB.y);
+    out[offset + 2] = W_DRAG * (tmpP.z - c.pB.z);
+    if (c.targetDeltaRot) {
+      tmpQuatErr.copy(c.a.rot).invert().premultiply(c.targetDeltaRot);
+      const sin = Math.hypot(tmpQuatErr.x, tmpQuatErr.y, tmpQuatErr.z);
+      const scale =
+        sin > 1e-12
+          ? (2 * Math.atan2(sin, Math.abs(tmpQuatErr.w)) * Math.sign(tmpQuatErr.w || 1)) / sin
+          : 0;
+      out[offset + 3] = W_DRAG * 0.5 * tmpQuatErr.x * scale;
+      out[offset + 4] = W_DRAG * 0.5 * tmpQuatErr.y * scale;
+      out[offset + 5] = W_DRAG * 0.5 * tmpQuatErr.z * scale;
+    } else {
+      out[offset + 3] = 0;
+      out[offset + 4] = 0;
+      out[offset + 5] = 0;
+    }
+    return 0;
+  }
+
   tmpAxA.copy(c.axA).applyQuaternion(c.a.rot);
   tmpAxB.copy(c.axB).applyQuaternion(c.b.rot);
   tmpU.copy(c.uA).applyQuaternion(c.a.rot);
   tmpV.copy(c.vA).applyQuaternion(c.a.rot);
 
   let k = offset;
+
+  if (c.kind === 'angle') {
+    const target = c.targetAngleRad ?? 0;
+    const su = tmpAxB.dot(tmpU);
+    const sv = tmpAxB.dot(tmpV);
+    const dot = Math.max(-1, Math.min(1, tmpAxA.dot(tmpAxB)));
+    if (target <= 1e-4) {
+      out[k++] = W_HARD * 0.5 * su;
+      out[k++] = W_HARD * 0.5 * sv;
+      out[k++] = dot < 0 ? W_HARD * 0.5 * (1 - dot) : 0;
+      return 0.5 * Math.atan2(Math.hypot(su, sv), dot);
+    }
+    if (target >= Math.PI - 1e-4) {
+      out[k++] = W_HARD * 0.5 * su;
+      out[k++] = W_HARD * 0.5 * sv;
+      out[k++] = dot > 0 ? W_HARD * 0.5 * (1 + dot) : 0;
+      return 0.5 * Math.abs(Math.PI - Math.atan2(Math.hypot(su, sv), dot));
+    }
+    const angle = Math.atan2(Math.hypot(su, sv), dot);
+    const err = angle - target;
+    out[k++] = W_HARD * 0.5 * err;
+    return 0.5 * Math.abs(err);
+  }
+
+  bodyPoint(c.a, c.pA, tmpP);
+  bodyPoint(c.b, c.pB, tmpQ);
+  tmpD.subVectors(tmpQ, tmpP);
+
+  if (c.kind === 'distance') {
+    const err = tmpD.length() - (c.targetDistance ?? 0);
+    out[k++] = W_HARD * err;
+    return Math.abs(err);
+  }
+
   let separation: number;
 
   if (c.sliding) {
@@ -284,6 +389,12 @@ function evaluateStay(b: Body, softScale: number, out: Float64Array, offset: num
 }
 
 function rowsOf(c: Omit<Constraint, 'rows'>): number {
+  if (c.kind === 'angle') {
+    const target = c.targetAngleRad ?? 0;
+    return target <= 1e-4 || target >= Math.PI - 1e-4 ? 3 : 1;
+  }
+  if (c.kind === 'distance') return 1;
+  if (c.kind === 'pose') return 6;
   return (c.sliding ? 4 : 3) + (c.alignAxes ? 2 : 0) + (c.lockRoll ? 1 : 0) + (c.swingLimit !== undefined ? 3 : 0);
 }
 
@@ -336,7 +447,153 @@ function applyStep(b: Body, x: Float64Array, scale: number): void {
  * `maxBodies` (the caller then uses its own fallback).
  */
 export function solveConnectGoal(input: ConnectSolveInput): ConnectSolveResult | null {
-  const { restPoses, goal } = input;
+  return solveWithGoal(input, (bodyOf) => {
+    const { goal, restPoses } = input;
+    const goalA = bodyOf(goal.partAId);
+    const goalB = bodyOf(goal.partBId);
+    if (!goalA || !goalB) return null;
+    const rA = restPoses.get(goal.partAId)!;
+    const rB = restPoses.get(goal.partBId)!;
+    const qA = new THREE.Quaternion(...rA.quaternion);
+    const qB = new THREE.Quaternion(...rB.quaternion);
+    const axA = goal.localAxisA.clone().applyQuaternion(qA).normalize();
+    const u = perpendicularTo(axA);
+    return {
+      kind: 'goal',
+      a: goalA,
+      b: goalB,
+      pA: goal.localA.clone().applyQuaternion(qA).add(new THREE.Vector3(...rA.position)),
+      pB: goal.localB.clone().applyQuaternion(qB).add(new THREE.Vector3(...rB.position)),
+      axA,
+      axB: goal.localAxisB.clone().applyQuaternion(qB).normalize(),
+      uA: u,
+      vA: new THREE.Vector3().crossVectors(axA, u),
+      uB: u.clone(),
+      alignAxes: goal.alignAxes,
+      lockRoll: false,
+      sliding: Boolean(goal.slide) && goal.alignAxes,
+      slide: goal.slide,
+      slideRest: goal.slide?.preferred ?? 0,
+      friction: goal.slide?.preferred !== undefined,
+      swingLimit: undefined,
+    };
+  });
+}
+
+/**
+ * Solves a relative geometric constraint (angle, distance, or coaxial) between two parts
+ * while keeping all existing joints assembled and anchored parts stationary.
+ */
+export function solveRelativeGoal(input: RelativeSolveInput): ConnectSolveResult | null {
+  return solveWithGoal(input, (bodyOf) => {
+    const { goal, restPoses } = input;
+
+    if (goal.kind === 'pose') {
+      const body = bodyOf(goal.partId);
+      if (!body || body.slot < 0) return null;
+      const r = restPoses.get(goal.partId)!;
+      const qRest = new THREE.Quaternion(...r.quaternion);
+      const targetDeltaRot = goal.targetQuaternion.clone().multiply(qRest.clone().invert()).normalize();
+      return {
+        kind: 'pose',
+        a: body,
+        b: body,
+        pA: new THREE.Vector3(...r.position),
+        pB: goal.targetPosition.clone(),
+        axA: new THREE.Vector3(1, 0, 0),
+        axB: new THREE.Vector3(1, 0, 0),
+        uA: new THREE.Vector3(0, 1, 0),
+        vA: new THREE.Vector3(0, 0, 1),
+        uB: new THREE.Vector3(0, 1, 0),
+        alignAxes: false,
+        lockRoll: false,
+        sliding: false,
+        slideRest: 0,
+        friction: false,
+        targetDeltaRot,
+      };
+    }
+
+    const goalA = bodyOf(goal.partAId);
+    const goalB = bodyOf(goal.partBId);
+    if (!goalA || !goalB || goalA === goalB) return null;
+    const rA = restPoses.get(goal.partAId)!;
+    const rB = restPoses.get(goal.partBId)!;
+    const qA = new THREE.Quaternion(...rA.quaternion);
+    const qB = new THREE.Quaternion(...rB.quaternion);
+
+    if (goal.kind === 'angle') {
+      const axA = goal.localAxisA.clone().applyQuaternion(qA).normalize();
+      const u = perpendicularTo(axA);
+      return {
+        kind: 'angle',
+        a: goalA,
+        b: goalB,
+        pA: new THREE.Vector3(),
+        pB: new THREE.Vector3(),
+        axA,
+        axB: goal.localAxisB.clone().applyQuaternion(qB).normalize(),
+        uA: u,
+        vA: new THREE.Vector3().crossVectors(axA, u),
+        uB: u.clone(),
+        alignAxes: false,
+        lockRoll: false,
+        sliding: false,
+        slideRest: 0,
+        friction: false,
+        targetAngleRad: Math.max(0, Math.min(Math.PI, goal.targetAngleRad)),
+      };
+    }
+
+    if (goal.kind === 'distance') {
+      return {
+        kind: 'distance',
+        a: goalA,
+        b: goalB,
+        pA: goal.localA.clone().applyQuaternion(qA).add(new THREE.Vector3(...rA.position)),
+        pB: goal.localB.clone().applyQuaternion(qB).add(new THREE.Vector3(...rB.position)),
+        axA: new THREE.Vector3(1, 0, 0),
+        axB: new THREE.Vector3(1, 0, 0),
+        uA: new THREE.Vector3(0, 1, 0),
+        vA: new THREE.Vector3(0, 0, 1),
+        uB: new THREE.Vector3(0, 1, 0),
+        alignAxes: false,
+        lockRoll: false,
+        sliding: false,
+        slideRest: 0,
+        friction: false,
+        targetDistance: Math.max(0, goal.targetDistance),
+      };
+    }
+
+    // coaxial
+    const axA = goal.localAxisA.clone().applyQuaternion(qA).normalize();
+    const u = perpendicularTo(axA);
+    return {
+      kind: 'goal',
+      a: goalA,
+      b: goalB,
+      pA: goal.localA.clone().applyQuaternion(qA).add(new THREE.Vector3(...rA.position)),
+      pB: goal.localB.clone().applyQuaternion(qB).add(new THREE.Vector3(...rB.position)),
+      axA,
+      axB: goal.localAxisB.clone().applyQuaternion(qB).normalize(),
+      uA: u,
+      vA: new THREE.Vector3().crossVectors(axA, u),
+      uB: u.clone(),
+      alignAxes: true,
+      lockRoll: false,
+      sliding: true,
+      slideRest: 0,
+      friction: false,
+    };
+  });
+}
+
+function solveWithGoal(
+  input: ConnectSolveBaseInput,
+  buildGoal: (bodyOf: (id: string) => Body | undefined) => Omit<Constraint, 'rows'> | null
+): ConnectSolveResult | null {
+  const { restPoses } = input;
   const uf = groupRigidBodies(input);
 
   // ── Bodies ────────────────────────────────────────────────────────────────────────────
@@ -409,36 +666,9 @@ export function solveConnectGoal(input: ConnectSolveInput): ConnectSolveResult |
     });
   }
 
-  const goalA = bodyOf(goal.partAId);
-  const goalB = bodyOf(goal.partBId);
-  if (!goalA || !goalB) return null;
-  {
-    const rA = restPoses.get(goal.partAId)!;
-    const rB = restPoses.get(goal.partBId)!;
-    const qA = new THREE.Quaternion(...rA.quaternion);
-    const qB = new THREE.Quaternion(...rB.quaternion);
-    const axA = goal.localAxisA.clone().applyQuaternion(qA).normalize();
-    const u = perpendicularTo(axA);
-    push({
-      kind: 'goal',
-      a: goalA,
-      b: goalB,
-      pA: goal.localA.clone().applyQuaternion(qA).add(new THREE.Vector3(...rA.position)),
-      pB: goal.localB.clone().applyQuaternion(qB).add(new THREE.Vector3(...rB.position)),
-      axA,
-      axB: goal.localAxisB.clone().applyQuaternion(qB).normalize(),
-      uA: u,
-      vA: new THREE.Vector3().crossVectors(axA, u),
-      uB: u.clone(),
-      alignAxes: goal.alignAxes,
-      lockRoll: false,
-      sliding: Boolean(goal.slide) && goal.alignAxes,
-      slide: goal.slide,
-      slideRest: goal.slide?.preferred ?? 0,
-      friction: goal.slide?.preferred !== undefined,
-      swingLimit: undefined,
-    });
-  }
+  const builtGoal = buildGoal(bodyOf);
+  if (!builtGoal) return null;
+  push(builtGoal);
 
   const offsets: number[] = [];
   let m = 0;

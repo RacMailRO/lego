@@ -13,6 +13,7 @@ dist-ssr
 *.local
 public/ldraw/
 modele/
+*.mp4
 
 # Editor directories and files
 .vscode/*

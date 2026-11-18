@@ -166,7 +166,21 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
     }
 
     if (instancedEdgeGeo && edgeColors) {
-      instancedEdgeGeo.setAttribute('instanceMatrix', mesh.instanceMatrix);
+      const existingMatrixAttr = instancedEdgeGeo.getAttribute('instanceMatrix') as
+        | THREE.InstancedBufferAttribute
+        | undefined;
+      if (existingMatrixAttr && existingMatrixAttr.array.length === mesh.instanceMatrix.array.length) {
+        (existingMatrixAttr.array as Float32Array).set(mesh.instanceMatrix.array);
+        existingMatrixAttr.needsUpdate = true;
+      } else {
+        const copy = new THREE.InstancedBufferAttribute(
+          new Float32Array(mesh.instanceMatrix.array),
+          16
+        );
+        copy.setUsage(THREE.DynamicDrawUsage);
+        copy.needsUpdate = true;
+        instancedEdgeGeo.setAttribute('instanceMatrix', copy);
+      }
       instancedEdgeGeo.setAttribute(
         'instanceEdgeColor',
         new THREE.InstancedBufferAttribute(edgeColors, 4)
@@ -180,7 +194,7 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
     if (editorMode === 'preview') return;
     e.stopPropagation();
-    if (e.delta > 5 || activeTool === 'connect') return;
+    if (e.delta > 5) return;
     if (activeTool === 'measure') {
       addMeasurePoint([e.point.x, e.point.y, e.point.z]);
       return;
@@ -332,6 +346,7 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
       {showEdges && instancedEdgeGeo && (
         <lineSegments
           ref={linesRef}
+          key={`${partId}:edges:${instances.length}`}
           geometry={instancedEdgeGeo}
           material={edgeMaterial}
           frustumCulled={false}

@@ -7,6 +7,7 @@ import {
   buildRackPinionDemoProject,
   buildSliderCrankDemoProject,
   CLASSIC_507_MECHANISMS,
+  create507DifferentialProject,
 } from './movements507Demo';
 import { analyzeSceneMobility } from './sceneMobility';
 import { composePreviewPoses, getAssemblyModes } from './kinematicSolver';
@@ -217,8 +218,8 @@ describe('507 Mechanical Movements demo models', () => {
     }
   });
 
-  it('All 12 mechanisms in CLASSIC_507_MECHANISMS simulate with dof >= 1 and 0 rest overlaps', () => {
-    expect(CLASSIC_507_MECHANISMS).toHaveLength(12);
+  it('All 13 mechanisms in CLASSIC_507_MECHANISMS simulate with dof >= 1 and 0 rest overlaps', () => {
+    expect(CLASSIC_507_MECHANISMS).toHaveLength(13);
     for (const item of CLASSIC_507_MECHANISMS) {
       const project = item.build();
       preloadNodeProjectGeometries(project.scene.parts);
@@ -313,5 +314,43 @@ describe('507 Mechanical Movements demo models', () => {
     const printedMirrored = getCachedLDrawPrintedGeometry('test_direct_part__mirror_x');
     expect(printedMirrored).toBeDefined();
     expect(printedMirrored!.getAttribute('position').count).toBe(3);
+  });
+
+  it('Differential (62821): detects 20T->28T and internal 12T bevel gear mates and rotates output axles from Motor M', () => {
+    const project = create507DifferentialProject();
+    const report = analyzeSceneMobility(project.scene.parts);
+    const ctx = buildCollisionContext(project.scene.parts, report.mates, { checkRestOverlaps: true });
+    expect(ctx.restOverlaps.size).toBe(0);
+
+    const gearMates = report.mates.filter((m) => m.joint === 'gear');
+    const hasInputToHousing = gearMates.some(
+      (m) =>
+        (m.partAId === 'diff-gear-in' && m.partBId === 'diff-housing') ||
+        (m.partBId === 'diff-gear-in' && m.partAId === 'diff-housing')
+    );
+    expect(hasInputToHousing).toBe(true);
+
+    const spiderToLeft = gearMates.some(
+      (m) =>
+        (m.partAId === 'diff-spider' && m.partBId === 'diff-bevel-l') ||
+        (m.partBId === 'diff-spider' && m.partAId === 'diff-bevel-l')
+    );
+    const spiderToRight = gearMates.some(
+      (m) =>
+        (m.partAId === 'diff-spider' && m.partBId === 'diff-bevel-r') ||
+        (m.partBId === 'diff-spider' && m.partAId === 'diff-bevel-r')
+    );
+    expect(spiderToLeft).toBe(true);
+    expect(spiderToRight).toBe(true);
+
+    const modes = report.analysis.assemblies.flatMap(getAssemblyModes);
+    const driveMode = modes.find((m) => m.members.some((r) => r.partId === 'diff-gear-in'));
+    expect(driveMode).toBeDefined();
+
+    const gearInMember = driveMode!.members.find((r) => r.partId === 'diff-gear-in');
+    const housingMember = driveMode!.members.find((r) => r.partId === 'diff-housing');
+    expect(gearInMember).toBeDefined();
+    expect(housingMember).toBeDefined();
+    expect(Math.abs(housingMember!.ratio / gearInMember!.ratio)).toBeCloseTo(20 / 28, 2);
   });
 });

@@ -15,9 +15,11 @@ import type {
   Vec3,
 } from '../core/types';
 import { yieldFrame } from '../core/yieldFrame';
-import { getPartDefinition } from '../parts/library';
+import { ensureLDrawPartRegistered, getPartDefinition } from '../parts/library';
+import { mirrorPartQuaternion, pickLocalMirrorAxis } from '../parts/mirrorAxis';
 import { getPartWorldBounds } from '../parts/partBounds';
 import { getCachedLDrawGeometry, loadLDrawPartGeometry } from '../ldraw/ldrawLoader';
+import { splitShockAbsorbersInScene } from '../snap/universalJointSplit';
 import { composePreviewPoses, getAssemblyModes, type RestPose } from '../simulation/kinematicSolver';
 import { analyzeMechanisms, type MechanismAnalysis } from '../simulation/mechanismGraph';
 import {
@@ -116,6 +118,10 @@ export interface StudioState {
   showEdges: boolean;
   /** Debug overlay: draw the physical connectors of the selected parts */
   showConnectors: boolean;
+  /** Temporary fixed/anchored part IDs for Connect & Align mode */
+  alignPinnedIds: string[];
+  /** Optional 3D gizmo mode inside Connect & Align tool for constrained dragging */
+  connectGizmoMode: 'off' | 'move' | 'rotate';
   viewportTheme: 'dark' | 'light';
   renderStyle: 'matte' | 'clay' | 'glossy';
   buildStepsOpen: boolean;
@@ -149,6 +155,11 @@ export interface StudioState {
   setPartSearchOpen: (open: boolean) => void;
   setIsolatedAssemblyId: (id: string | null) => void;
   setActiveTool: (tool: ToolMode) => void;
+  setConnectGizmoMode: (mode: 'off' | 'move' | 'rotate') => void;
+  toggleAlignPin: (partIds: string[]) => void;
+  removeAlignPin: (partId: string) => void;
+  clearAlignPins: () => void;
+  markDirty: () => void;
   applyKinematicTransforms: (
     updates: Array<{ id: string; position: Vec3; quaternion: Quat }>
   ) => void;
@@ -346,6 +357,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   activePivotConnectionId: null,
   showEdges: true,
   showConnectors: false,
+  alignPinnedIds: [],
+  connectGizmoMode: 'off',
   viewportTheme: 'dark',
   renderStyle: 'matte',
   buildStepsOpen: false,
@@ -641,7 +654,60 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setInspectedIssue: (issue) => set({ inspectedIssue: issue }),
   setProblemsPanelOpen: (open) => set({ problemsPanelOpen: open }),
   setPartSearchOpen: (open) => set({ partSearchOpen: open }),
-  setActiveTool: (tool) => set({ activeTool: tool, measurePoints: [] }),
+  setActiveTool: (tool) =>
+    set((s) => {
+      const split =
+        tool === 'connect'
+          ? splitShockAbsorbersInScene(s.parts, s.connections, s.selectedIds, s.alignPinnedIds)
+          : null;
+      return {
+        activeTool: tool,
+        measurePoints: [],
+        connectGizmoMode: tool === 'connect' ? s.connectGizmoMode : 'off',
+        ...(split?.changed
+          ? {
+              parts: split.parts,
+              connections: split.connections,
+              selectedIds: split.selectedIds,
+              alignPinnedIds: split.alignPinnedIds,
+            }
+          : {}),
+      };
+    }),
+  setConnectGizmoMode: (mode) =>
+    set((s) => {
+      const split =
+        mode !== 'off'
+          ? splitShockAbsorbersInScene(s.parts, s.connections, s.selectedIds, s.alignPinnedIds)
+          : null;
+      return {
+        connectGizmoMode: mode,
+        ...(split?.changed
+          ? {
+              parts: split.parts,
+              connections: split.connections,
+              selectedIds: split.selectedIds,
+              alignPinnedIds: split.alignPinnedIds,
+            }
+          : {}),
+      };
+    }),
+  toggleAlignPin: (partIds) =>
+    set((s) => {
+      if (partIds.length === 0) return s;
+      const current = new Set(s.alignPinnedIds);
+      const allPinned = partIds.every((id) => current.has(id));
+      if (allPinned) {
+        for (const id of partIds) current.delete(id);
+      } else {
+        for (const id of partIds) current.add(id);
+      }
+      return { alignPinnedIds: Array.from(current) };
+    }),
+  removeAlignPin: (partId) =>
+    set((s) => ({ alignPinnedIds: s.alignPinnedIds.filter((id) => id !== partId) })),
+  clearAlignPins: () => set({ alignPinnedIds: [] }),
+  markDirty: () => set({ isDirty: true }),
   applyKinematicTransforms: (updates) =>
     set((s) => {
       if (updates.length === 0) return s;
@@ -1681,13 +1747,6 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
     const planeCoord = maxVal + 1.0;
 
-    // Reflection vector
-    const signVec = new THREE.Vector3(
-      axis === 'x' ? -1 : 1,
-      axis === 'y' ? -1 : 1,
-      axis === 'z' ? -1 : 1
-    );
-
     const idMap = new Map<string, string>();
     const groupMap = new Map<string, string>();
     for (const p of selectedParts) idMap.set(p.id, crypto.randomUUID());
@@ -1696,36 +1755,23 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const sourceGroups = s.groups.filter((g) => groupIds.has(g.id));
     for (const g of sourceGroups) groupMap.set(g.id, crypto.randomUUID());
 
+    const flipAxisByPartId = new Map<string, 0 | 1 | 2>();
     const mirroredParts: PartInstance[] = selectedParts.map((p) => {
       const pos: Vec3 = [...p.position];
       pos[axisIdx] = 2 * planeCoord - pos[axisIdx];
 
-      // Reflect basis vectors of part rotation matrix, then negate one axis to preserve det = +1
-      const rotMat = new THREE.Matrix4().makeRotationFromQuaternion(
-        new THREE.Quaternion(...p.quaternion)
-      );
-      const bx = new THREE.Vector3();
-      const by = new THREE.Vector3();
-      const bz = new THREE.Vector3();
-      rotMat.extractBasis(bx, by, bz);
-
-      bx.multiply(signVec);
-      by.multiply(signVec);
-      bz.multiply(signVec);
-      if (axis === 'z') {
-        bx.negate();
-      } else {
-        bz.negate();
+      let flipAxis = flipAxisByPartId.get(p.partId);
+      if (flipAxis === undefined) {
+        flipAxis = pickLocalMirrorAxis(p.partId, axis);
+        flipAxisByPartId.set(p.partId, flipAxis);
       }
-
-      const mirroredMat = new THREE.Matrix4().makeBasis(bx, by, bz);
-      const mirroredQuat = new THREE.Quaternion().setFromRotationMatrix(mirroredMat).normalize();
+      const mirroredQuat = mirrorPartQuaternion(p.quaternion, axis, flipAxis);
 
       return {
         ...p,
         id: idMap.get(p.id)!,
         position: pos,
-        quaternion: [mirroredQuat.x, mirroredQuat.y, mirroredQuat.z, mirroredQuat.w],
+        quaternion: mirroredQuat,
         groupId: p.groupId ? groupMap.get(p.groupId) ?? null : null,
         lockedAxes: { ...p.lockedAxes },
       };
@@ -1857,6 +1903,11 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   loadProject: (project) => {
+    for (const p of project.scene.parts) {
+      if (p.partId.startsWith('ldraw-')) {
+        ensureLDrawPartRegistered(p.partId.slice(6));
+      }
+    }
     set({
       projectId: project.id,
       projectName: project.name,

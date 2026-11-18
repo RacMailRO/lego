@@ -186,5 +186,63 @@
     "add": [
       { "kind": "ball_stud", "origin": [0, 0, 0], "axis": [0, 0, -1], "length": 0, "radius": 0.3 }
     ]
+  },
+  "4255": {
+    "note": "Technic Shock Absorber 6.5L Cylinder: upper pin hole at origin and vertical slider_bore for piston rod 4254.",
+    "add": [
+      { "kind": "pin_hole", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 1 },
+      { "kind": "slider_bore", "origin": [0, -1.5, 0], "axis": [0, 1, 0], "length": 3.0 }
+    ]
+  },
+  "4254": {
+    "note": "Technic Shock Absorber 6.5L Piston Rod: lower pin hole at origin and vertical slider shaft engaging cylinder 4255.",
+    "add": [
+      { "kind": "pin_hole", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 1 },
+      { "kind": "slider", "origin": [0, 3.0, 0], "axis": [0, 1, 0], "length": 3.5 }
+    ]
+  },
+  "22977": {
+    "note": "Spring for Technic Shock Absorber 6.5L Extra Stiff: rides on cylinder 4255 slider_bore.",
+    "add": [
+      { "kind": "slider", "origin": [0, 0, 0], "axis": [0, 1, 0], "length": 2.0 }
+    ]
+  },
+  "41837": {
+    "note": "Spring for Technic Shock Absorber 6.5L Soft: rides on cylinder 4255 slider_bore.",
+    "add": [
+      { "kind": "slider", "origin": [0, 0, 0], "axis": [0, 1, 0], "length": 2.0 }
+    ]
+  },
+  "70038": {
+    "note": "Spring for Technic Shock Absorber 6.5L: rides on cylinder 4255 slider_bore.",
+    "add": [
+      { "kind": "slider", "origin": [0, 0, 0], "axis": [0, 1, 0], "length": 2.0 }
+    ]
+  },
+  "71953": {
+    "note": "Spring for Technic Shock Absorber 6.5L Stiff: rides on cylinder 4255 slider_bore.",
+    "add": [
+      { "kind": "slider", "origin": [0, 0, 0], "axis": [0, 1, 0], "length": 2.0 }
+    ]
+  },
+  "90026": {
+    "note": "Spring for Technic Shock Absorber 6.5L Soft (Tight Coils): rides on cylinder 4255 slider_bore.",
+    "add": [
+      { "kind": "slider", "origin": [0, 0, 0], "axis": [0, 1, 0], "length": 2.0 }
+    ]
+  },
+  "90033": {
+    "note": "Spring for Technic Shock Absorber 6.5L Stiff (Tight Coils): rides on cylinder 4255 slider_bore.",
+    "add": [
+      { "kind": "slider", "origin": [0, 0, 0], "axis": [0, 1, 0], "length": 2.0 }
+    ]
+  },
+  "62821": {
+    "note": "Technic Differential with One Gear 28 Tooth Bevel: central spider pin (pin_male) and inner side-gear seats (pin_hole).",
+    "add": [
+      { "kind": "pin_male", "origin": [0, 0.75, 0], "axis": [0, -1, 0], "length": 0.5, "friction": false },
+      { "kind": "pin_hole", "origin": [0, 0, -0.525], "axis": [0, 0, 1], "length": 0.35 },
+      { "kind": "pin_hole", "origin": [0, 0, 0.525], "axis": [0, 0, 1], "length": 0.35 }
+    ]
   }
 }

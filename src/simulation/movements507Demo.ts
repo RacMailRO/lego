@@ -251,6 +251,51 @@ export function buildSliderCrankDemoProject(): ProjectData {
 }
 
 /**
+ * Diferențial cu 3 roți conice 12T (6589) antrenat de un Motor M printr-o roată conică dublă 20T (32269).
+ */
+export function create507DifferentialProject(): ProjectData {
+  const qId: [number, number, number, number] = [0, 0, 0, 1];
+  const qAxleY = qEuler(0, 0, Math.PI / 2);
+  const qAxleZ = qEuler(0, Math.PI / 2, 0);
+  const qBeamZ = qEuler(0, Math.PI / 2, Math.PI / 2);
+  const qGearY = qEuler(Math.PI / 2, 0, 0);
+  const qGearNegZ = qEuler(Math.PI, 0, 0);
+  const TAN = '#E4CD9E';
+
+  const parts: PartInstance[] = [
+    // Cadru fix: două grinzi 5M pe X cu găuri pe Z la z = -2 și z = +2, plus traversă pentru axul motorului
+    makePart('diff-beam-l', 'ldraw-32316', 'Cadru Stânga (5M)', BLK, [0, 3.0, -2.0], qBeamZ, { fixed: true }),
+    makePart('diff-beam-r', 'ldraw-32316', 'Cadru Dreapta (5M)', BLK, [0, 3.0, 2.0], qBeamZ, { fixed: true }),
+    makePart('diff-support-in', 'ldraw-32523', 'Suport Intrare (3M)', YEL, [0, 0.5, 0.3], qId, { fixed: true }),
+
+    // Motor M pe axa Y, antrenând axul de intrare și roata 20T (32269)
+    makePart('diff-motor', 'motor-m', 'Motor M (60 RPM)', DBG, [0, -3.85, 0.3], qAxleY, {
+      fixed: true,
+      rpm: 60,
+      direction: 1,
+    }),
+    makePart('diff-axle-in', 'ldraw-3705', 'Ax Intrare (4M)', BLK, [0, -0.75, 0.3], qAxleY),
+    makePart('diff-gear-in', 'ldraw-32269', 'Roată Conică Dublă 20T', BLU, [0, 1.5, 0.3], qGearY),
+
+    // Carcasă diferențial 28T (62821) centrată la (0, 3, 0)
+    makePart('diff-housing', 'ldraw-62821', 'Diferențial 28T (62821)', LBG, [0, 3.0, 0], qId),
+
+    // Cele 3 roți conice interioare 12T (6589): satelit sus + planetare stânga/dreapta
+    makePart('diff-spider', 'ldraw-6589', 'Roată Satelit 12T', TAN, [0, 3.36, 0], qGearY),
+    makePart('diff-bevel-l', 'ldraw-6589', 'Roată Planetară Stânga 12T', TAN, [0, 3.0, -0.325], qId),
+    makePart('diff-bevel-r', 'ldraw-6589', 'Roată Planetară Dreapta 12T', TAN, [0, 3.0, 0.325], qGearNegZ),
+
+    // Arborii de ieșire stânga / dreapta cu indicatoare de rotație
+    makePart('diff-axle-l', 'ldraw-3705', 'Ax Ieșire Stânga (4M)', BLK, [0, 3.0, -2.4], qAxleZ),
+    makePart('diff-axle-r', 'ldraw-3705', 'Ax Ieșire Dreapta (4M)', BLK, [0, 3.0, 2.4], qAxleZ),
+    makePart('diff-ind-l', 'ldraw-32072', 'Indicator Ieșire Stânga', YEL, [0, 3.0, -3.5], qId),
+    makePart('diff-ind-r', 'ldraw-32072', 'Indicator Ieșire Dreapta', YEL, [0, 3.0, 3.5], qId),
+  ];
+
+  return wrapProject('builtin-507-differential', 'Diferențial 28T cu Motor', parts);
+}
+
+/**
  * 507 Movements #7: Transmisie Conică la 90° (Bevel Gears 12T ↔ 20T, raport 5:3).
  */
 export function create507BevelGearProject(): ProjectData {
@@ -446,6 +491,13 @@ export const CLASSIC_507_MECHANISMS: Classic507CatalogItem[] = [
     subfolder: 'Angrenaje & Reductoare',
     description: 'Mișcarea #27: transmisie în două trepte (8T↔24T × 8T↔24T) cu raport total de reducere 1:9 pe un arbore intermediar comun.',
     build: create507CompoundGearProject,
+  },
+  {
+    id: 'builtin-507-differential',
+    name: 'Diferențial 28T cu Motor (62821)',
+    subfolder: 'Angrenaje & Reductoare',
+    description: 'Diferențial complet (62821) cu 3 roți conice 12T (6589) antrenat la 90° de o roată 20T (32269) și Motor M, cu doi arbori de ieșire.',
+    build: create507DifferentialProject,
   },
   {
     id: 'builtin-507-chain',

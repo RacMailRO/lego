@@ -53,17 +53,21 @@ export const ConnectToolOverlay: React.FC = () => {
   const { camera, gl } = useThree();
   const editorMode = useStudioStore((s) => s.editorMode);
   const activeTool = useStudioStore((s) => s.activeTool);
+  const connectGizmoMode = useStudioStore((s) => s.connectGizmoMode);
   const parts = useStudioStore((s) => s.parts);
   const selectedIds = useStudioStore((s) => s.selectedIds);
   const hoveredId = useStudioStore((s) => s.hoveredId);
+  const alignPinnedIds = useStudioStore((s) => s.alignPinnedIds);
   const applySolvedConnectTransforms = useStudioStore((s) => s.applySolvedConnectTransforms);
+
+  const extraAnchoredSet = useMemo(() => new Set(alignPinnedIds), [alignPinnedIds]);
 
   const [sourceAnchor, setSourceAnchor] = useState<SourceAnchor | null>(null);
   const [hoveredPointId, setHoveredPointId] = useState<string | null>(null);
   const [pinnedPartId, setPinnedPartId] = useState<string | null>(null);
   const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
 
-  const isEnabled = editorMode === 'edit' && activeTool === 'connect';
+  const isEnabled = editorMode === 'edit' && activeTool === 'connect' && connectGizmoMode === 'off';
 
   const activeSource = useMemo(() => {
     if (!isEnabled || !sourceAnchor) return null;
@@ -171,11 +175,12 @@ export const ConnectToolOverlay: React.FC = () => {
       split.sourcePoint,
       split.targetPart,
       split.targetPoint,
-      activeSource.movingPartIds
+      activeSource.movingPartIds,
+      extraAnchoredSet
     );
     if (!solved) return null;
     return { ...solved, splitParts: split.parts };
-  }, [activeSource, hoveredPoint, parts]);
+  }, [activeSource, hoveredPoint, parts, extraAnchoredSet]);
 
   const ghostMovingTransforms = useMemo(() => {
     if (!alignmentPreview) return [];
@@ -270,7 +275,8 @@ export const ConnectToolOverlay: React.FC = () => {
         split.sourcePoint,
         split.targetPart,
         split.targetPoint,
-        activeSource.movingPartIds
+        activeSource.movingPartIds,
+        extraAnchoredSet
       );
       if (!solved) {
         console.warn('[DOF-Connect] solveConnectWithDOF returned null');
@@ -309,6 +315,7 @@ export const ConnectToolOverlay: React.FC = () => {
     activeSource,
     parts,
     selectedIds,
+    extraAnchoredSet,
     applySolvedConnectTransforms,
   ]);
 

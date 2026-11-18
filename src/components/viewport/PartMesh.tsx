@@ -35,7 +35,7 @@ export const PartMesh: React.FC<PartMeshProps> = React.memo(({ instance }) => {
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
-    if (e.delta > 5 || activeTool === 'connect') return;
+    if (e.delta > 5) return;
     if (activeTool === 'measure') {
       addMeasurePoint([e.point.x, e.point.y, e.point.z]);
       return;

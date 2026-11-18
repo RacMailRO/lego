@@ -21,6 +21,7 @@ import { getPartDefinition } from '../../parts/library';
 import { useStudioStore } from '../../store/useStudioStore';
 import type { GroupInstance, Quat, Vec3 } from '../../core/types';
 import { MechanismMapPanel } from '../viewport/MechanismMapPanel';
+import { ConnectAlignPanel } from '../viewport/ConnectAlignPanel';
 import { ProblemsPanel } from './ProblemsPanel';
 
 export const InspectorPanel: React.FC = () => {
@@ -30,6 +31,7 @@ export const InspectorPanel: React.FC = () => {
   const selectedIds = useStudioStore((s) => s.selectedIds);
   const hiddenPartIds = useStudioStore((s) => s.hiddenPartIds);
   const editorMode = useStudioStore((s) => s.editorMode);
+  const activeTool = useStudioStore((s) => s.activeTool);
   const previewSession = useStudioStore((s) => s.previewSession);
   const problemsPanelOpen = useStudioStore((s) => s.problemsPanelOpen);
 
@@ -695,6 +697,7 @@ export const InspectorPanel: React.FC = () => {
       </div>
 
       {problemsPanelOpen && <ProblemsPanel />}
+      {editorMode === 'edit' && activeTool === 'connect' && <ConnectAlignPanel />}
       {editorMode === 'preview' && previewSession?.analysis && (
         <MechanismMapPanel analysis={previewSession.analysis} />
       )}

@@ -273,7 +273,12 @@ for (const p of PARTS_LIBRARY) {
 }
 
 export function getPartDefinition(partId: string): PartDefinition | undefined {
-  return partsMap.get(partId);
+  const existing = partsMap.get(partId);
+  if (existing) return existing;
+  if (partId.startsWith('ldraw-')) {
+    return ensureLDrawPartRegistered(partId.slice(6));
+  }
+  return undefined;
 }
 
 export function ensureLDrawPartRegistered(ldrawId: string): PartDefinition {

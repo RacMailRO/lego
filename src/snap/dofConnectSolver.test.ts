@@ -239,4 +239,46 @@ describe('dofConnectSolver + universalJointSplit', () => {
     expect(uprightT).toBeUndefined();
     expect(twinT).toBeUndefined();
   });
+
+  it('aligns two pin_holes coaxially without overlapping the two parts', () => {
+    const qPinY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+    const pinQuatY: [number, number, number, number] = [qPinY.x, qPinY.y, qPinY.z, qPinY.w];
+
+    const beamA = makePart('beamA', 'ldraw-32524', [0, 0, 0]);
+    // BeamB stacked 1 stud above in Y, rotated 30° around Y at the pin (z=0)
+    const qStart = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.52);
+    const beamB = makePart('beamB', 'ldraw-32524', [0, 1, 0], [qStart.x, qStart.y, qStart.z, qStart.w]);
+    const pin = makePart('pin', 'ldraw-2780', [0, 0.5, 0], pinQuatY);
+
+    const parts = [beamA, beamB, pin];
+    const ptsA = getWorldConnectionPoints(beamA).filter((p) => p.point.kind === 'pin_hole');
+    const ptsB = getWorldConnectionPoints(beamB).filter((p) => p.point.kind === 'pin_hole');
+    // Pick the outermost hole on each beam (furthest from origin)
+    const holeA = ptsA.reduce((best, cur) => (cur.worldPos.z > best.worldPos.z ? cur : best), ptsA[0]);
+    const holeB = ptsB.reduce((best, cur) => (cur.worldPos.z > best.worldPos.z ? cur : best), ptsB[0]);
+
+    const solved = solveConnectWithDOF(
+      parts,
+      beamB,
+      holeB,
+      beamA,
+      holeA,
+      undefined,
+      new Set(['beamA'])
+    );
+    expect(solved).not.toBeNull();
+    expect(solved!.isPhysicalConnection).toBe(false);
+
+    const updatedB = solved!.transforms.get('beamB');
+    expect(updatedB).toBeDefined();
+    // BeamB must remain ~1 stud above beamA in Y (never pulled to Y=0 to overlap!)
+    expect(updatedB!.position[1]).toBeCloseTo(1, 2);
+
+    const beamBUpdated = { ...beamB, position: updatedB!.position, quaternion: updatedB!.quaternion };
+    const newHoleB = getWorldConnectionPoints(beamBUpdated).find((p) => p.point.id === holeB.point.id)!;
+    const diff = newHoleB.worldPos.clone().sub(holeA.worldPos);
+    const perp = diff.clone().addScaledVector(holeA.worldAxis, -diff.dot(holeA.worldAxis)).length();
+    expect(perp).toBeLessThan(0.02);
+    expect(Math.abs(diff.dot(holeA.worldAxis))).toBeGreaterThanOrEqual(0.99);
+  });
 });

@@ -5,6 +5,8 @@ import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { useStudioStore } from '../../store/useStudioStore';
 import { findBestSnapCandidate } from '../../snap/snapEngine';
 import { getRotationPivotForSelection } from '../../snap/pivotSolver';
+import { solveRelativeConstraint } from '../../simulation/relativeConstraintSolver';
+import type { PartInstance, Quat, Vec3 } from '../../core/types';
 
 interface TransformGizmoProps {
   orbitRef: React.RefObject<OrbitControlsImpl | null>;
@@ -17,6 +19,7 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
 }) => {
   const selectedIds = useStudioStore((s) => s.selectedIds);
   const activeTool = useStudioStore((s) => s.activeTool);
+  const connectGizmoMode = useStudioStore((s) => s.connectGizmoMode);
   const snapEnabled = useStudioStore((s) => s.snapEnabled);
   const rotationStepDeg = useStudioStore((s) => s.rotationStepDeg);
   const fineTransform = useStudioStore((s) => s.fineTransform);
@@ -31,11 +34,16 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
   const setActiveSnapCandidate = useStudioStore((s) => s.setActiveSnapCandidate);
   const applySnapCandidate = useStudioStore((s) => s.applySnapCandidate);
   const pruneConnections = useStudioStore((s) => s.pruneConnections);
+  const applyKinematicTransforms = useStudioStore((s) => s.applyKinematicTransforms);
+  const markDirty = useStudioStore((s) => s.markDirty);
 
   const [pivotObj, setPivotObj] = useState<THREE.Group | null>(null);
   const pivotRef = useRef<THREE.Group | null>(null);
   const lastPosRef = useRef(new THREE.Vector3());
   const lastQuatRef = useRef(new THREE.Quaternion());
+  const dragStartPartsRef = useRef<PartInstance[] | null>(null);
+  const dragStartPivotPosRef = useRef(new THREE.Vector3());
+  const dragStartPivotQuatRef = useRef(new THREE.Quaternion());
 
   const handlePivotRef = useCallback((el: THREE.Group | null) => {
     pivotRef.current = el;
@@ -113,10 +121,18 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
     lastQuatRef.current.copy(targetQuat);
   }, [pivotInfo, selectedParts, pivotObj, isGizmoDraggingRef]);
 
+  const isConnectGizmo = activeTool === 'connect' && connectGizmoMode !== 'off';
   const showGizmo =
-    selectedIds.length > 0 && (activeTool === 'move' || activeTool === 'rotate');
+    selectedIds.length > 0 &&
+    (activeTool === 'move' || activeTool === 'rotate' || isConnectGizmo);
 
-  const mode = activeTool === 'rotate' ? 'rotate' : 'translate';
+  const mode = isConnectGizmo
+    ? connectGizmoMode === 'rotate'
+      ? 'rotate'
+      : 'translate'
+    : activeTool === 'rotate'
+      ? 'rotate'
+      : 'translate';
 
   const handleMouseDown = useCallback(() => {
     if (!pivotRef.current) return;
@@ -124,6 +140,11 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
     pushHistory();
     lastPosRef.current.copy(pivotRef.current.position);
     lastQuatRef.current.copy(pivotRef.current.quaternion);
+    dragStartPivotPosRef.current.copy(pivotRef.current.position);
+    dragStartPivotQuatRef.current.copy(pivotRef.current.quaternion);
+    const state = useStudioStore.getState();
+    dragStartPartsRef.current =
+      state.activeTool === 'connect' && state.connectGizmoMode !== 'off' ? state.parts : null;
     if (orbitRef.current) {
       orbitRef.current.enabled = false;
     }
@@ -133,11 +154,17 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
     setTimeout(() => {
       isGizmoDraggingRef.current = false;
     }, 50);
+    dragStartPartsRef.current = null;
 
     if (orbitRef.current) {
       orbitRef.current.enabled = true;
     }
-    const candidate = useStudioStore.getState().activeSnapCandidate;
+    const state = useStudioStore.getState();
+    if (state.activeTool === 'connect') {
+      syncPivotToTarget();
+      return;
+    }
+    const candidate = state.activeSnapCandidate;
     if (candidate) {
       applySnapCandidate(candidate);
     } else {
@@ -153,6 +180,55 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
     const currentPos = pivotRef.current.position;
     const currentQuat = pivotRef.current.quaternion;
     const state = useStudioStore.getState();
+
+    if (state.activeTool === 'connect' && state.connectGizmoMode !== 'off') {
+      const targetPartId = state.selectedIds[0];
+      const baseParts = dragStartPartsRef.current ?? state.parts;
+      const basePart = targetPartId ? baseParts.find((p) => p.id === targetPartId) : undefined;
+      if (!basePart) return;
+
+      const deltaPos = currentPos.clone().sub(dragStartPivotPosRef.current);
+      const deltaQuat = currentQuat
+        .clone()
+        .multiply(dragStartPivotQuatRef.current.clone().invert())
+        .normalize();
+
+      const targetPos = new THREE.Vector3(...basePart.position);
+      if (state.connectGizmoMode === 'move') {
+        targetPos.add(deltaPos);
+      } else {
+        targetPos
+          .sub(dragStartPivotPosRef.current)
+          .applyQuaternion(deltaQuat)
+          .add(dragStartPivotPosRef.current);
+      }
+      const targetQuat = deltaQuat
+        .clone()
+        .multiply(new THREE.Quaternion(...basePart.quaternion))
+        .normalize();
+
+      const res = solveRelativeConstraint({
+        parts: baseParts,
+        connections: state.connections,
+        goal: {
+          kind: 'pose',
+          partId: basePart.id,
+          targetPosition: targetPos,
+          targetQuaternion: targetQuat,
+        },
+        extraAnchoredIds: new Set(state.alignPinnedIds),
+      });
+
+      if (res.ok) {
+        const updates: Array<{ id: string; position: Vec3; quaternion: Quat }> = [];
+        for (const [id, t] of res.transforms) {
+          updates.push({ id, position: t.position, quaternion: t.quaternion });
+        }
+        applyKinematicTransforms(updates);
+        markDirty();
+      }
+      return;
+    }
 
     if (state.activeTool === 'move') {
       const delta = currentPos.clone().sub(lastPosRef.current);
@@ -187,7 +263,14 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
         lastQuatRef.current.copy(currentQuat);
       }
     }
-  }, [isGizmoDraggingRef, moveSelectionDelta, rotateSelectionDelta, setActiveSnapCandidate]);
+  }, [
+    isGizmoDraggingRef,
+    moveSelectionDelta,
+    rotateSelectionDelta,
+    setActiveSnapCandidate,
+    applyKinematicTransforms,
+    markDirty,
+  ]);
 
   if (!showGizmo) return null;
 
@@ -234,9 +317,11 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
           showX={!lockedAxes.x}
           showY={!lockedAxes.y}
           showZ={!lockedAxes.z}
-          translationSnap={mode === 'translate' && !snapEnabled && !fineTransform ? 0.5 : null}
+          translationSnap={
+            !isConnectGizmo && mode === 'translate' && !snapEnabled && !fineTransform ? 0.5 : null
+          }
           rotationSnap={
-            mode === 'rotate' && !fineTransform
+            !isConnectGizmo && mode === 'rotate' && !fineTransform
               ? THREE.MathUtils.degToRad(rotationStepDeg)
               : null
           }

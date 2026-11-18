@@ -513,6 +513,28 @@ function addTopologyClearancePairs(
     }
   }
 
+  // 1c. Differential cage clearance: side bevel gears (L, R) meshing with a spider gear S
+  //     mounted inside a differential housing H sit inside H's hollow cage OBB.
+  for (const rev of mates) {
+    if (rev.joint !== 'revolute') continue;
+    for (const [housing, spider] of [
+      [rev.partAId, rev.partBId],
+      [rev.partBId, rev.partAId],
+    ]) {
+      const bevelMates = mates.filter(
+        (m) => m.joint === 'gear' && (m.partAId === spider || m.partBId === spider)
+      );
+      if (bevelMates.length < 2) continue;
+      const sideGears = bevelMates.map((m) => (m.partAId === spider ? m.partBId : m.partAId));
+      for (let i = 0; i < sideGears.length; i++) {
+        matedPairs.add(pairKey(housing, sideGears[i]));
+        for (let j = i + 1; j < sideGears.length; j++) {
+          matedPairs.add(pairKey(sideGears[i], sideGears[j]));
+        }
+      }
+    }
+  }
+
   // 2. Closed chain/tread loops discovered geometrically (zero name/ID checks)
   const loops = findClosedLinkLoops(parts);
   for (const loop of loops) {

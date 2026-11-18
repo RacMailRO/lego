@@ -118,7 +118,7 @@ describe('modelLibrary overwrite & folder hierarchy', () => {
     const entries = getModelLibraryEntries();
 
     const m507 = entries.filter((e) => e.folder === '507 Mecanisme Clasice');
-    expect(m507).toHaveLength(12);
+    expect(m507).toHaveLength(13);
 
     const porsche = entries.filter((e) => e.folder === 'Seria Porsche 911 (LLM Builder API)');
     expect(porsche.map((e) => e.id)).toEqual([
