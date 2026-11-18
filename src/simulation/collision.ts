@@ -4,6 +4,7 @@ import { getPartDefinition } from '../parts/library';
 import { getCachedLDrawGeometry } from '../ldraw/ldrawLoader';
 import { toWorldConnectors, type Mate } from './mateDetector';
 import {
+  detectSceneMatesCached,
   findClosedLinkLoops,
   findMisalignedConnectors,
   getPartLocalConnectors,
@@ -1016,20 +1017,331 @@ export function probeBoundaryCollisions(
   return null;
 }
 
+const geometryToothPhaseCache = new WeakMap<THREE.BufferGeometry, Map<string, number>>();
+
+function wrapAngleNegPiToPi(rad: number): number {
+  let a = (rad + Math.PI) % (2 * Math.PI);
+  if (a < 0) a += 2 * Math.PI;
+  return a - Math.PI;
+}
+
+function orthonormalBasisPerpTo(axis: THREE.Vector3): { u0: THREE.Vector3; v0: THREE.Vector3 } {
+  const ax = axis.clone().normalize();
+  const ref = Math.abs(ax.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  const v0 = new THREE.Vector3().crossVectors(ax, ref).normalize();
+  const u0 = new THREE.Vector3().crossVectors(v0, ax).normalize();
+  return { u0, v0 };
+}
+
+function extractGearToothLocalVector(
+  part: PartInstance,
+  localOrigin: Vec3,
+  localAxis: Vec3,
+  teeth: number
+): THREE.Vector3 {
+  const ax = new THREE.Vector3(...localAxis).normalize();
+  const { u0, v0 } = orthonormalBasisPerpTo(ax);
+
+  const def = getPartDefinition(part.partId);
+  const geom =
+    def?.geometrySpec.kind === 'ldraw' ? getCachedLDrawGeometry(def.geometrySpec.ldrawId) : null;
+  if (!geom || teeth < 4) return u0;
+
+  const key = `${ax.x.toFixed(2)},${ax.y.toFixed(2)},${ax.z.toFixed(2)}:${teeth}`;
+  let perMap = geometryToothPhaseCache.get(geom);
+  if (!perMap) {
+    perMap = new Map<string, number>();
+    geometryToothPhaseCache.set(geom, perMap);
+  }
+  let phi0 = perMap.get(key);
+  if (phi0 === undefined) {
+    const pos = geom.attributes.position;
+    let maxR = 0;
+    const ptsU: number[] = [];
+    const ptsV: number[] = [];
+    const ptsR: number[] = [];
+    for (let i = 0; i < pos.count; i++) {
+      const dx = pos.getX(i) - localOrigin[0];
+      const dy = pos.getY(i) - localOrigin[1];
+      const dz = pos.getZ(i) - localOrigin[2];
+      const pz = dx * ax.x + dy * ax.y + dz * ax.z;
+      if (Math.abs(pz) > 0.65) continue;
+      const pu = dx * u0.x + dy * u0.y + dz * u0.z;
+      const pv = dx * v0.x + dy * v0.y + dz * v0.z;
+      const r = Math.hypot(pu, pv);
+      if (r > maxR) maxR = r;
+      ptsU.push(pu);
+      ptsV.push(pv);
+      ptsR.push(r);
+    }
+
+    phi0 = 0;
+    if (maxR > 0.25) {
+      const numBins = 16;
+      const period = (2 * Math.PI) / teeth;
+      const bins = new Float64Array(numBins);
+      const rCut = maxR * 0.45;
+      for (let i = 0; i < ptsR.length; i++) {
+        if (ptsR[i] < rCut) continue;
+        let ang = Math.atan2(ptsV[i], ptsU[i]) % period;
+        if (ang < 0) ang += period;
+        const b = Math.min(numBins - 1, Math.floor((ang / period) * numBins));
+        if (ptsR[i] > bins[b]) bins[b] = ptsR[i];
+      }
+      let cSum = 0;
+      let sSum = 0;
+      let minBin = Infinity;
+      let maxBin = 0;
+      for (let b = 0; b < numBins; b++) {
+        if (bins[b] <= 0) continue;
+        if (bins[b] < minBin) minBin = bins[b];
+        if (bins[b] > maxBin) maxBin = bins[b];
+        const theta = ((b + 0.5) / numBins) * (2 * Math.PI);
+        cSum += bins[b] * Math.cos(theta);
+        sSum += bins[b] * Math.sin(theta);
+      }
+      if (maxBin - minBin > 0.02) {
+        phi0 = Math.atan2(sSum, cSum) / teeth;
+      }
+    }
+    perMap.set(key, phi0);
+  }
+
+  return u0
+    .clone()
+    .multiplyScalar(Math.cos(phi0))
+    .addScaledVector(v0, Math.sin(phi0))
+    .normalize();
+}
+
+function signedAngleAroundAxis(
+  from: THREE.Vector3,
+  to: THREE.Vector3,
+  axis: THREE.Vector3,
+  crossScratch = new THREE.Vector3()
+): number {
+  crossScratch.crossVectors(from, to);
+  return Math.atan2(axis.dot(crossScratch), from.dot(to));
+}
+
 /**
- * Attempts to resolve non-mated overlaps by snapping nearby misaligned connectors into
- * coaxially/ball-aligned engagement without blindly pushing connected pins out of their holes.
+ * Aligns meshing parallel gear tooth phases (tooth-to-valley) while rigidly co-rotating each
+ * gear's entire coaxial shaft cluster (`axle_shaft <-> axle_bore` prismatic mates) around the
+ * gear shaft axis so gears and cross axles never intersect geometrically.
  */
-export function autoResolvePartOverlaps(
+export function autoAlignGearPhases(
   parts: PartInstance[],
-  mates: Mate[] = []
-): { parts: PartInstance[]; resolvedCount: number } {
+  mates?: Mate[]
+): { parts: PartInstance[]; alignedCount: number } {
+  const resolvedMates = mates && mates.length > 0 ? mates : detectSceneMatesCached(parts).mates;
+  const parallelGearMates = resolvedMates.filter(
+    (m) => m.joint === 'gear' && m.gear?.kind === 'parallel'
+  );
+  if (parallelGearMates.length === 0) {
+    return { parts, alignedCount: 0 };
+  }
+
   const working = parts.map((p) => ({
     ...p,
     position: [...p.position] as Vec3,
     quaternion: [...p.quaternion] as Quat,
   }));
-  let resolvedCount = 0;
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < working.length; i++) indexById.set(working[i].id, i);
+
+  // Group rigidly coupled shaft members via non-sliding prismatic mates (axle_shaft <-> axle_bore)
+  const prismaticAdj = new Map<string, string[]>();
+  for (const m of resolvedMates) {
+    if (m.joint !== 'prismatic' || m.freeSlide) continue;
+    (prismaticAdj.get(m.partAId) ?? (prismaticAdj.set(m.partAId, []), prismaticAdj.get(m.partAId)!)).push(m.partBId);
+    (prismaticAdj.get(m.partBId) ?? (prismaticAdj.set(m.partBId, []), prismaticAdj.get(m.partBId)!)).push(m.partAId);
+  }
+
+  const clusterIdByPart = new Map<string, number>();
+  const clusterMembers = new Map<number, string[]>();
+  const clusterSets = new Map<number, Set<string>>();
+  let nextCid = 0;
+  for (const p of working) {
+    if (clusterIdByPart.has(p.id)) continue;
+    const cid = nextCid++;
+    const members: string[] = [];
+    const queue = [p.id];
+    clusterIdByPart.set(p.id, cid);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      members.push(cur);
+      for (const nb of prismaticAdj.get(cur) ?? []) {
+        if (!clusterIdByPart.has(nb)) {
+          clusterIdByPart.set(nb, cid);
+          queue.push(nb);
+        }
+      }
+    }
+    clusterMembers.set(cid, members);
+    clusterSets.set(cid, new Set(members));
+  }
+
+  const isClusterRotatableAbout = (cid: number, pivot: THREE.Vector3, axis: THREE.Vector3): boolean => {
+    const members = clusterMembers.get(cid);
+    const memberSet = clusterSets.get(cid);
+    if (!members || !memberSet) return false;
+    for (const id of members) {
+      const idx = indexById.get(id);
+      if (idx === undefined || working[idx].mechanical?.fixed) return false;
+    }
+    for (const m of resolvedMates) {
+      if (m.joint === 'gear') continue;
+      const inA = memberSet.has(m.partAId);
+      const inB = memberSet.has(m.partBId);
+      if (inA === inB) continue;
+      if (!m.axis || !m.point) return false;
+      const dot = m.axis[0] * axis.x + m.axis[1] * axis.y + m.axis[2] * axis.z;
+      if (Math.abs(dot) <= 0.98) return false;
+      const dx = m.point[0] - pivot.x;
+      const dy = m.point[1] - pivot.y;
+      const dz = m.point[2] - pivot.z;
+      const axial = dx * axis.x + dy * axis.y + dz * axis.z;
+      const radialSq = Math.max(0, dx * dx + dy * dy + dz * dz - axial * axial);
+      if (radialSq > 0.15 * 0.15) return false;
+    }
+    return true;
+  };
+
+  const rotateCluster = (cid: number, pivot: THREE.Vector3, axis: THREE.Vector3, deltaRad: number) => {
+    const members = clusterMembers.get(cid);
+    if (!members) return;
+    const qDelta = new THREE.Quaternion().setFromAxisAngle(axis, deltaRad);
+    const tmpPos = new THREE.Vector3();
+    const tmpQuat = new THREE.Quaternion();
+    for (const id of members) {
+      const idx = indexById.get(id);
+      if (idx === undefined) continue;
+      const p = working[idx];
+      tmpPos.set(...p.position).sub(pivot).applyQuaternion(qDelta).add(pivot);
+      tmpQuat.set(...p.quaternion).premultiply(qDelta).normalize();
+      working[idx] = {
+        ...p,
+        position: [tmpPos.x, tmpPos.y, tmpPos.z],
+        quaternion: [tmpQuat.x, tmpQuat.y, tmpQuat.z, tmpQuat.w],
+      };
+    }
+  };
+
+  const gearEdgesByPart = new Map<string, Mate[]>();
+  for (const m of parallelGearMates) {
+    (gearEdgesByPart.get(m.partAId) ?? (gearEdgesByPart.set(m.partAId, []), gearEdgesByPart.get(m.partAId)!)).push(m);
+    (gearEdgesByPart.get(m.partBId) ?? (gearEdgesByPart.set(m.partBId, []), gearEdgesByPart.get(m.partBId)!)).push(m);
+  }
+
+  // BFS from anchored / unrotatable gear clusters first so movable shafts adapt to fixed shafts
+  const visitedGearMates = new Set<Mate>();
+  const lockedClusters = new Set<number>();
+  const seedParts = Array.from(gearEdgesByPart.keys()).sort((idA, idB) => {
+    const fxA = working[indexById.get(idA)!]?.mechanical?.fixed ? 0 : 1;
+    const fxB = working[indexById.get(idB)!]?.mechanical?.fixed ? 0 : 1;
+    return fxA - fxB;
+  });
+
+  let alignedCount = 0;
+  const crossTmp = new THREE.Vector3();
+
+  for (const seed of seedParts) {
+    const queue = [seed];
+    const seedCid = clusterIdByPart.get(seed)!;
+    if (!lockedClusters.has(seedCid)) lockedClusters.add(seedCid);
+
+    while (queue.length > 0) {
+      const curId = queue.shift()!;
+      for (const m of gearEdgesByPart.get(curId) ?? []) {
+        if (visitedGearMates.has(m)) continue;
+        visitedGearMates.add(m);
+
+        const partAId = curId;
+        const partBId = m.partAId === curId ? m.partBId : m.partAId;
+        const idxA = indexById.get(partAId);
+        const idxB = indexById.get(partBId);
+        if (idxA === undefined || idxB === undefined) continue;
+
+        const pA = working[idxA];
+        const pB = working[idxB];
+        const connAId = m.partAId === curId ? m.connectorAId : m.connectorBId;
+        const connBId = m.partAId === curId ? m.connectorBId : m.connectorAId;
+        const connsA = getPartLocalConnectors(pA);
+        const connsB = getPartLocalConnectors(pB);
+        const cA =
+          connsA.find((c) => c.id === connAId && c.kind === 'gear') ??
+          connsA.find((c) => c.kind === 'gear');
+        const cB =
+          connsB.find((c) => c.id === connBId && c.kind === 'gear') ??
+          connsB.find((c) => c.kind === 'gear');
+        if (!cA?.gear || !cB?.gear) continue;
+
+        const teethA = cA.gear.teeth;
+        const teethB = cB.gear.teeth;
+        const qA = new THREE.Quaternion(...pA.quaternion);
+        const qB = new THREE.Quaternion(...pB.quaternion);
+        const centerA = new THREE.Vector3(...cA.origin).applyQuaternion(qA).add(new THREE.Vector3(...pA.position));
+        const centerB = new THREE.Vector3(...cB.origin).applyQuaternion(qB).add(new THREE.Vector3(...pB.position));
+        const uAxis = new THREE.Vector3(...cA.axis).applyQuaternion(qA).normalize();
+
+        const e1 = centerB.clone().sub(centerA);
+        e1.addScaledVector(uAxis, -e1.dot(uAxis));
+        if (e1.lengthSq() < 1e-6) continue;
+        e1.normalize();
+        const negE1 = e1.clone().negate();
+
+        const localToothA = extractGearToothLocalVector(pA, cA.origin, cA.axis, teethA);
+        const localToothB = extractGearToothLocalVector(pB, cB.origin, cB.axis, teethB);
+        const worldToothA = localToothA.applyQuaternion(qA);
+        worldToothA.addScaledVector(uAxis, -worldToothA.dot(uAxis)).normalize();
+        const worldToothB = localToothB.applyQuaternion(qB);
+        worldToothB.addScaledVector(uAxis, -worldToothB.dot(uAxis)).normalize();
+
+        const angA = signedAngleAroundAxis(worldToothA, e1, uAxis, crossTmp);
+        const angB = signedAngleAroundAxis(worldToothB, negE1, uAxis, crossTmp);
+        const phaseA = teethA * angA;
+        const phaseB = teethB * angB;
+        const errPhase = wrapAngleNegPiToPi(phaseA + phaseB - Math.PI);
+
+        const cidA = clusterIdByPart.get(partAId)!;
+        const cidB = clusterIdByPart.get(partBId)!;
+
+        if (Math.abs(errPhase) > 0.08) {
+          if (!lockedClusters.has(cidB) && isClusterRotatableAbout(cidB, centerB, uAxis)) {
+            rotateCluster(cidB, centerB, uAxis, errPhase / teethB);
+            alignedCount++;
+          } else if (!lockedClusters.has(cidA) && isClusterRotatableAbout(cidA, centerA, uAxis)) {
+            rotateCluster(cidA, centerA, uAxis, errPhase / teethA);
+            alignedCount++;
+          }
+        }
+        lockedClusters.add(cidA);
+        lockedClusters.add(cidB);
+        for (const nbId of clusterMembers.get(cidB) ?? [partBId]) {
+          if (gearEdgesByPart.has(nbId)) queue.push(nbId);
+        }
+      }
+    }
+  }
+
+  return { parts: working, alignedCount };
+}
+
+/**
+ * Attempts to resolve non-mated overlaps by first aligning meshing gear+axle phases
+ * and then snapping nearby misaligned connectors into coaxial/ball engagement.
+ */
+export function autoResolvePartOverlaps(
+  parts: PartInstance[],
+  mates: Mate[] = []
+): { parts: PartInstance[]; resolvedCount: number } {
+  const phased = autoAlignGearPhases(parts, mates.length > 0 ? mates : undefined);
+  const working = phased.parts.map((p) => ({
+    ...p,
+    position: [...p.position] as Vec3,
+    quaternion: [...p.quaternion] as Quat,
+  }));
+  let resolvedCount = phased.alignedCount;
   const matedCountByPart = new Map<string, number>();
   for (const m of mates) {
     matedCountByPart.set(m.partAId, (matedCountByPart.get(m.partAId) ?? 0) + 1);

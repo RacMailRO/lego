@@ -6,11 +6,22 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.3.0',
+    date: '2026-11-18',
+    branch: 'feat/generalized-simulation',
+    title: 'Aliniere sincronă roată dințată + ax coaxial (autoAlignGearPhases) și degajare direcție 9392',
+    changes: [
+      'Adăugat autoAlignGearPhases: aliniază automat faza dinților la angrenaje paralele și rotește rigid întregul cluster coaxial (ax + roți/bucșe cuplate prismatic) astfel încât axul cruciform să nu intersecteze gaura roții.',
+      'Integrat autoAlignGearPhases în autoResolvePartOverlaps.',
+      'Corectat ecartamentul roților față și axul de 4M în addRackAndPinionSteering (9392-steer) pentru bracare > ±45° fără lovirea suportului de fuzetă 32523.',
+    ],
+  },
   {
     version: '0.2.0',
     date: '2026-11-18',

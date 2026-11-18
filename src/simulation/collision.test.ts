@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
+  autoAlignGearPhases,
   autoResolvePartOverlaps,
   buildCollisionContext,
   buildGeometrySubBoxes,
@@ -15,6 +16,9 @@ import { preloadNodeProjectGeometries } from '../ldraw/nodeLDrawLoader';
 import { getCachedLDrawGeometry } from '../ldraw/ldrawLoader';
 import { getPartDefinition } from '../parts/library';
 import { buildTwoSpeedGearboxProject } from './gearboxDemo';
+import { getModelLibraryEntries } from '../models/modelLibrary';
+import { analyzeSceneMobility } from './sceneMobility';
+import { composePreviewPoses, getAssemblyModes } from './kinematicSolver';
 import {
   buildChainDriveDemoProject,
   buildGearTrainDemoProject,
@@ -247,5 +251,140 @@ describe('collision (Stage 5 OBB SAT & automatic travel limits)', () => {
     expect(resolvedCount).toBeGreaterThan(0);
     const { mates: resolvedMates } = detectSceneMatesCached(resolved);
     expect(resolvedMates.length).toBeGreaterThanOrEqual(baselineMates.length);
+  });
+
+  it('autoAlignGearPhases rotates a meshing gear together with its coaxial axle to eliminate tooth overlap', async () => {
+    const qAxleZ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2);
+    const qAxle: Quat = [qAxleZ.x, qAxleZ.y, qAxleZ.z, qAxleZ.w];
+    const parts: PartInstance[] = [
+      {
+        id: 'gear1',
+        partId: 'ldraw-4019',
+        name: 'Drive 16T',
+        position: [0, 0, 0],
+        quaternion: [0, 0, 0, 1],
+        color: '#888888',
+        groupId: null,
+        lockedAxes: { x: false, y: false, z: false },
+        mechanical: { fixed: true },
+      },
+      {
+        id: 'axle1',
+        partId: 'ldraw-3705',
+        name: 'Drive Axle',
+        position: [0, 0, 0],
+        quaternion: qAxle,
+        color: '#222222',
+        groupId: null,
+        lockedAxes: { x: false, y: false, z: false },
+        mechanical: { fixed: true },
+      },
+      {
+        id: 'gear2',
+        partId: 'ldraw-4019',
+        name: 'Driven 16T',
+        position: [2, 0, 0],
+        quaternion: [0, 0, 0, 1],
+        color: '#888888',
+        groupId: null,
+        lockedAxes: { x: false, y: false, z: false },
+      },
+      {
+        id: 'axle2',
+        partId: 'ldraw-3705',
+        name: 'Driven Axle',
+        position: [2, 0, 0],
+        quaternion: qAxle,
+        color: '#222222',
+        groupId: null,
+        lockedAxes: { x: false, y: false, z: false },
+      },
+    ];
+    await preloadNodeProjectGeometries(parts);
+
+    // Measure opposing tooth-tip reach near y = 0 along the pitch line before alignment
+    const g4019 = getCachedLDrawGeometry('4019')!;
+    const posAttr = g4019.attributes.position;
+    const measureContactMaxXFromA = (q: Quat): number => {
+      const qt = new THREE.Quaternion(...q);
+      let minX = Infinity;
+      const v = new THREE.Vector3();
+      for (let i = 0; i < posAttr.count; i++) {
+        v.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)).applyQuaternion(qt);
+        if (Math.abs(v.y) < 0.08 && 2 + v.x < minX) minX = 2 + v.x;
+      }
+      return minX;
+    };
+    // Before alignment, both gears point a tooth directly toward x = 1.0 -> gear2 reaches x ~ 0.917 (< 1.083)
+    expect(measureContactMaxXFromA(parts[2].quaternion)).toBeLessThan(1.0);
+
+    const aligned = autoAlignGearPhases(parts);
+    expect(aligned.alignedCount).toBeGreaterThanOrEqual(1);
+
+    const gear2Out = aligned.parts.find((p) => p.id === 'gear2')!;
+    const axle2Out = aligned.parts.find((p) => p.id === 'axle2')!;
+
+    // Both gear2 and its coaxial axle2 rotated by the exact half-tooth increment (~PI/16 = 11.25 deg)
+    const qGearDelta = new THREE.Quaternion(...gear2Out.quaternion).multiply(
+      new THREE.Quaternion(...parts[2].quaternion).invert()
+    );
+    const qAxleDelta = new THREE.Quaternion(...axle2Out.quaternion).multiply(
+      new THREE.Quaternion(...parts[3].quaternion).invert()
+    );
+    const gearRotAngle = 2 * Math.acos(Math.min(1, Math.abs(qGearDelta.w)));
+    expect(gearRotAngle).toBeCloseTo(Math.PI / 16, 2);
+    // Relative quaternion between axle2 and gear2 must remain identical
+    expect(Math.abs(qGearDelta.dot(qAxleDelta))).toBeCloseTo(1, 4);
+
+    // After alignment, gear2 places a tooth valley facing gear1 (closest vertex near y=0 stays > 1.0)
+    expect(measureContactMaxXFromA(gear2Out.quaternion)).toBeGreaterThan(1.0);
+
+    const { mates: alignedMates } = detectSceneMatesCached(aligned.parts);
+    const axleMate = alignedMates.find(
+      (m) =>
+        m.joint === 'prismatic' &&
+        ((m.partAId === 'gear2' && m.partBId === 'axle2') ||
+          (m.partAId === 'axle2' && m.partBId === 'gear2'))
+    );
+    expect(axleMate).toBeDefined();
+
+    const ctx = buildCollisionContext(aligned.parts, alignedMates, { checkRestOverlaps: true });
+    expect(ctx.restOverlaps.size).toBe(0);
+  });
+
+  it('ansamblu-roata has 0 rest overlaps and 9392-steer front wheels spin freely 360 deg', async () => {
+    const entries = getModelLibraryEntries();
+    for (const id of ['builtin-ansamblu-roata', 'builtin-ansamblu-roata-referinta']) {
+      const m = entries.find((e) => e.id === id)!;
+      await preloadNodeProjectGeometries(m.project.scene.parts);
+      const { mates } = detectSceneMatesCached(m.project.scene.parts);
+      const ctx = buildCollisionContext(m.project.scene.parts, mates, { checkRestOverlaps: true });
+      expect(Array.from(ctx.restOverlaps), id).toEqual([]);
+    }
+
+    const steerModel = entries.find((e) => e.id === 'builtin-sol-9392-steer')!;
+    await preloadNodeProjectGeometries(steerModel.project.scene.parts);
+    const rep = analyzeSceneMobility(steerModel.project.scene.parts);
+    const ctx = buildCollisionContext(steerModel.project.scene.parts, rep.mates, {
+      checkRestOverlaps: true,
+    });
+    const rest = new Map(
+      steerModel.project.scene.parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }])
+    );
+    const wheelModes = rep.analysis.assemblies
+      .flatMap(getAssemblyModes)
+      .filter((am) => /Roată/i.test(am.name));
+    expect(wheelModes.length).toBeGreaterThanOrEqual(2);
+    for (const wm of wheelModes) {
+      const lim = findMotionLimits(
+        (r) => composePreviewPoses(rep.analysis, rest, { [wm.id]: r }),
+        steerModel.project.scene.parts,
+        ctx,
+        rep.analysis.anchoredIds,
+        Math.PI
+      );
+      expect(lim.minRad, wm.name).toBeLessThan(-0.78);
+      expect(lim.maxRad, wm.name).toBeGreaterThan(0.78);
+    }
   });
 });

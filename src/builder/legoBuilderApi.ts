@@ -501,12 +501,12 @@ export class LegoModelBuilder {
     // Fuzete cu cross-block 42003 (pivot vertical Y + alezaj X pentru axul roții) + roți față
     for (const side of [1, -1] as const) {
       const hubX = cx + side * (w - 1.8);
-      const wheelX = cx + side * w;
+      const wheelX = cx + side * (w + 0.6);
       const sideLabel = side > 0 ? 'Dr' : 'St';
       this.addPart('ldraw-32523', `Suport Fuzetă Față ${sideLabel}`, col.frame, [hubX, cy - 1.25, cz + 2.0], qBeamOrientation([0, 0, 1], [0, 1, 0]), fixed);
       this.addPin(`Pivot Fuzetă Față ${sideLabel}`, [hubX, cy - 0.75, cz + 2.0], [0, 1, 0]);
       this.addPart('ldraw-42003', `Fuzetă Față ${sideLabel}`, col.steering, [hubX, cy, cz + 2.0], qEuler(Math.PI / 2, 0, 0));
-      this.addAxle(3, `Ax Roată Față ${sideLabel}`, [hubX + side * 1.25, cy, cz + 3.0], [1, 0, 0], LEGO_PALETTE.black);
+      this.addAxle(4, `Ax Roată Față ${sideLabel}`, [hubX + side * 1.5, cy, cz + 3.0], [1, 0, 0], LEGO_PALETTE.black);
       this.addWheel(`Roată Față ${sideLabel}`, [wheelX, cy, cz + 3.0], side, opts.wheelRimId, opts.tyreId, col.wheel, col.tyre);
     }
 
