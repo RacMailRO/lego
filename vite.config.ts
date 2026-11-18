@@ -1,9 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execSync } from 'node:child_process';
 import type { Connect } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, type Plugin } from 'vite';
+
+function getGitBranch(): string {
+  try {
+    return (
+      execSync('git rev-parse --abbrev-ref HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
+        .toString()
+        .trim() || 'main'
+    );
+  } catch {
+    return 'main';
+  }
+}
 
 const customPort = Number(process.env.PORT) || 4720;
 
@@ -201,6 +214,9 @@ function ldrawStrict404Plugin(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __GIT_BRANCH__: JSON.stringify(getGitBranch()),
+  },
   plugins: [react(), tailwindcss(), ldrawStrict404Plugin()],
   server: {
     port: customPort,

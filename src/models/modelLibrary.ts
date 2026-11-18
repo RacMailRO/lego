@@ -6,7 +6,6 @@ import { CLASSIC_507_MECHANISMS } from '../simulation/movements507Demo';
 import { analyzeSceneMobility } from '../simulation/sceneMobility';
 import { buildAnsambluRoataProject, buildAnsambluRoataReferenceProject } from './ansambluRoata';
 import { EXTRACTED_TECHNICAL_SOLUTIONS } from './extractedSolutions';
-import { PORSCHE_911_MODELS } from './porsche911Models';
 
 export type ModelCategory = 'Mecanisme' | 'Vehicule' | 'Personalizate';
 
@@ -40,13 +39,6 @@ const STORAGE_KEY = 'technic_studio_model_library_v1';
 const DEFAULT_CUSTOM_FOLDER = 'Proiectele Mele';
 const DEFAULT_SUBFOLDER = 'Generale';
 const BUILTIN_DATE = '2026-11-14T00:00:00.000Z';
-
-const PORSCHE_PART_COUNTS: Record<string, number> = {
-  'builtin-porsche-911-micro': 36,
-  'builtin-porsche-911-compact': 116,
-  'builtin-porsche-911-carrera': 341,
-  'builtin-porsche-911-gt3rs': 1988,
-};
 
 const ANSAMBLU_ROATA_PROJECT = buildAnsambluRoataProject();
 const ANSAMBLU_ROATA_REFERENCE_PROJECT = buildAnsambluRoataReferenceProject();
@@ -111,23 +103,6 @@ const BUILT_IN_MODELS: ModelLibraryEntry[] = [
       overlapCount: 0,
       updatedAt: BUILTIN_DATE,
       project,
-    };
-  }),
-  ...PORSCHE_911_MODELS.map((m): ModelLibraryEntry => {
-    const project = m.lazy ? undefined : m.build();
-    return {
-      id: m.id,
-      name: m.name,
-      category: 'Vehicule',
-      folder: 'Seria Porsche 911 (LLM Builder API)',
-      subfolder: m.subfolder,
-      description: m.description,
-      partCount: project?.scene.parts.length ?? PORSCHE_PART_COUNTS[m.id] ?? 0,
-      builtIn: true,
-      validatedClean: true,
-      overlapCount: 0,
-      updatedAt: BUILTIN_DATE,
-      ...(project ? { project } : { projectFactory: m.build }),
     };
   }),
   ...EXTRACTED_TECHNICAL_SOLUTIONS.map((s): ModelLibraryEntry => {

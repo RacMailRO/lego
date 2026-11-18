@@ -1,9 +1,12 @@
-import React, { useMemo } from 'react';
-import { CheckCircle2, AlertTriangle, Wrench, Play } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { CheckCircle2, AlertTriangle, Wrench, Play, GitBranch } from 'lucide-react';
+import { APP_VERSION, GIT_BRANCH } from '../../core/changelog';
 import { useStudioStore } from '../../store/useStudioStore';
 import { structuralValidator } from '../../simulation/simulationInterface';
+import { ChangelogModal } from './ChangelogModal';
 
 export const StatusBar: React.FC = () => {
+  const [changelogOpen, setChangelogOpen] = useState(false);
   const projectName = useStudioStore((s) => s.projectName);
   const isDirty = useStudioStore((s) => s.isDirty);
   const lastSavedAt = useStudioStore((s) => s.lastSavedAt);
@@ -27,32 +30,47 @@ export const StatusBar: React.FC = () => {
     select: 'Select',
     move: 'Move (G)',
     rotate: 'Rotate (R)',
+    connect: 'Connect (C)',
     measure: 'Measure (M)',
   };
 
   return (
-    <footer className="h-7 shrink-0 bg-[#15181d] border-t border-neutral-800 px-3 flex items-center justify-between text-[11px] text-neutral-400">
-      <div className="flex items-center gap-3">
-        {editorMode === 'preview' ? (
-          <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
-            <Play className="w-3 h-3" /> Preview & Simulare
+    <>
+      <footer className="h-7 shrink-0 bg-[#15181d] border-t border-neutral-800 px-3 flex items-center justify-between text-[11px] text-neutral-400">
+        <div className="flex items-center gap-3">
+          {editorMode === 'preview' ? (
+            <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+              <Play className="w-3 h-3" /> Preview & Simulare
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-blue-400 font-medium">
+              <Wrench className="w-3 h-3" /> Construction Mode
+            </span>
+          )}
+          <span className="text-neutral-600">|</span>
+          <span>
+            {projectName}
+            {isDirty ? ' *' : ''}
           </span>
-        ) : (
-          <span className="inline-flex items-center gap-1.5 text-blue-400 font-medium">
-            <Wrench className="w-3 h-3" /> Construction Mode
-          </span>
-        )}
-        <span className="text-neutral-600">|</span>
-        <span>
-          {projectName}
-          {isDirty ? ' *' : ''}
-        </span>
-        {lastSavedAt && (
-          <span className="text-neutral-500">
-            Salvat: {new Date(lastSavedAt).toLocaleTimeString()}
-          </span>
-        )}
-      </div>
+          {lastSavedAt && (
+            <span className="text-neutral-500">
+              Salvat: {new Date(lastSavedAt).toLocaleTimeString()}
+            </span>
+          )}
+          <span className="text-neutral-600">|</span>
+          <button
+            type="button"
+            onClick={() => setChangelogOpen(true)}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-neutral-800/80 hover:bg-neutral-700/80 text-neutral-300 border border-neutral-700/70 transition cursor-pointer"
+            title="Vezi istoricul versiunilor și modificărilor (Changelog)"
+            data-testid="version-branch-btn"
+          >
+            <GitBranch className="w-3 h-3 text-emerald-400" />
+            <span className="font-mono text-[10px]">
+              v{APP_VERSION} · {GIT_BRANCH}
+            </span>
+          </button>
+        </div>
 
       <div className="flex items-center gap-3">
         {activeSnapCandidate && (
@@ -106,5 +124,7 @@ export const StatusBar: React.FC = () => {
         )}
       </div>
     </footer>
+    <ChangelogModal open={changelogOpen} onClose={() => setChangelogOpen(false)} />
+    </>
   );
 };

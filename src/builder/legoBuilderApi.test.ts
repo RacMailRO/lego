@@ -10,7 +10,6 @@ import {
 import { analyzeSceneMobility } from '../simulation/sceneMobility';
 import { buildCollisionContext } from '../simulation/collision';
 import { preloadNodeProjectGeometries } from '../ldraw/nodeLDrawLoader';
-import { PORSCHE_911_MODELS } from '../models/porsche911Models';
 import { EXTRACTED_TECHNICAL_SOLUTIONS } from '../models/extractedSolutions';
 
 function verifyBuilderModel(name: string, builder: LegoModelBuilder) {
@@ -143,31 +142,6 @@ describe('LegoModelBuilder (LLM & Programmatic CAD API)', () => {
     expect(report.mobility.dof).toBeGreaterThanOrEqual(1);
     expect(report.mates.some((m) => m.joint === 'gear')).toBe(true);
     expect(Array.from(ctx.restOverlaps)).toEqual([]);
-  });
-
-  it('Porsche 911 progressive series builds all 4 tiers from 36 parts up to ~2000 parts', () => {
-    expect(PORSCHE_911_MODELS).toHaveLength(4);
-
-    const micro = PORSCHE_911_MODELS.find((m) => m.id === 'builtin-porsche-911-micro')!.build();
-    expect(micro.scene.parts).toHaveLength(36);
-    const microReport = analyzeSceneMobility(micro.scene.parts);
-    expect(microReport.mobility.dof).toBeGreaterThanOrEqual(2);
-
-    const compact = PORSCHE_911_MODELS.find((m) => m.id === 'builtin-porsche-911-compact')!.build();
-    expect(compact.scene.parts.length).toBeGreaterThan(100);
-    const compactReport = analyzeSceneMobility(compact.scene.parts);
-    expect(compactReport.mobility.dof).toBeGreaterThanOrEqual(4);
-
-    const carrera = PORSCHE_911_MODELS.find((m) => m.id === 'builtin-porsche-911-carrera')!.build();
-    expect(carrera.scene.parts.length).toBeGreaterThan(300);
-    const carreraReport = analyzeSceneMobility(carrera.scene.parts);
-    expect(carreraReport.mobility.dof).toBeGreaterThanOrEqual(6);
-
-    const gt3rs = PORSCHE_911_MODELS.find((m) => m.id === 'builtin-porsche-911-gt3rs')!.build();
-    expect(gt3rs.scene.parts.length).toBeGreaterThanOrEqual(1900);
-    const gt3rsReport = analyzeSceneMobility(gt3rs.scene.parts);
-    expect(gt3rsReport.mobility.dof).toBeGreaterThanOrEqual(6);
-    expect(gt3rsReport.analysis.assemblies.length).toBeGreaterThanOrEqual(6);
   });
 
   it('All 6 extracted technical solutions simulate cleanly with dof >= 1 and 0 rest overlaps', () => {

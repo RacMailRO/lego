@@ -114,22 +114,14 @@ describe('modelLibrary overwrite & folder hierarchy', () => {
     expect(entries.length).toBe(initial.length + 1);
   });
 
-  it('registers all 507 classic mechanisms, Porsche 911 ladder, extracted solutions, and OMR Technic vehicles', async () => {
+  it('registers all 507 classic mechanisms, extracted solutions, and OMR Technic vehicles', async () => {
     const entries = getModelLibraryEntries();
 
     const m507 = entries.filter((e) => e.folder === '507 Mecanisme Clasice');
     expect(m507).toHaveLength(13);
 
     const porsche = entries.filter((e) => e.folder === 'Seria Porsche 911 (LLM Builder API)');
-    expect(porsche.map((e) => e.id)).toEqual([
-      'builtin-porsche-911-micro',
-      'builtin-porsche-911-compact',
-      'builtin-porsche-911-carrera',
-      'builtin-porsche-911-gt3rs',
-    ]);
-    const gt3rsEntry = porsche.find((e) => e.id === 'builtin-porsche-911-gt3rs')!;
-    const gt3rsProject = await resolveModelProject(gt3rsEntry);
-    expect(gt3rsProject.scene.parts).toHaveLength(1988);
+    expect(porsche).toHaveLength(0);
 
     const solutions = entries.filter((e) => e.folder === 'Soluții Tehnice Extrase');
     expect(solutions).toHaveLength(6);
