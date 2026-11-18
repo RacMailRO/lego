@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { PartDefinition, PartInstance } from '../core/types';
 import { getPartDefinition } from '../parts/library';
 import { getPartGeometry } from './partGeometry';
+import { getCleanEdgesGeometry } from './cleanEdgesGeometry';
 import {
   getCachedLDrawGeometry,
   getCachedLDrawPrintedGeometry,
@@ -146,10 +147,9 @@ export function renderThumbnailFromGeometry(
 
   // Crisp CAD edge contour lines so every hole, slot, and gear tooth stands out
   const hasPositions = Boolean(geometry.getAttribute('position')?.count);
-  let edgesGeom: THREE.EdgesGeometry | null = null;
   let edgesMat: THREE.LineBasicMaterial | null = null;
   if (hasPositions) {
-    edgesGeom = new THREE.EdgesGeometry(geometry, 28);
+    const edgesGeom = getCleanEdgesGeometry(geometry, 28);
     edgesMat = new THREE.LineBasicMaterial({
       color: 0x1e293b,
       transparent: true,
@@ -221,7 +221,6 @@ export function renderThumbnailFromGeometry(
 
   material.dispose();
   printedMat?.dispose();
-  edgesGeom?.dispose();
   edgesMat?.dispose();
   thumbnailCache.set(cacheKey, dataUrl);
   return dataUrl;

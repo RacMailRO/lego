@@ -1,10 +1,10 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import * as THREE from 'three';
 import type { ThreeEvent } from '@react-three/fiber';
-import { Edges } from '@react-three/drei';
 import type { PartInstance } from '../../core/types';
 import { getPartDefinition } from '../../parts/library';
 import { usePartGeometry, usePartPrintedGeometry } from '../../geometry/usePartGeometry';
+import { getCleanEdgesGeometry } from '../../geometry/cleanEdgesGeometry';
 import { useStudioStore } from '../../store/useStudioStore';
 
 interface PartMeshProps {
@@ -28,10 +28,23 @@ export const PartMesh: React.FC<PartMeshProps> = React.memo(({ instance }) => {
   const geometry = usePartGeometry(def?.geometrySpec);
   const printedGeometry = usePartPrintedGeometry(def?.geometrySpec);
 
-  if (!def || !geometry) return null;
-
-  const hasMainPositions = Boolean(geometry.getAttribute('position')?.count);
+  const hasMainPositions = Boolean(geometry?.getAttribute('position')?.count);
   const hasPrintedPositions = Boolean(printedGeometry?.getAttribute('position')?.count);
+
+  const mainEdgesGeometry = useMemo(
+    () => (geometry && hasMainPositions && (isSelected || showEdges) ? getCleanEdgesGeometry(geometry, 28) : null),
+    [geometry, hasMainPositions, isSelected, showEdges]
+  );
+
+  const printedEdgesGeometry = useMemo(
+    () =>
+      printedGeometry && !hasMainPositions && hasPrintedPositions && isSelected
+        ? getCleanEdgesGeometry(printedGeometry, 28)
+        : null,
+    [printedGeometry, hasMainPositions, hasPrintedPositions, isSelected]
+  );
+
+  if (!def || !geometry) return null;
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
@@ -87,14 +100,14 @@ export const PartMesh: React.FC<PartMeshProps> = React.memo(({ instance }) => {
           emissive={isSelected ? '#1d4ed8' : isHovered ? '#334155' : '#000000'}
           emissiveIntensity={isSelected ? 0.32 : isHovered ? 0.18 : 0}
         />
-        {(isSelected || showEdges) && hasMainPositions && (
-          <Edges
-            threshold={25}
-            color={isSelected ? '#60a5fa' : renderStyle === 'clay' ? '#2c3440' : '#475569'}
-            lineWidth={isSelected ? 1.2 : 1.0}
-            transparent={!isSelected}
-            opacity={isSelected ? 1 : 0.32}
-          />
+        {mainEdgesGeometry && (
+          <lineSegments geometry={mainEdgesGeometry}>
+            <lineBasicMaterial
+              color={isSelected ? '#60a5fa' : renderStyle === 'clay' ? '#2c3440' : '#475569'}
+              transparent={!isSelected}
+              opacity={isSelected ? 1 : 0.32}
+            />
+          </lineSegments>
         )}
       </mesh>
       {printedGeometry && (
@@ -115,8 +128,10 @@ export const PartMesh: React.FC<PartMeshProps> = React.memo(({ instance }) => {
             polygonOffsetFactor={1}
             polygonOffsetUnits={1}
           />
-          {isSelected && !hasMainPositions && hasPrintedPositions && (
-            <Edges threshold={25} color="#60a5fa" lineWidth={1.2} />
+          {printedEdgesGeometry && (
+            <lineSegments geometry={printedEdgesGeometry}>
+              <lineBasicMaterial color="#60a5fa" />
+            </lineSegments>
           )}
         </mesh>
       )}

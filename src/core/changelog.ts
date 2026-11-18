@@ -6,11 +6,21 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.7.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.7.0',
+    date: '2026-11-18',
+    branch: 'feat/generalized-simulation',
+    title: 'Curățare muchii coplanare interne (T-junctions și cusături LDraw)',
+    changes: [
+      'Înlocuit THREE.EdgesGeometry cu getCleanEdgesGeometry (src/geometry/cleanEdgesGeometry.ts) în PartMesh, InstancedPartsGroup și thumbnailGenerator.',
+      'Sudat vârfurile adiacente la toleranță LDraw (0.0025 studs) și filtrat joncțiunile în T coplanare și cusăturile interne de pe fețele plane (ex. 32072, 32269), păstrând doar muchiile reale între suprafețe distincte (>= 28°).',
+    ],
+  },
   {
     version: '0.6.0',
     date: '2026-11-18',
