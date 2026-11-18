@@ -4,6 +4,7 @@ import { useThree, type ThreeEvent } from '@react-three/fiber';
 import type { PartInstance } from '../../core/types';
 import { getPartDefinition } from '../../parts/library';
 import { usePartGeometry, usePartPrintedGeometry } from '../../geometry/usePartGeometry';
+import { getCleanEdgesGeometry } from '../../geometry/cleanEdgesGeometry';
 import { useStudioStore } from '../../store/useStudioStore';
 import { pickModeForPart } from '../../simulation/kinematicSolver';
 
@@ -17,17 +18,11 @@ interface InstancedBatchProps {
 
 const dummy = new THREE.Object3D();
 const tempColor = new THREE.Color();
-const edgesCache = new WeakMap<THREE.BufferGeometry, THREE.EdgesGeometry>();
 
-function getCachedEdgesGeometry(geom: THREE.BufferGeometry): THREE.EdgesGeometry | null {
+function getCachedEdgesGeometry(geom: THREE.BufferGeometry): THREE.BufferGeometry | null {
   const pos = geom.getAttribute('position');
   if (!pos || pos.count === 0) return null;
-  let cached = edgesCache.get(geom);
-  if (!cached) {
-    cached = new THREE.EdgesGeometry(geom, 28);
-    edgesCache.set(geom, cached);
-  }
-  return cached;
+  return getCleanEdgesGeometry(geom, 28);
 }
 
 const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
