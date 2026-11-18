@@ -55,7 +55,7 @@ function cloneSnapshot(snap: SceneSnapshot): SceneSnapshot {
 function createEmptyProject(name = 'Proiect Technic Nou'): ProjectData {
   const now = new Date().toISOString();
   return {
-    version: '1.0.0',
+    version: '2.0.0',
     id: crypto.randomUUID(),
     name,
     createdAt: now,
@@ -1939,7 +1939,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   toProjectData: () => {
     const s = get();
     return {
-      version: '1.0.0',
+      version: '2.0.0',
       id: s.projectId,
       name: s.projectName,
       createdAt: s.createdAt,

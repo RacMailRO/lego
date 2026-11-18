@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   deleteModelFromLibrary,
   getModelLibraryEntries,
@@ -135,5 +135,49 @@ describe('modelLibrary overwrite & folder hierarchy', () => {
       'builtin-42006',
       'builtin-42049',
     ]);
+  });
+
+  it('ignores legacy v1.0.0 localStorage overrides for built-in MPD models like builtin-9392', async () => {
+    const legacyEntry = {
+      id: 'builtin-9392',
+      name: 'Quad Bike (9392)',
+      category: 'Vehicule',
+      folder: 'Vehicule Technic',
+      builtIn: true,
+      modifiedBuiltIn: true,
+      validatedClean: true,
+      overlapCount: 0,
+      partCount: 198,
+      updatedAt: '2026-11-14T12:00:00.000Z',
+      project: {
+        version: '1.0.0',
+        id: 'builtin-9392',
+        name: 'Quad Bike (9392)',
+        createdAt: '2026-11-14T12:00:00.000Z',
+        updatedAt: '2026-11-14T12:00:00.000Z',
+        scene: { parts: [], groups: [], connections: [] },
+      },
+    };
+    localStorage.setItem('technic_studio_model_library_v1', JSON.stringify([legacyEntry]));
+    localStorage.setItem('technic_studio_model_library_v2', JSON.stringify([legacyEntry]));
+
+    const entries = getModelLibraryEntries();
+    const quad = entries.find((m) => m.id === 'builtin-9392')!;
+    expect(quad.modifiedBuiltIn).toBeUndefined();
+    expect(quad.mpdUrl).toBe('/ldraw/models/9392-1.mpd');
+    expect(quad.project).toBeUndefined();
+    expect(localStorage.getItem('technic_studio_model_library_v1')).toBeNull();
+
+    // Even if passed a stale v1.0.0 override directly, resolveModelProject fetches fresh mpdUrl
+    const fetchSpy = vi.fn().mockRejectedValue(new Error('fetch-mpd-triggered'));
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      await expect(
+        resolveModelProject({ ...quad, modifiedBuiltIn: true, project: legacyEntry.project as never })
+      ).rejects.toThrow('fetch-mpd-triggered');
+      expect(fetchSpy).toHaveBeenCalledWith('/ldraw/models/9392-1.mpd');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

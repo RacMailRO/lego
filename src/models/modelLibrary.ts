@@ -35,7 +35,9 @@ export interface SaveModelOptions {
   saveAsNew?: boolean;
 }
 
-const STORAGE_KEY = 'technic_studio_model_library_v1';
+const LEGACY_STORAGE_KEY = 'technic_studio_model_library_v1';
+const STORAGE_KEY = 'technic_studio_model_library_v2';
+const CURRENT_PROJECT_VERSION = '2.0.0';
 const DEFAULT_CUSTOM_FOLDER = 'Proiectele Mele';
 const DEFAULT_SUBFOLDER = 'Generale';
 const BUILTIN_DATE = '2026-11-14T00:00:00.000Z';
@@ -211,6 +213,7 @@ const BUILT_IN_MODELS: ModelLibraryEntry[] = [
 function readCustomModels(): ModelLibraryEntry[] {
   if (typeof localStorage === 'undefined') return [];
   try {
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
@@ -219,6 +222,7 @@ function readCustomModels(): ModelLibraryEntry[] {
     const deduped: ModelLibraryEntry[] = [];
     for (const item of parsed) {
       if (!item || typeof item.id !== 'string' || seen.has(item.id)) continue;
+      if (item.project && item.project.version !== CURRENT_PROJECT_VERSION) continue;
       seen.add(item.id);
       deduped.push({
         ...item,
@@ -297,6 +301,7 @@ export function saveModelToLibrary(
 
   const savedProject: ProjectData = {
     ...project,
+    version: CURRENT_PROJECT_VERSION,
     id: targetId,
   };
 
@@ -337,6 +342,21 @@ export function deleteModelFromLibrary(id: string): void {
 }
 
 export async function resolveModelProject(entry: ModelLibraryEntry): Promise<ProjectData> {
+  if (
+    entry.builtIn &&
+    entry.mpdUrl &&
+    (!entry.modifiedBuiltIn || entry.project?.version !== CURRENT_PROJECT_VERSION)
+  ) {
+    const res = await fetch(entry.mpdUrl);
+    if (!res.ok) throw new Error(`Nu am putut încărca modelul ${entry.name}`);
+    const text = await res.text();
+    const imported = await importMPDToProject(text, entry.name);
+    return {
+      ...imported,
+      id: entry.id,
+      name: entry.name,
+    };
+  }
   if (entry.project) {
     return {
       ...entry.project,

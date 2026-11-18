@@ -84,7 +84,7 @@ export const PartThumbnailImg: React.FC<{ part: PartDefinition; className?: stri
   }
 );
 
-const MODEL_THUMB_CACHE_PREFIX = 'technic_studio_model_thumb_';
+const MODEL_THUMB_CACHE_PREFIX = 'technic_studio_model_thumb_v2_';
 
 let modelThumbnailTail: Promise<void> = Promise.resolve();
 

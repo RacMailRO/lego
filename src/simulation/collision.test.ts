@@ -420,4 +420,17 @@ describe('collision (Stage 5 OBB SAT & automatic travel limits)', () => {
     const elapsedMs = performance.now() - t0;
     expect(elapsedMs).toBeLessThan(250);
   });
+
+  it('autoResolvePartOverlaps with empty mates array on 9392-1.mpd detects mates internally and moves 0 parts', async () => {
+    const mpdPath = path.resolve(process.cwd(), 'public', 'ldraw', 'models', '9392-1.mpd');
+    const mpdText = fs.readFileSync(mpdPath, 'utf8');
+    const project = await importMPDNode(mpdText, '9392-1');
+    await preloadNodeProjectGeometries(project.scene.parts);
+
+    const { parts: out, resolvedCount } = autoResolvePartOverlaps(project.scene.parts, []);
+    expect(resolvedCount).toBe(0);
+    for (let i = 0; i < project.scene.parts.length; i++) {
+      expect(out[i].position).toEqual(project.scene.parts[i].position);
+    }
+  });
 });

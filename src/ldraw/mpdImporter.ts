@@ -267,7 +267,7 @@ export async function finalizeMPDPlacements(
 
   const now = new Date().toISOString();
   return {
-    version: '1.0.0',
+    version: '2.0.0',
     id: crypto.randomUUID(),
     name,
     createdAt: now,

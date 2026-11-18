@@ -1455,18 +1455,19 @@ export function autoResolvePartOverlaps(
     position: [...p.position] as Vec3,
     quaternion: [...p.quaternion] as Quat,
   }));
+  const activeMates = mates.length > 0 ? mates : detectSceneMatesCached(working).mates;
   let resolvedCount = phased.alignedCount;
   const matedCountByPart = new Map<string, number>();
-  for (const m of mates) {
+  for (const m of activeMates) {
     matedCountByPart.set(m.partAId, (matedCountByPart.get(m.partAId) ?? 0) + 1);
     matedCountByPart.set(m.partBId, (matedCountByPart.get(m.partBId) ?? 0) + 1);
   }
 
   for (let pass = 0; pass < 3; pass++) {
-    const ctx = buildCollisionContext(working, mates);
+    const ctx = buildCollisionContext(working, activeMates);
     if (ctx.restOverlaps.size === 0) break;
 
-    const misaligned = findMisalignedConnectors(working, mates);
+    const misaligned = findMisalignedConnectors(working, activeMates);
     if (misaligned.length === 0) break;
 
     let movedThisPass = false;

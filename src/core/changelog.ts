@@ -6,11 +6,22 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.5.0';
+export const APP_VERSION = '0.5.1';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.5.1',
+    date: '2026-11-18',
+    branch: 'feat/generalized-simulation',
+    title: 'Invalidare cache localStorage pre-origin-LDraw (9392) și rezolvare suprapuneri în modul Edit',
+    changes: [
+      'Migrat librăria de modele la technic_studio_model_library_v2 (curățare automată cheie veche v1 și ignorare proiecte v1.0.0 cu poziții decalat-centrate față de originea LDraw curentă) și prefix cache miniaturi v2.',
+      'Forțat reîncărcarea din mpdUrl pentru modelele built-in fără override valid v2.0.0.',
+      'Detectat automat activeMates în autoResolvePartOverlaps când este apelat cu lista goală din modul Edit, prevenind deplasarea pieselor deja îmbinate.',
+    ],
+  },
   {
     version: '0.5.0',
     date: '2026-11-18',
