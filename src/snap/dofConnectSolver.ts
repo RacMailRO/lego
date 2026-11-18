@@ -470,19 +470,24 @@ export function solveConnectWithDOF(
   const goalLocalA = new THREE.Vector3(...sourcePoint.point.position);
   const goalLocalB = new THREE.Vector3(...targetPoint.point.position);
   let goalSlide: (SlideLimit & { preferred: number }) | undefined;
+  const alreadyMated = nonGearMates.some(
+    (m) =>
+      (m.partAId === sourcePart.id && m.partBId === targetPart.id) ||
+      (m.partAId === targetPart.id && m.partBId === sourcePart.id)
+  );
   if (sourceConn && targetConn && AXIAL_KINDS.has(sourceConn.kind) && AXIAL_KINDS.has(targetConn.kind)) {
-    goalLocalA.set(...(sourceConn.origin as Vec3));
-    goalLocalB.set(...(targetConn.origin as Vec3));
     const worldOf = (local: THREE.Vector3, part: PartInstance) =>
       local
         .clone()
         .applyQuaternion(new THREE.Quaternion(...part.quaternion))
         .add(new THREE.Vector3(...part.position));
-    const toTarget = worldOf(goalLocalB, targetPart)
-      .sub(worldOf(goalLocalA, sourcePart))
-      .dot(sourcePoint.worldAxis);
 
     if (alignOnly) {
+      goalLocalA.set(...(sourceConn.origin as Vec3));
+      goalLocalB.set(...(targetConn.origin as Vec3));
+      const toTarget = worldOf(goalLocalB, targetPart)
+        .sub(worldOf(goalLocalA, sourcePart))
+        .dot(sourcePoint.worldAxis);
       // Aligning two holes (female-to-female): keep them coaxial & separated along the axis
       // by at least the sum of their half-thicknesses so the parts never intersect.
       const minSep = (sourceConn.length + targetConn.length) / 2;
@@ -492,7 +497,12 @@ export function solveConnectWithDOF(
         sign > 0
           ? { min: minSep, max: 100, preferred: sep }
           : { min: -100, max: -minSep, preferred: -sep };
-    } else {
+    } else if (!alreadyMated) {
+      goalLocalA.set(...(sourceConn.origin as Vec3));
+      goalLocalB.set(...(targetConn.origin as Vec3));
+      const toTarget = worldOf(goalLocalB, targetPart)
+        .sub(worldOf(goalLocalA, sourcePart))
+        .dot(sourcePoint.worldAxis);
       // Full engagement of the shorter connector; an axle may stop up to a quarter stud short of it
       const isAxle = sourceConn.kind === 'axle_shaft' || targetConn.kind === 'axle_shaft';
       const flush = Math.abs(sourceConn.length - targetConn.length) / 2;

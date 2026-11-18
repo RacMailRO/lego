@@ -1,5 +1,6 @@
 import type { Connection, PartInstance, Quat, Vec3 } from '../core/types';
 import type { Mate } from './mateDetector';
+import type { MobilityOptions } from './mobility';
 import { analyzeSceneMobility } from './sceneMobility';
 
 export interface AssemblyMember {
@@ -80,8 +81,12 @@ const analysisCache = new WeakMap<PartInstance[], MechanismAnalysis>();
  */
 export function analyzeMechanisms(
   parts: PartInstance[],
-  _connections: Connection[]
+  _connections: Connection[],
+  mobilityOptions?: MobilityOptions
 ): MechanismAnalysis {
+  if (mobilityOptions) {
+    return analyzeSceneMobility(parts, mobilityOptions).analysis;
+  }
   let analysis = analysisCache.get(parts);
   if (!analysis) {
     analysis = analyzeSceneMobility(parts).analysis;

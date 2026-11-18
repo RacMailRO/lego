@@ -1139,6 +1139,14 @@ function wrapAngleNegPiToPi(rad: number): number {
   return a - Math.PI;
 }
 
+function wrapSignedPeriod(value: number, period: number): number {
+  let v = (value + period * 0.5) % period;
+  if (v < 0) v += period;
+  return v - period * 0.5;
+}
+
+const WORM_THREAD_PITCH_STUDS = 0.4;
+
 function orthonormalBasisPerpTo(axis: THREE.Vector3): { u0: THREE.Vector3; v0: THREE.Vector3 } {
   const ax = axis.clone().normalize();
   const ref = Math.abs(ax.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
@@ -1191,31 +1199,19 @@ function extractGearToothLocalVector(
 
     phi0 = 0;
     if (maxR > 0.25) {
-      const numBins = 16;
-      const period = (2 * Math.PI) / teeth;
-      const bins = new Float64Array(numBins);
-      const rCut = maxR * 0.45;
+      const rTipCut = maxR * 0.92;
+      let cTip = 0;
+      let sTip = 0;
+      let tipCount = 0;
       for (let i = 0; i < ptsR.length; i++) {
-        if (ptsR[i] < rCut) continue;
-        let ang = Math.atan2(ptsV[i], ptsU[i]) % period;
-        if (ang < 0) ang += period;
-        const b = Math.min(numBins - 1, Math.floor((ang / period) * numBins));
-        if (ptsR[i] > bins[b]) bins[b] = ptsR[i];
+        if (ptsR[i] < rTipCut) continue;
+        const theta = teeth * Math.atan2(ptsV[i], ptsU[i]);
+        cTip += Math.cos(theta);
+        sTip += Math.sin(theta);
+        tipCount++;
       }
-      let cSum = 0;
-      let sSum = 0;
-      let minBin = Infinity;
-      let maxBin = 0;
-      for (let b = 0; b < numBins; b++) {
-        if (bins[b] <= 0) continue;
-        if (bins[b] < minBin) minBin = bins[b];
-        if (bins[b] > maxBin) maxBin = bins[b];
-        const theta = ((b + 0.5) / numBins) * (2 * Math.PI);
-        cSum += bins[b] * Math.cos(theta);
-        sSum += bins[b] * Math.sin(theta);
-      }
-      if (maxBin - minBin > 0.02) {
-        phi0 = Math.atan2(sSum, cSum) / teeth;
+      if (tipCount > 0 && Math.hypot(cTip, sTip) > 1e-4) {
+        phi0 = Math.atan2(sTip, cTip) / teeth;
       }
     }
     perMap.set(key, phi0);
@@ -1239,19 +1235,21 @@ function signedAngleAroundAxis(
 }
 
 /**
- * Aligns meshing parallel gear tooth phases (tooth-to-valley) while rigidly co-rotating each
- * gear's entire coaxial shaft cluster (`axle_shaft <-> axle_bore` prismatic mates) around the
- * gear shaft axis so gears and cross axles never intersect geometrically.
+ * Aligns meshing gear tooth phases (`parallel`, `perpendicular` bevel, and `worm` screw meshes)
+ * while rigidly co-rotating each gear's entire coaxial shaft cluster (`axle_shaft <-> axle_bore`
+ * prismatic mates) around its shaft axis so gears and cross axles never intersect geometrically.
  */
 export function autoAlignGearPhases(
   parts: PartInstance[],
   mates?: Mate[]
 ): { parts: PartInstance[]; alignedCount: number } {
   const resolvedMates = mates && mates.length > 0 ? mates : detectSceneMatesCached(parts).mates;
-  const parallelGearMates = resolvedMates.filter(
-    (m) => m.joint === 'gear' && m.gear?.kind === 'parallel'
+  const alignableGearMates = resolvedMates.filter(
+    (m) =>
+      m.joint === 'gear' &&
+      (m.gear?.kind === 'parallel' || m.gear?.kind === 'perpendicular' || m.gear?.kind === 'worm')
   );
-  if (parallelGearMates.length === 0) {
+  if (alignableGearMates.length === 0) {
     return { parts, alignedCount: 0 };
   }
 
@@ -1342,7 +1340,7 @@ export function autoAlignGearPhases(
   };
 
   const gearEdgesByPart = new Map<string, Mate[]>();
-  for (const m of parallelGearMates) {
+  for (const m of alignableGearMates) {
     (gearEdgesByPart.get(m.partAId) ?? (gearEdgesByPart.set(m.partAId, []), gearEdgesByPart.get(m.partAId)!)).push(m);
     (gearEdgesByPart.get(m.partBId) ?? (gearEdgesByPart.set(m.partBId, []), gearEdgesByPart.get(m.partBId)!)).push(m);
   }
@@ -1390,42 +1388,122 @@ export function autoAlignGearPhases(
           connsB.find((c) => c.kind === 'gear');
         if (!cA?.gear || !cB?.gear) continue;
 
-        const teethA = cA.gear.teeth;
-        const teethB = cB.gear.teeth;
         const qA = new THREE.Quaternion(...pA.quaternion);
         const qB = new THREE.Quaternion(...pB.quaternion);
         const centerA = new THREE.Vector3(...cA.origin).applyQuaternion(qA).add(new THREE.Vector3(...pA.position));
         const centerB = new THREE.Vector3(...cB.origin).applyQuaternion(qB).add(new THREE.Vector3(...pB.position));
-        const uAxis = new THREE.Vector3(...cA.axis).applyQuaternion(qA).normalize();
+        const uAxisA = new THREE.Vector3(...cA.axis).applyQuaternion(qA).normalize();
+        const uAxisB = new THREE.Vector3(...cB.axis).applyQuaternion(qB).normalize();
+        const cidA = clusterIdByPart.get(partAId)!;
+        const cidB = clusterIdByPart.get(partBId)!;
 
-        const e1 = centerB.clone().sub(centerA);
-        e1.addScaledVector(uAxis, -e1.dot(uAxis));
-        if (e1.lengthSq() < 1e-6) continue;
-        e1.normalize();
-        const negE1 = e1.clone().negate();
+        if (m.gear?.kind === 'worm') {
+          const wormOnA = cA.gear.type === 'worm';
+          const pWheel = wormOnA ? pB : pA;
+          const cWheel = wormOnA ? cB : cA;
+          const qWorm = wormOnA ? qA : qB;
+          const qWheel = wormOnA ? qB : qA;
+          const wormPos = wormOnA ? centerA : centerB;
+          const wheelPos = wormOnA ? centerB : centerA;
+          const wormAxis = wormOnA ? uAxisA : uAxisB;
+          const wheelAxis = wormOnA ? uAxisB : uAxisA;
+          const cidWorm = wormOnA ? cidA : cidB;
+          const cidWheel = wormOnA ? cidB : cidA;
+          const teethWheel = cWheel.gear!.teeth;
+          const pitchRadius = cWheel.gear!.pitchRadius || teethWheel / 16;
+
+          const toWheel = wheelPos.clone().sub(wormPos);
+          toWheel.addScaledVector(wormAxis, -toWheel.dot(wormAxis));
+          if (toWheel.lengthSq() >= 1e-6 && teethWheel >= 4) {
+            toWheel.normalize();
+            const toWorm = toWheel.clone().negate();
+            const localToWheel = toWheel.clone().applyQuaternion(qWorm.clone().invert());
+            const thetaContact = Math.atan2(localToWheel.y, localToWheel.x);
+            const zOnWorm = wheelPos.clone().sub(wormPos).dot(wormAxis);
+            const zValley = (WORM_THREAD_PITCH_STUDS / (2 * Math.PI)) * thetaContact - 0.05;
+            const dzValley = wrapSignedPeriod(zValley - zOnWorm, WORM_THREAD_PITCH_STUDS);
+
+            const localToothWheel = extractGearToothLocalVector(pWheel, cWheel.origin, cWheel.axis, teethWheel);
+            const worldToothWheel = localToothWheel.applyQuaternion(qWheel);
+            worldToothWheel.addScaledVector(wheelAxis, -worldToothWheel.dot(wheelAxis)).normalize();
+
+            const eTarget = toWorm.clone().multiplyScalar(pitchRadius).addScaledVector(wormAxis, dzValley).normalize();
+            const period = (2 * Math.PI) / teethWheel;
+            const angErr = wrapSignedPeriod(
+              signedAngleAroundAxis(worldToothWheel, eTarget, wheelAxis, crossTmp),
+              period
+            );
+
+            if (Math.abs(angErr) > 0.03) {
+              if (!lockedClusters.has(cidWheel) && isClusterRotatableAbout(cidWheel, wheelPos, wheelAxis)) {
+                rotateCluster(cidWheel, wheelPos, wheelAxis, angErr);
+                alignedCount++;
+              } else if (!lockedClusters.has(cidWorm) && isClusterRotatableAbout(cidWorm, wormPos, wormAxis)) {
+                const angTooth = wrapSignedPeriod(
+                  signedAngleAroundAxis(toWorm, worldToothWheel, wheelAxis, crossTmp),
+                  period
+                );
+                const zToothOffset = toWorm
+                  .clone()
+                  .applyAxisAngle(wheelAxis, angTooth)
+                  .multiplyScalar(pitchRadius)
+                  .dot(wormAxis);
+                const shiftZ = wrapSignedPeriod(zOnWorm + zToothOffset - zValley, WORM_THREAD_PITCH_STUDS);
+                const deltaWorm = -((2 * Math.PI) / WORM_THREAD_PITCH_STUDS) * shiftZ;
+                if (Math.abs(deltaWorm) > 0.04) {
+                  rotateCluster(cidWorm, wormPos, wormAxis, deltaWorm);
+                  alignedCount++;
+                }
+              }
+            }
+          }
+          lockedClusters.add(cidA);
+          lockedClusters.add(cidB);
+          for (const nbId of clusterMembers.get(cidB) ?? [partBId]) {
+            if (gearEdgesByPart.has(nbId)) queue.push(nbId);
+          }
+          continue;
+        }
+
+        const isPerp = m.gear?.kind === 'perpendicular';
+        const teethA = cA.gear.teeth;
+        const teethB = cB.gear.teeth;
+        const eA = centerB.clone().sub(centerA);
+        eA.addScaledVector(uAxisA, -eA.dot(uAxisA));
+        if (eA.lengthSq() < 1e-6) continue;
+        eA.normalize();
+
+        let axisB = uAxisA;
+        let eB: THREE.Vector3;
+        if (isPerp) {
+          axisB = uAxisB;
+          eB = centerA.clone().sub(centerB);
+          eB.addScaledVector(axisB, -eB.dot(axisB));
+          if (eB.lengthSq() < 1e-6) continue;
+          eB.normalize();
+        } else {
+          eB = eA.clone().negate();
+        }
 
         const localToothA = extractGearToothLocalVector(pA, cA.origin, cA.axis, teethA);
         const localToothB = extractGearToothLocalVector(pB, cB.origin, cB.axis, teethB);
         const worldToothA = localToothA.applyQuaternion(qA);
-        worldToothA.addScaledVector(uAxis, -worldToothA.dot(uAxis)).normalize();
+        worldToothA.addScaledVector(uAxisA, -worldToothA.dot(uAxisA)).normalize();
         const worldToothB = localToothB.applyQuaternion(qB);
-        worldToothB.addScaledVector(uAxis, -worldToothB.dot(uAxis)).normalize();
+        worldToothB.addScaledVector(axisB, -worldToothB.dot(axisB)).normalize();
 
-        const angA = signedAngleAroundAxis(worldToothA, e1, uAxis, crossTmp);
-        const angB = signedAngleAroundAxis(worldToothB, negE1, uAxis, crossTmp);
+        const angA = signedAngleAroundAxis(worldToothA, eA, uAxisA, crossTmp);
+        const angB = signedAngleAroundAxis(worldToothB, eB, axisB, crossTmp);
         const phaseA = teethA * angA;
         const phaseB = teethB * angB;
         const errPhase = wrapAngleNegPiToPi(phaseA + phaseB - Math.PI);
 
-        const cidA = clusterIdByPart.get(partAId)!;
-        const cidB = clusterIdByPart.get(partBId)!;
-
         if (Math.abs(errPhase) > 0.08) {
-          if (!lockedClusters.has(cidB) && isClusterRotatableAbout(cidB, centerB, uAxis)) {
-            rotateCluster(cidB, centerB, uAxis, errPhase / teethB);
+          if (!lockedClusters.has(cidB) && isClusterRotatableAbout(cidB, centerB, axisB)) {
+            rotateCluster(cidB, centerB, axisB, errPhase / teethB);
             alignedCount++;
-          } else if (!lockedClusters.has(cidA) && isClusterRotatableAbout(cidA, centerA, uAxis)) {
-            rotateCluster(cidA, centerA, uAxis, errPhase / teethA);
+          } else if (!lockedClusters.has(cidA) && isClusterRotatableAbout(cidA, centerA, uAxisA)) {
+            rotateCluster(cidA, centerA, uAxisA, errPhase / teethA);
             alignedCount++;
           }
         }

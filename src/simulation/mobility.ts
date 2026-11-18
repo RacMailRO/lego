@@ -156,7 +156,7 @@ interface Joint {
  * keeps lever arms short, so singular values reflect the joint geometry and not how far
  * the body is from some global origin.
  */
-function constraintVectors(joint: Joint, c: V3): number[][] {
+function constraintVectors(joint: Joint, c: V3, isBodyA = true): number[][] {
   const p = sub(joint.point, c);
   const pointRow = (n: V3): number[] => [...cross(p, n), ...n];
   const angularRow = (u: V3): number[] => [...u, 0, 0, 0];
@@ -187,10 +187,14 @@ function constraintVectors(joint: Joint, c: V3): number[][] {
       // The two pitch surfaces have the same velocity along the tangent at the pitch point
       const row = pointRow(g.tangent);
       if (g.kind === 'worm' && g.wormAxis) {
-        // A worm also feeds the gear along its own axis as it turns
-        row[0] += WORM_ADVANCE_PER_RADIAN * g.wormAxis[0];
-        row[1] += WORM_ADVANCE_PER_RADIAN * g.wormAxis[1];
-        row[2] += WORM_ADVANCE_PER_RADIAN * g.wormAxis[2];
+        // Right-handed worm helix (4716.dat): rotating +rad about +wormAxis advances the
+        // engaged gear tooth along -wormAxis, applied exclusively to the worm body's twist row.
+        const isWorm = Boolean(g.wormIsA) === isBodyA;
+        if (isWorm) {
+          row[0] -= WORM_ADVANCE_PER_RADIAN * g.wormAxis[0];
+          row[1] -= WORM_ADVANCE_PER_RADIAN * g.wormAxis[1];
+          row[2] -= WORM_ADVANCE_PER_RADIAN * g.wormAxis[2];
+        }
       }
       return [row];
     }
@@ -475,13 +479,13 @@ export function analyzeMobility(
           ca !== undefined
             ? isChain
               ? [[joint.axis[0] * joint.gear!.teethA, joint.axis[1] * joint.gear!.teethA, joint.axis[2] * joint.gear!.teethA, 0, 0, 0]]
-              : constraintVectors(joint, bodyCentre.get(a)!)
+              : constraintVectors(joint, bodyCentre.get(a)!, true)
             : null;
         const wb =
           cb !== undefined
             ? isChain
               ? [[joint.axis[0] * joint.gear!.teethB, joint.axis[1] * joint.gear!.teethB, joint.axis[2] * joint.gear!.teethB, 0, 0, 0]]
-              : constraintVectors(joint, bodyCentre.get(b)!)
+              : constraintVectors(joint, bodyCentre.get(b)!, false)
             : null;
         const count = (wa ?? wb ?? []).length;
         for (let r = 0; r < count; r++) {

@@ -95,7 +95,9 @@ export const ConnectAlignPanel: React.FC = () => {
         ? { ...p, mechanical: { ...p.mechanical, fixed: true } }
         : p
     );
-    const analysis = analyzeMechanisms(partsWithPins, state.connections);
+    const analysis = analyzeMechanisms(partsWithPins, state.connections, {
+      ignoreAxialSliding: false,
+    });
     const rest = new Map<string, RestPose>(
       state.parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }])
     );

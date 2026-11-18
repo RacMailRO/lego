@@ -288,14 +288,19 @@ export function matchGears(ga: WorldConnector, gb: WorldConnector): GearMatch | 
   if (axesDot < 0.035) {
     const bevel = (t: string) => t === 'bevel' || t === 'double_bevel';
     if (!bevel(fa.type) || !bevel(fb.type)) return null;
-    // Each gear centre must sit one (other gear's) radius away from the other gear's axis
-    const ra = perpendicularRadius(fa.teeth);
-    const rb = perpendicularRadius(fb.teeth);
+    // Each gear centre must sit one (other gear's) bevel radius away from the other gear's axis
+    // (either inner cone `(teeth - 4)/16` or outer double-bevel face `(teeth + 4)/16`)
+    const raIn = perpendicularRadius(fa.teeth);
+    const rbIn = perpendicularRadius(fb.teeth);
+    const raOut = raIn + 0.5;
+    const rbOut = rbIn + 0.5;
     const distAToAxisB = len(sub(d, scl(second.a, dot(d, second.a))));
     const distBToAxisA = len(sub(d, scl(first.a, dot(d, first.a))));
     // The axes themselves must intersect
     const n = normalize(cross(first.a, second.a));
     const skew = Math.abs(dot(d, n));
+    const errA = Math.min(Math.abs(distAToAxisB - rbIn), Math.abs(distAToAxisB - rbOut));
+    const errB = Math.min(Math.abs(distBToAxisA - raIn), Math.abs(distBToAxisA - raOut));
     // Pitch point: on the line through the apex (where the axes cross) whose distances to
     // the two axes are in the ratio of the tooth counts, level with gear A.
     const apex = add(first.o, scl(first.a, dot(d, first.a)));
@@ -306,7 +311,7 @@ export function matchGears(ga: WorldConnector, gb: WorldConnector): GearMatch | 
     return {
       kind: 'perpendicular',
       point: add(first.o, scl(toB, (len(toA) * fa.teeth) / (fb.teeth * lenB))),
-      error: Math.max(Math.abs(distAToAxisB - rb), Math.abs(distBToAxisA - ra), skew),
+      error: Math.max(errA, errB, skew),
       tangent: normalize(cross(first.a, toB)),
     };
   }

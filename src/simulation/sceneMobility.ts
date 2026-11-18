@@ -9,7 +9,7 @@ import { getCachedLDrawGeometry } from '../ldraw/ldrawLoader';
 import { getPartDefinition } from '../parts/library';
 import { type Mate, type MatePart, type MateWarning } from './mateDetector';
 import type { AssemblyMode, ChainLoop, MechanismAnalysis, MechanismAssembly, SliderCrank } from './mechanismGraph';
-import { analyzeMobility, type Mechanism, type MobilityPart, type MobilityResult } from './mobility';
+import { analyzeMobility, type Mechanism, type MobilityOptions, type MobilityPart, type MobilityResult } from './mobility';
 import { detectSceneMatesCached, findClosedLinkLoops } from './sceneMates';
 
 /** Parts wider than this across their axis (wheels, gears, turntables) are never "passive". */
@@ -330,7 +330,10 @@ function detectChainLoops(
   return results;
 }
 
-export function analyzeSceneMobility(parts: PartInstance[]): SceneMobilityReport {
+export function analyzeSceneMobility(
+  parts: PartInstance[],
+  mobilityOptions: MobilityOptions = {}
+): SceneMobilityReport {
   const t0 = now();
   const partById = new Map(parts.map((p) => [p.id, p]));
   const { mateParts, mates: rawMates, warnings: mateWarnings } = detectSceneMatesCached(parts);
@@ -404,7 +407,10 @@ export function analyzeSceneMobility(parts: PartInstance[]): SceneMobilityReport
   const t1 = now();
 
   const mobilityParts = parts.map((p, i) => describePart(p, mateParts[i].connectors));
-  const mobility = analyzeMobility(mobilityParts, mates, { rigidLinks: proximityLinks(parts, mates) });
+  const mobility = analyzeMobility(mobilityParts, mates, {
+    ...mobilityOptions,
+    rigidLinks: [...(mobilityOptions.rigidLinks ?? []), ...proximityLinks(parts, mates)],
+  });
   const t2 = now();
   const nameOf = (id: string): string => partById.get(id)?.name ?? id;
   const weightOf = new Map(mobilityParts.map((p) => [p.id, p.weight ?? 1]));

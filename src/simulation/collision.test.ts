@@ -433,4 +433,143 @@ describe('collision (Stage 5 OBB SAT & automatic travel limits)', () => {
       expect(out[i].position).toEqual(project.scene.parts[i].position);
     }
   });
+
+  it('autoAlignGearPhases aligns unphased 90° bevel gears (32269+32270) and worm+24T together with their coaxial shafts', async () => {
+    // 1. Unphased 90° bevel gears (both at phase 0 -> teeth collide)
+    const bevelParts: PartInstance[] = [
+      {
+        id: 'b20',
+        partId: 'ldraw-32269',
+        name: 'Bevel 20T',
+        position: [1.0, 0, 0],
+        quaternion: [0, Math.SQRT1_2, 0, Math.SQRT1_2],
+        color: '#888888',
+        groupId: null,
+        lockedAxes: { x: false, y: false, z: false },
+        mechanical: { fixed: true },
+      },
+      {
+        id: 'b12',
+        partId: 'ldraw-32270',
+        name: 'Bevel 12T',
+        position: [0, 0, 1.5],
+        quaternion: [0, 0, 0, 1],
+        color: '#e4cd9e',
+        groupId: null,
+        lockedAxes: { x: false, y: false, z: false },
+      },
+      {
+        id: 'b12-axle',
+        partId: 'ldraw-4519',
+        name: 'Bevel 12T Axle',
+        position: [0, 0, 2.0],
+        quaternion: [0, Math.SQRT1_2, 0, Math.SQRT1_2],
+        color: '#222222',
+        groupId: null,
+        lockedAxes: { x: false, y: false, z: false },
+      },
+    ];
+    await preloadNodeProjectGeometries(bevelParts);
+    const bevelAligned = autoAlignGearPhases(bevelParts);
+    expect(bevelAligned.alignedCount).toBeGreaterThanOrEqual(1);
+    const b12Out = bevelAligned.parts.find((p) => p.id === 'b12')!;
+    const b12AxleOut = bevelAligned.parts.find((p) => p.id === 'b12-axle')!;
+    const q12Delta = new THREE.Quaternion(...b12Out.quaternion).multiply(
+      new THREE.Quaternion(...bevelParts[1].quaternion).invert()
+    );
+    const qAxDelta = new THREE.Quaternion(...b12AxleOut.quaternion).multiply(
+      new THREE.Quaternion(...bevelParts[2].quaternion).invert()
+    );
+    const ang12 = 2 * Math.acos(Math.min(1, Math.abs(q12Delta.w)));
+    expect(ang12).toBeCloseTo(Math.PI / 12, 2);
+    expect(Math.abs(q12Delta.dot(qAxDelta))).toBeCloseTo(1, 4);
+
+    // 2. Unphased worm (4716 at phase 0) + 24T wheel
+    const wormParts: PartInstance[] = [
+      {
+        id: 'w4716',
+        partId: 'ldraw-4716',
+        name: 'Worm',
+        position: [0, 2, 0],
+        quaternion: [0, 0, 0, 1],
+        color: '#a0a5a9',
+        groupId: null,
+        lockedAxes: { x: false, y: false, z: false },
+        mechanical: { fixed: true },
+      },
+      {
+        id: 'w24',
+        partId: 'ldraw-3648b',
+        name: 'Gear 24T',
+        position: [0, 0, 0],
+        quaternion: [0, Math.SQRT1_2, 0, Math.SQRT1_2],
+        color: '#f2cd37',
+        groupId: null,
+        lockedAxes: { x: false, y: false, z: false },
+      },
+    ];
+    await preloadNodeProjectGeometries(wormParts);
+    const countCrossings = (a: PartInstance, b: PartInstance): number => {
+      const gA = getCachedLDrawGeometry(a.partId.replace(/^ldraw-/, ''))!;
+      const gB = getCachedLDrawGeometry(b.partId.replace(/^ldraw-/, ''))!;
+      const trisOf = (p: PartInstance, g: THREE.BufferGeometry): THREE.Triangle[] => {
+        const q = new THREE.Quaternion(...p.quaternion);
+        const t = new THREE.Vector3(...p.position);
+        const pos = g.attributes.position;
+        const idx = g.index;
+        const n = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+        const res: THREE.Triangle[] = [];
+        for (let i = 0; i < n; i++) {
+          const i0 = idx ? idx.getX(i * 3) : i * 3;
+          const i1 = idx ? idx.getX(i * 3 + 1) : i * 3 + 1;
+          const i2 = idx ? idx.getX(i * 3 + 2) : i * 3 + 2;
+          const v0 = new THREE.Vector3(pos.getX(i0), pos.getY(i0), pos.getZ(i0)).applyQuaternion(q).add(t);
+          const v1 = new THREE.Vector3(pos.getX(i1), pos.getY(i1), pos.getZ(i1)).applyQuaternion(q).add(t);
+          const v2 = new THREE.Vector3(pos.getX(i2), pos.getY(i2), pos.getZ(i2)).applyQuaternion(q).add(t);
+          if (v0.y > 1.2 || v1.y > 1.2 || v2.y > 1.2 || v0.y < 1.8) res.push(new THREE.Triangle(v0, v1, v2));
+        }
+        return res;
+      };
+      const nearA = trisOf(a, gA);
+      const nearB = trisOf(b, gB);
+      const ray = new THREE.Ray();
+      const hit = new THREE.Vector3();
+      const dir = new THREE.Vector3();
+      const ba = new THREE.Box3();
+      const bb = new THREE.Box3();
+      let hits = 0;
+      for (const ta of nearA) {
+        ba.setFromPoints([ta.a, ta.b, ta.c]).expandByScalar(0.01);
+        for (const tb of nearB) {
+          bb.setFromPoints([tb.a, tb.b, tb.c]);
+          if (!ba.intersectsBox(bb)) continue;
+          for (const [p0, p1] of [
+            [ta.a, ta.b],
+            [ta.b, ta.c],
+            [ta.c, ta.a],
+          ]) {
+            dir.subVectors(p1, p0);
+            const l = dir.length();
+            if (l < 1e-6) continue;
+            ray.set(p0, dir.multiplyScalar(1 / l));
+            if (ray.intersectTriangle(tb.a, tb.b, tb.c, false, hit)) {
+              const d = hit.distanceTo(p0);
+              if (d > 0.015 && d < l - 0.015) {
+                hits++;
+                break;
+              }
+            }
+          }
+        }
+      }
+      return hits;
+    };
+
+    // Unphased worm + 24T collides heavily at rest; autoAlignGearPhases drops intersections to 0
+    expect(countCrossings(wormParts[0], wormParts[1])).toBeGreaterThan(20);
+    const wormAligned = autoAlignGearPhases(wormParts);
+    expect(wormAligned.alignedCount).toBeGreaterThanOrEqual(1);
+    const w24Out = wormAligned.parts.find((p) => p.id === 'w24')!;
+    expect(countCrossings(wormAligned.parts[0], w24Out)).toBe(0);
+  });
 });
