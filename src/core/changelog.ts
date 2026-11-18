@@ -6,11 +6,20 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.5.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.5.0',
+    date: '2026-11-18',
+    branch: 'feat/generalized-simulation',
+    title: 'Auto-fazare roată dințată + ax la conectare în editor',
+    changes: [
+      'Integrat autoAlignGearPhases în applySnapCandidate, applyDirectConnection și applySolvedConnectTransforms astfel încât angrenarea în editor să sincronizeze automat faza dinților împreună cu axul coaxial.',
+    ],
+  },
   {
     version: '0.4.0',
     date: '2026-11-18',

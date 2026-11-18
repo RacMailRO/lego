@@ -23,6 +23,7 @@ import { splitShockAbsorbersInScene } from '../snap/universalJointSplit';
 import { composePreviewPoses, getAssemblyModes, type RestPose } from '../simulation/kinematicSolver';
 import { analyzeMechanisms, type MechanismAnalysis } from '../simulation/mechanismGraph';
 import {
+  autoAlignGearPhases,
   autoResolvePartOverlaps,
   buildCollisionContext,
   detectPoseCollisions,
@@ -1151,8 +1152,10 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       };
     });
 
+    const alignedParts = autoAlignGearPhases(updatedParts).parts;
+
     // Prune any stale connections that are no longer geometrically coincident after moving
-    const validExisting = pruneBrokenConnections(updatedParts, s.connections);
+    const validExisting = pruneBrokenConnections(alignedParts, s.connections);
 
     // Avoid duplicate connection on the exact same pair of points
     const alreadyConnected = validExisting.some(
@@ -1182,7 +1185,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         ];
 
     set({
-      parts: updatedParts,
+      parts: alignedParts,
       connections: newConnections,
       activeSnapCandidate: null,
       isDirty: true,
@@ -1228,7 +1231,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       };
     });
 
-    const validExisting = pruneBrokenConnections(updatedParts, s.connections);
+    const alignedParts = autoAlignGearPhases(updatedParts).parts;
+    const validExisting = pruneBrokenConnections(alignedParts, s.connections);
     let finalConnections = validExisting;
 
     if (recordPhysicalConnection) {
@@ -1259,7 +1263,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     }
 
     set({
-      parts: updatedParts,
+      parts: alignedParts,
       connections: finalConnections,
       activeSnapCandidate: null,
       isDirty: true,
@@ -1280,7 +1284,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const t = transforms.get(p.id);
       return t ? { ...p, position: t.position, quaternion: t.quaternion } : p;
     });
-    const validExisting = pruneBrokenConnections(updatedParts, s.connections);
+    const alignedParts = autoAlignGearPhases(updatedParts).parts;
+    const validExisting = pruneBrokenConnections(alignedParts, s.connections);
     let finalConnections = validExisting;
     if (newConnection) {
       const alreadyConnected = validExisting.some(
@@ -1302,7 +1307,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       }
     }
     set({
-      parts: updatedParts,
+      parts: alignedParts,
       connections: finalConnections,
       activeSnapCandidate: null,
       isDirty: true,

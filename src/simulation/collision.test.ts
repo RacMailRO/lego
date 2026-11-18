@@ -354,24 +354,26 @@ describe('collision (Stage 5 OBB SAT & automatic travel limits)', () => {
     expect(ctx.restOverlaps.size).toBe(0);
   });
 
-  it('ansamblu-roata has 0 rest overlaps and 9392-steer front wheels spin freely 360 deg', async () => {
+  it('ansamblu-roata has 0 rest overlaps and 9392-steer front wheels steer freely > +-45 deg', async () => {
     const entries = getModelLibraryEntries();
     for (const id of ['builtin-ansamblu-roata', 'builtin-ansamblu-roata-referinta']) {
       const m = entries.find((e) => e.id === id)!;
-      await preloadNodeProjectGeometries(m.project.scene.parts);
-      const { mates } = detectSceneMatesCached(m.project.scene.parts);
-      const ctx = buildCollisionContext(m.project.scene.parts, mates, { checkRestOverlaps: true });
+      const proj = m.project ?? m.projectFactory!();
+      await preloadNodeProjectGeometries(proj.scene.parts);
+      const { mates } = detectSceneMatesCached(proj.scene.parts);
+      const ctx = buildCollisionContext(proj.scene.parts, mates, { checkRestOverlaps: true });
       expect(Array.from(ctx.restOverlaps), id).toEqual([]);
     }
 
     const steerModel = entries.find((e) => e.id === 'builtin-sol-9392-steer')!;
-    await preloadNodeProjectGeometries(steerModel.project.scene.parts);
-    const rep = analyzeSceneMobility(steerModel.project.scene.parts);
-    const ctx = buildCollisionContext(steerModel.project.scene.parts, rep.mates, {
+    const steerProj = steerModel.project ?? steerModel.projectFactory!();
+    await preloadNodeProjectGeometries(steerProj.scene.parts);
+    const rep = analyzeSceneMobility(steerProj.scene.parts);
+    const ctx = buildCollisionContext(steerProj.scene.parts, rep.mates, {
       checkRestOverlaps: true,
     });
     const rest = new Map(
-      steerModel.project.scene.parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }])
+      steerProj.scene.parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }])
     );
     const wheelModes = rep.analysis.assemblies
       .flatMap(getAssemblyModes)
@@ -380,7 +382,7 @@ describe('collision (Stage 5 OBB SAT & automatic travel limits)', () => {
     for (const wm of wheelModes) {
       const lim = findMotionLimits(
         (r) => composePreviewPoses(rep.analysis, rest, { [wm.id]: r }),
-        steerModel.project.scene.parts,
+        steerProj.scene.parts,
         ctx,
         rep.analysis.anchoredIds,
         Math.PI
