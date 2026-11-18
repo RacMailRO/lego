@@ -482,13 +482,13 @@ export class LegoModelBuilder {
     this.addAxle(8, 'Ax Ghidaj Cremalieră', [cx + 0.5, cy - 1.25, cz + 1.0], [1, 0, 0], LEGO_PALETTE.black, fixed);
 
     if (opts.hasHogKnob !== false) {
-      // Pereche conică exactă la 90°: 12T (r_perp=0.5) pe Z și 20T (r_perp=1.0) pe Y
-      this.addGear('ldraw-32270', 'Conic 12T Direcție Oriz', [cx, cy + 1.125, cz - 4.0], [0, 0, 1], 0, col.wheel);
-      this.addGear('ldraw-32269', 'Conic 20T Direcție Vert', [cx, cy + 1.625, cz - 5.0], [0, 1, 0], 0, col.wheel);
+      // Pereche conică exactă la 90°: 12T (r_out=1.0) pe Z la +1.5 și 20T (r_out=1.5) pe Y la +1.0
+      this.addGear('ldraw-32270', 'Conic 12T Direcție Oriz', [cx, cy + 1.125, cz - 3.5], [0, 0, 1], Math.PI / 12, col.wheel);
+      this.addGear('ldraw-32269', 'Conic 20T Direcție Vert', [cx, cy + 2.125, cz - 5.0], [0, 1, 0], 0, col.wheel);
       // Ax HOG vertical situat integral deasupra axului orizontal și lagăr pe -X pentru a lăsa liberă zona volanului
-      this.addAxle(6, 'Coloană HOG Verticală', [cx, cy + 4.625, cz - 5.0], [0, 1, 0], LEGO_PALETTE.black);
-      this.addPart('ldraw-32523', 'Turn Suport HOG', col.frame, [cx - 1.0, cy + 5.625, cz - 5.0], qBeamOrientation([1, 0, 0], [0, 1, 0]), fixed);
-      this.addPart('ldraw-32072', 'Buton Direcție HOG', col.steering, [cx, cy + 7.625, cz - 5.0], qGearOnAxis([0, 1, 0]));
+      this.addAxle(6, 'Coloană HOG Verticală', [cx, cy + 5.125, cz - 5.0], [0, 1, 0], LEGO_PALETTE.black);
+      this.addPart('ldraw-32523', 'Turn Suport HOG', col.frame, [cx - 1.0, cy + 6.125, cz - 5.0], qBeamOrientation([1, 0, 0], [0, 1, 0]), fixed);
+      this.addPart('ldraw-32072', 'Buton Direcție HOG', col.steering, [cx, cy + 8.125, cz - 5.0], qGearOnAxis([0, 1, 0]));
     }
 
     if (opts.hasCockpitWheel && opts.cockpitPos) {
@@ -590,11 +590,11 @@ export class LegoModelBuilder {
       this.addAxle(12, 'Ax Planetar Spate', [cx, cy, cz], [1, 0, 0], col.axle);
     }
 
-    // Coroană conică 20T (r_perp=1.0) la x = cx + 0.5 și Pinion conic 12T (r_perp=0.5) la z = cz + dirZ * 1.0
-    this.addGear('ldraw-32269', 'Coroană Conică 20T Diferențial', [cx + 0.5, cy, cz], [1, 0, 0], 0, col.gear);
-    this.addGear('ldraw-32270', 'Pinion Conic 12T Intrare', [cx, cy, cz + dirZ * 1.0], [0, 0, 1], 0, col.gear);
+    // Coroană conică 20T (r_out=1.5 -> x+1.0) și Pinion conic 12T (r_out=1.0 -> z+dirZ*1.5)
+    this.addGear('ldraw-32269', 'Coroană Conică 20T Diferențial', [cx + 1.0, cy, cz], [1, 0, 0], 0, col.gear);
+    this.addGear('ldraw-32270', 'Pinion Conic 12T Intrare', [cx, cy, cz + dirZ * 1.5], [0, 0, 1], Math.PI / 12, col.gear);
     this.addBeamSpan([cx, cy - 1, cz + dirZ * 3.0], [cx, cy + 1, cz + dirZ * 3.0], [0, 0, 1], col.carrier, 'Lagăr Cardan Diferențial', fixed);
-    this.addAxle(3, 'Arbore Cardanic Intrare', [cx, cy, cz + dirZ * 2.75], [0, 0, 1], col.axle);
+    this.addAxle(3, 'Arbore Cardanic Intrare', [cx, cy, cz + dirZ * 2.5], [0, 0, 1], col.axle);
 
     // Roți spate pe capetele axului planetar
     for (const side of [1, -1] as const) {

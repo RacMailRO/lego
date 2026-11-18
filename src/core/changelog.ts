@@ -6,11 +6,22 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.5.1';
+export const APP_VERSION = '0.6.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.6.0',
+    date: '2026-11-18',
+    branch: 'feat/generalized-simulation',
+    title: 'Cinematică melc–roată (507 #15), conică 90° (507 #7) și glisare subansamblu pe ax în Conectare/Aliniere',
+    changes: [
+      'Corectat semnul și aplicarea pe corpul melcului în ecuația cinematică a angrenajului melc–roată (src/simulation/mobility.ts) conform elicei drepte reale din 4716.dat, eliminând rotirea inversă și coliziunile între filet și dinți.',
+      'Corectat poziționarea conică 90° 20T↔12T în create507BevelGearProject, buildSolution8419BucketCardanProject, addRackAndPinionSteering și addDifferentialRearAxle (raze conice exterioare 1.0 / 1.5 stud cu fază Math.PI/12), extinzând matchGears și autoAlignGearPhases pentru angrenaje conice perpendiculare și cu melc.',
+      'Permis mutarea și glisarea solidară a întregului subansamblu de pe un ax (ax + roți dințate/bucșe cu alezaj în cruce) în Modul Conectare / Aliniere atât prin gizmo Mută (IK), click pe punct @stud, cât și prin modurile de glisare axială din panoul Mișcare DOF.',
+    ],
+  },
   {
     version: '0.5.1',
     date: '2026-11-18',

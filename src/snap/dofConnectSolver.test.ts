@@ -6,6 +6,11 @@ import { detectMates } from '../simulation/mateDetector';
 import { solveConnectWithDOF } from './dofConnectSolver';
 import { getWorldConnectionPoints } from './snapEngine';
 import { splitCompleteUniversalJoints } from './universalJointSplit';
+import { create507BevelGearProject } from '../simulation/movements507Demo';
+import { solveRelativeConstraint } from '../simulation/relativeConstraintSolver';
+import { analyzeSceneMobility } from '../simulation/sceneMobility';
+import { getAssemblyModes } from '../simulation/kinematicSolver';
+import { preloadNodeProjectGeometries } from '../ldraw/nodeLDrawLoader';
 
 function makePart(
   id: string,
@@ -280,5 +285,68 @@ describe('dofConnectSolver + universalJointSplit', () => {
     const perp = diff.clone().addScaledVector(holeA.worldAxis, -diff.dot(holeA.worldAxis)).length();
     expect(perp).toBeLessThan(0.02);
     expect(Math.abs(diff.dot(holeA.worldAxis))).toBeGreaterThanOrEqual(0.99);
+  });
+
+  it('moves an entire keyed axle subassembly together in Connect/Align IK drag, explicit stud click, and axial slide DOF mode', async () => {
+    const project = create507BevelGearProject();
+    const parts = project.scene.parts;
+    await preloadNodeProjectGeometries(parts);
+
+    const outAxle = parts.find((p) => p.name === 'Ax Ieșire (X)')!;
+    const outGear = parts.find((p) => p.name === 'Coroană Conică 20T')!;
+    const outWheel = parts.find((p) => p.name === 'Roțită Indicator Ieșire')!;
+    const leftBearing = parts.find((p) => p.name === 'Lagăr Ax Ieșire St')!;
+    expect(outAxle && outGear && outWheel && leftBearing).toBeTruthy();
+
+    // 1. Mută (IK) gizmo drag on Ax Ieșire (X) by +0.5 studs along X moves all 3 keyed parts rigidly
+    const ikRes = solveRelativeConstraint({
+      parts,
+      connections: [],
+      goal: {
+        kind: 'pose',
+        partId: outAxle.id,
+        targetPosition: new THREE.Vector3(outAxle.position[0] + 0.5, outAxle.position[1], outAxle.position[2]),
+        targetQuaternion: new THREE.Quaternion(...outAxle.quaternion),
+      },
+    });
+    expect(ikRes.ok).toBe(true);
+    if (ikRes.ok) {
+      const dxAxle = ikRes.transforms.get(outAxle.id)!.position[0] - outAxle.position[0];
+      const dxGear = ikRes.transforms.get(outGear.id)!.position[0] - outGear.position[0];
+      const dxWheel = ikRes.transforms.get(outWheel.id)!.position[0] - outWheel.position[0];
+      expect(dxAxle).toBeCloseTo(0.5, 2);
+      expect(dxGear).toBeCloseTo(dxAxle, 3);
+      expect(dxWheel).toBeCloseTo(dxAxle, 3);
+      expect(ikRes.transforms.has(leftBearing.id)).toBe(false);
+    }
+
+    // 2. Click-to-connect on an explicit @stud of Ax Ieșire (X) -> Lagăr Ax Ieșire St slides whole subassembly
+    const axlePts = getWorldConnectionPoints(outAxle).filter((p) => p.point.kind === 'axle_shaft');
+    const bearingHole = getWorldConnectionPoints(leftBearing).find(
+      (p) => p.point.kind === 'pin_hole' && Math.hypot(p.worldPos.y - outAxle.position[1], p.worldPos.z - outAxle.position[2]) < 0.1
+    )!;
+    // Pick a stud point 1 stud away from bearingHole along X (x = -3.0 instead of -2.0 -> shifts axle +1.0)
+    const studPt = axlePts.find((p) => Math.abs(p.worldPos.x - (-3.0)) < 0.15)!;
+    expect(studPt && bearingHole).toBeTruthy();
+
+    const connRes = solveConnectWithDOF(parts, outAxle, studPt, leftBearing, bearingHole);
+    expect(connRes).not.toBeNull();
+    const cAxle = connRes!.transforms.get(outAxle.id)!;
+    const cGear = connRes!.transforms.get(outGear.id)!;
+    const cWheel = connRes!.transforms.get(outWheel.id)!;
+    expect(cAxle.position[0] - outAxle.position[0]).toBeCloseTo(1.0, 2);
+    expect(cGear.position[0] - outGear.position[0]).toBeCloseTo(1.0, 2);
+    expect(cWheel.position[0] - outWheel.position[0]).toBeCloseTo(1.0, 2);
+
+    // 3. Axial slide DOF mode (used by ConnectAlignPanel) moves the entire 3-part output subassembly together
+    const rep = analyzeSceneMobility(parts, { ignoreAxialSliding: false });
+    const modes = rep.analysis.assemblies.flatMap(getAssemblyModes);
+    const slideMode = modes.find(
+      (m) =>
+        m.members.some((r) => r.partId === outAxle.id && r.mode === 'translate') &&
+        m.members.some((r) => r.partId === outGear.id && r.mode === 'translate') &&
+        m.members.some((r) => r.partId === outWheel.id && r.mode === 'translate')
+    );
+    expect(slideMode).toBeDefined();
   });
 });

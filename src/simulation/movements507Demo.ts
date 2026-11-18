@@ -303,11 +303,11 @@ export function create507BevelGearProject(): ProjectData {
   b.addBeamSpan([-2, 0, 0], [-2, 2, 0], [1, 0, 0], LEGO_PALETTE.yellow, 'Lagăr Ax Ieșire St', { fixed: true })
     .addBeamSpan([2, 0, 0], [2, 2, 0], [1, 0, 0], LEGO_PALETTE.yellow, 'Lagăr Ax Ieșire Dr', { fixed: true })
     .addAxle(6, 'Ax Ieșire (X)', [-0.5, 1, 0], [1, 0, 0], LEGO_PALETTE.black)
-    .addGear('ldraw-32269', 'Coroană Conică 20T', [0.5, 1, 0], [1, 0, 0], 0, LEGO_PALETTE.lightBluishGrey)
+    .addGear('ldraw-32269', 'Coroană Conică 20T', [1.0, 1, 0], [1, 0, 0], 0, LEGO_PALETTE.lightBluishGrey)
     .addPart('ldraw-32072', 'Roțită Indicator Ieșire', LEGO_PALETTE.blue, [-3.2, 1, 0], qGearOnAxis([1, 0, 0]))
-    .addGear('ldraw-32270', 'Pinion Conic 12T', [0, 1, 1.0], [0, 0, 1], 0, LEGO_PALETTE.tan)
+    .addGear('ldraw-32270', 'Pinion Conic 12T', [0, 1, 1.5], [0, 0, 1], Math.PI / 12, LEGO_PALETTE.tan)
     .addBeamSpan([0, 0, 3.0], [0, 2, 3.0], [0, 0, 1], LEGO_PALETTE.yellow, 'Lagăr Ax Intrare', { fixed: true })
-    .addAxle(3, 'Ax Intrare (Z)', [0, 1, 2.75], [0, 0, 1], LEGO_PALETTE.black)
+    .addAxle(3, 'Ax Intrare (Z)', [0, 1, 2.5], [0, 0, 1], LEGO_PALETTE.black)
     .addPart('ldraw-32072', 'Roțită Antrenare Intrare', LEGO_PALETTE.red, [0, 1, 4.0], qGearOnAxis([0, 0, 1]));
   return b.buildProject('builtin-507-bevel', '507 #7: Transmisie Conică 90° (20T ↔ 12T)');
 }
@@ -321,7 +321,7 @@ export function create507WormGearProject(): ProjectData {
     .addBeamSpan([0, 2, 2], [0, 4, 2], [0, 0, 1], LEGO_PALETTE.darkBluishGrey, 'Lagăr Melc Spate', { fixed: true })
     .addAxle(8, 'Ax Intrare Melc', [0, 3, -0.5], [0, 0, 1], LEGO_PALETTE.black)
     .addPart('ldraw-32072', 'Manivelă Intrare Melc', LEGO_PALETTE.red, [0, 3, -4.0], qGearOnAxis([0, 0, 1]))
-    .addPart('ldraw-4716', 'Șurub Melc (4716)', LEGO_PALETTE.lightBluishGrey, [0, 3, 0], qGearOnAxis([0, 0, 1]))
+    .addPart('ldraw-4716', 'Șurub Melc (4716)', LEGO_PALETTE.lightBluishGrey, [0, 3, 0], qGearOnAxis([0, 0, 1], (-3 * Math.PI) / 4))
     .addBeamSpan([-2, 0, 0], [-2, 2, 0], [1, 0, 0], LEGO_PALETTE.darkBluishGrey, 'Lagăr Roată 24T St', { fixed: true })
     .addBeamSpan([2, 0, 0], [2, 2, 0], [1, 0, 0], LEGO_PALETTE.darkBluishGrey, 'Lagăr Roată 24T Dr', { fixed: true })
     .addAxle(6, 'Ax Ieșire 24T', [0.5, 1, 0], [1, 0, 0], LEGO_PALETTE.black)

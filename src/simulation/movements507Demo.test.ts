@@ -1,20 +1,128 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
 import {
   buildChainDriveDemoProject,
   buildGearTrainDemoProject,
   buildRackPinionDemoProject,
   buildSliderCrankDemoProject,
   CLASSIC_507_MECHANISMS,
+  create507BevelGearProject,
   create507DifferentialProject,
+  create507WormGearProject,
 } from './movements507Demo';
+import { EXTRACTED_TECHNICAL_SOLUTIONS } from '../models/extractedSolutions';
 import { analyzeSceneMobility } from './sceneMobility';
 import { composePreviewPoses, getAssemblyModes } from './kinematicSolver';
-import { buildCollisionContext, findMotionLimits } from './collision';
+import { buildCollisionContext, detectPoseCollisions, findMotionLimits } from './collision';
 import { detectSceneConnections } from './sceneMates';
+import type { PartInstance } from '../core/types';
 import { importMPDNode, preloadNodeProjectGeometries } from '../ldraw/nodeLDrawLoader';
+import { getPartDefinition } from '../parts/library';
+
+function countIntersectingTriangles(
+  partA: PartInstance,
+  partB: PartInstance,
+  margin = -0.015
+): number {
+  const defA = getPartDefinition(partA.partId);
+  const defB = getPartDefinition(partB.partId);
+  const gA = defA?.geometrySpec.kind === 'ldraw' ? getCachedLDrawGeometry(defA.geometrySpec.ldrawId) : null;
+  const gB = defB?.geometrySpec.kind === 'ldraw' ? getCachedLDrawGeometry(defB.geometrySpec.ldrawId) : null;
+  if (!gA || !gB) return 0;
+
+  const extractWorldTris = (p: PartInstance, g: THREE.BufferGeometry): THREE.Triangle[] => {
+    const q = new THREE.Quaternion(...p.quaternion);
+    const t = new THREE.Vector3(...p.position);
+    const pos = g.attributes.position;
+    const idx = g.index;
+    const tris: THREE.Triangle[] = [];
+    const n = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+    for (let i = 0; i < n; i++) {
+      const i0 = idx ? idx.getX(i * 3) : i * 3;
+      const i1 = idx ? idx.getX(i * 3 + 1) : i * 3 + 1;
+      const i2 = idx ? idx.getX(i * 3 + 2) : i * 3 + 2;
+      const a = new THREE.Vector3(pos.getX(i0), pos.getY(i0), pos.getZ(i0)).applyQuaternion(q).add(t);
+      const b = new THREE.Vector3(pos.getX(i1), pos.getY(i1), pos.getZ(i1)).applyQuaternion(q).add(t);
+      const c = new THREE.Vector3(pos.getX(i2), pos.getY(i2), pos.getZ(i2)).applyQuaternion(q).add(t);
+      tris.push(new THREE.Triangle(a, b, c));
+    }
+    return tris;
+  };
+
+  // Sample triangle interiors & edges of A against B's bounding box and check edge-triangle crossings
+  const trisA = extractWorldTris(partA, gA);
+  const trisB = extractWorldTris(partB, gB);
+  const boxA = new THREE.Box3();
+  const boxB = new THREE.Box3();
+  for (const t of trisA) boxA.expandByPoint(t.a).expandByPoint(t.b).expandByPoint(t.c);
+  for (const t of trisB) boxB.expandByPoint(t.a).expandByPoint(t.b).expandByPoint(t.c);
+  const overlapBox = boxA.clone().intersect(boxB);
+  if (overlapBox.isEmpty()) return 0;
+  overlapBox.expandByScalar(0.05);
+
+  const inBox = (tri: THREE.Triangle): boolean => {
+    const b = new THREE.Box3().setFromPoints([tri.a, tri.b, tri.c]);
+    return b.intersectsBox(overlapBox);
+  };
+  const nearA = trisA.filter(inBox);
+  const nearB = trisB.filter(inBox);
+
+  const ray = new THREE.Ray();
+  const hit = new THREE.Vector3();
+  const dir = new THREE.Vector3();
+  const triBoxA = new THREE.Box3();
+  const triBoxB = new THREE.Box3();
+  let hits = 0;
+
+  const edgesOf = (t: THREE.Triangle): Array<[THREE.Vector3, THREE.Vector3]> => [
+    [t.a, t.b],
+    [t.b, t.c],
+    [t.c, t.a],
+  ];
+
+  for (const ta of nearA) {
+    triBoxA.setFromPoints([ta.a, ta.b, ta.c]).expandByScalar(0.01);
+    for (const tb of nearB) {
+      triBoxB.setFromPoints([tb.a, tb.b, tb.c]);
+      if (!triBoxA.intersectsBox(triBoxB)) continue;
+      let crossed = false;
+      for (const [p0, p1] of edgesOf(ta)) {
+        dir.subVectors(p1, p0);
+        const len = dir.length();
+        if (len < 1e-6) continue;
+        ray.set(p0, dir.multiplyScalar(1 / len));
+        if (ray.intersectTriangle(tb.a, tb.b, tb.c, false, hit)) {
+          const d = hit.distanceTo(p0);
+          if (d > -margin && d < len + margin) {
+            crossed = true;
+            break;
+          }
+        }
+      }
+      if (!crossed) {
+        for (const [p0, p1] of edgesOf(tb)) {
+          dir.subVectors(p1, p0);
+          const len = dir.length();
+          if (len < 1e-6) continue;
+          ray.set(p0, dir.multiplyScalar(1 / len));
+          if (ray.intersectTriangle(ta.a, ta.b, ta.c, false, hit)) {
+            const d = hit.distanceTo(p0);
+            if (d > -margin && d < len + margin) {
+              crossed = true;
+              break;
+            }
+          }
+        }
+      }
+      if (crossed) hits++;
+    }
+  }
+  return hits;
+}
 import {
+  getCachedLDrawGeometry,
   getCachedLDrawPrintedGeometry,
   getMirroredLDrawPartGeometry,
   loadLDrawPartGeometry,
@@ -415,5 +523,151 @@ describe('507 Mechanical Movements demo models', () => {
     expect(gearInMember).toBeDefined();
     expect(housingMember).toBeDefined();
     expect(Math.abs(housingMember!.ratio / gearInMember!.ratio)).toBeCloseTo(20 / 28, 2);
+  });
+
+  it('Worm Reducer (#15): turns 24T wheel in true right-hand screw direction and avoids worm/tooth collisions across 360°', async () => {
+    const project = create507WormGearProject();
+    const parts = project.scene.parts;
+    await preloadNodeProjectGeometries(parts);
+
+    const report = analyzeSceneMobility(parts);
+    const worm = parts.find((p) => p.partId === 'ldraw-4716')!;
+    const wheel = parts.find((p) => p.partId === 'ldraw-3648b')!;
+    expect(worm).toBeDefined();
+    expect(wheel).toBeDefined();
+
+    // 1. Kinematic direction & 1:24 ratio check:
+    // Worm axis is +Z, wheel axis is +X, contact point is above wheel at [0, 2.5, 0].
+    // Turning the right-hand worm +1 rad about +Z moves its bottom (-Y) helix valley along -Z,
+    // so the 24T gear must rotate -1/24 rad about +X (tooth at +Y moves -Z).
+    const modes = report.analysis.assemblies.flatMap(getAssemblyModes);
+    const wormMode = modes.find(
+      (m) => m.members.some((r) => r.partId === worm.id) && m.members.some((r) => r.partId === wheel.id)
+    );
+    expect(wormMode).toBeDefined();
+    const mWorm = wormMode!.members.find((r) => r.partId === worm.id)!;
+    const mWheel = wormMode!.members.find((r) => r.partId === wheel.id)!;
+    const omegaWormZ = mWorm.ratio * mWorm.axis[2];
+    const omegaWheelX = mWheel.ratio * mWheel.axis[0];
+    expect(omegaWheelX / omegaWormZ).toBeCloseTo(-1 / 24, 3);
+
+    // 2. Real collision check over a full worm turn (0..2π):
+    // Non-gear pairs checked by voxel SAT + exact triangle-triangle crossing check on worm<->24T!
+    const ctx = buildCollisionContext(parts, report.mates, { checkRestOverlaps: true });
+    expect(Array.from(ctx.restOverlaps)).toEqual([]);
+    expect(countIntersectingTriangles(worm, wheel)).toBe(0);
+
+    const rest = new Map(parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }]));
+    const modeScale = 1 / mWorm.ratio;
+    const qOppBase = new THREE.Quaternion(...wheel.quaternion);
+    let maxOppHits = 0;
+    for (let step = 0; step <= 12; step++) {
+      const wormRad = (step / 12) * 2 * Math.PI;
+      const updates = composePreviewPoses(report.analysis, rest, { [wormMode!.id]: wormRad * modeScale });
+      const col = detectPoseCollisions(updates, parts, ctx, report.analysis.anchoredIds);
+      expect(col.count, `507 #15 step ${step} should have 0 non-gear collisions`).toBe(0);
+      const uWorm = updates.find((u) => u.id === worm.id) ?? worm;
+      const uWheel = updates.find((u) => u.id === wheel.id) ?? wheel;
+      const triSame = countIntersectingTriangles({ ...worm, ...uWorm }, { ...wheel, ...uWheel });
+      expect(triSame, `507 #15 step ${step} worm<->24T triangle intersections`).toBe(0);
+      // Verify opposite-direction rotation would cause heavy geometric collisions
+      const qOpp = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), wormRad / 24).multiply(qOppBase);
+      const triOpp = countIntersectingTriangles(
+        { ...worm, ...uWorm },
+        { ...wheel, quaternion: [qOpp.x, qOpp.y, qOpp.z, qOpp.w] }
+      );
+      if (triOpp > maxOppHits) maxOppHits = triOpp;
+    }
+    expect(maxOppHits).toBeGreaterThan(50);
+
+    // 3. Exact triangle vertex proximity check at contact zone: rest teeth of 3648b sit inside 4716 valleys (not crests)
+    const gWorm = getCachedLDrawGeometry('4716')!;
+    const gWheel = getCachedLDrawGeometry('3648b')!;
+    const qW = new THREE.Quaternion(...worm.quaternion);
+    const posW = new THREE.Vector3(...worm.position);
+    const wAttr = gWorm.attributes.position;
+    let minCrestDistToContact = Infinity;
+    const vTmp = new THREE.Vector3();
+    for (let i = 0; i < wAttr.count; i++) {
+      vTmp.set(wAttr.getX(i), wAttr.getY(i), wAttr.getZ(i)).applyQuaternion(qW).add(posW);
+      // Worm bottom region facing the top tooth of wheel at (0, 2.5..2.8, 0)
+      if (vTmp.y < 2.45 && Math.abs(vTmp.x) < 0.15) {
+        const d = Math.hypot(vTmp.x, vTmp.z);
+        if (d < minCrestDistToContact) minCrestDistToContact = d;
+      }
+    }
+    // With worm valley centered at z=0, the nearest thread crest should stay away (~0.20 studs) from z=0
+    expect(minCrestDistToContact).toBeGreaterThan(0.12);
+    expect(gWheel.attributes.position.count).toBeGreaterThan(0);
+  });
+
+  it('Bevel 90° Transmission (#7): 20T <-> 12T meshes cleanly with 0 raw geometric overlaps and 12:20 ratio', async () => {
+    const project = create507BevelGearProject();
+    const parts = project.scene.parts;
+    await preloadNodeProjectGeometries(parts);
+
+    const report = analyzeSceneMobility(parts);
+    const g20 = parts.find((p) => p.partId === 'ldraw-32269')!;
+    const g12 = parts.find((p) => p.partId === 'ldraw-32270')!;
+    expect(g20).toBeDefined();
+    expect(g12).toBeDefined();
+
+    const gearMate = report.mates.find(
+      (m) => m.joint === 'gear' && m.gear?.kind === 'perpendicular'
+    );
+    expect(gearMate).toBeDefined();
+
+    const modes = report.analysis.assemblies.flatMap(getAssemblyModes);
+    const driveMode = modes.find(
+      (m) => m.members.some((r) => r.partId === g20.id) && m.members.some((r) => r.partId === g12.id)
+    );
+    expect(driveMode).toBeDefined();
+    const r20 = driveMode!.members.find((r) => r.partId === g20.id)!;
+    const r12 = driveMode!.members.find((r) => r.partId === g12.id)!;
+    expect(Math.abs(r20.ratio / r12.ratio)).toBeCloseTo(12 / 20, 2);
+
+    // 0 non-gear overlaps + 0 exact triangle intersections between 20T and 12T at rest & across rotation
+    const ctx = buildCollisionContext(parts, report.mates, { checkRestOverlaps: true });
+    expect(Array.from(ctx.restOverlaps)).toEqual([]);
+    expect(countIntersectingTriangles(g20, g12)).toBe(0);
+
+    const rest = new Map(parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }]));
+    for (let step = 0; step <= 8; step++) {
+      const rad = (step / 8) * (Math.PI / 6);
+      const updates = composePreviewPoses(report.analysis, rest, { [driveMode!.id]: rad });
+      const u20 = updates.find((u) => u.id === g20.id) ?? g20;
+      const u12 = updates.find((u) => u.id === g12.id) ?? g12;
+      expect(
+        countIntersectingTriangles({ ...g20, ...u20 }, { ...g12, ...u12 }),
+        `507 #7 bevel step ${step} triangle intersections`
+      ).toBe(0);
+    }
+    const lim = findMotionLimits(
+      (rad) => composePreviewPoses(report.analysis, rest, { [driveMode!.id]: rad }),
+      parts,
+      ctx,
+      report.analysis.anchoredIds,
+      Math.PI
+    );
+    expect(lim.boundedNeg).toBe(false);
+    expect(lim.boundedPos).toBe(false);
+  });
+
+  it('Extracted solutions (8419 bucket/boom, 42006 gripper, 42122 HOG) build with 0 raw rest overlaps', async () => {
+    for (const id of [
+      'builtin-sol-8419-bucket',
+      'builtin-sol-8419-boom',
+      'builtin-sol-42006-gripper',
+      'builtin-sol-9392-steer',
+      'builtin-sol-42122-hog',
+    ]) {
+      const item = EXTRACTED_TECHNICAL_SOLUTIONS.find((e) => e.id === id)!;
+      const proj = item.build();
+      await preloadNodeProjectGeometries(proj.scene.parts);
+      const report = analyzeSceneMobility(proj.scene.parts);
+      const ctx = buildCollisionContext(proj.scene.parts, report.mates, { checkRestOverlaps: true });
+      expect(Array.from(ctx.restOverlaps), id).toEqual([]);
+      expect(report.mobility.dof, id).toBeGreaterThanOrEqual(1);
+    }
   });
 });
