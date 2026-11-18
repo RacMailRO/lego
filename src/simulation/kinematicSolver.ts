@@ -176,6 +176,9 @@ export function composePreviewPoses(
 
         quatA.set(...linkA.quaternion);
         quatB.set(...linkB.quaternion);
+        if (quatA.dot(quatB) < 0) {
+          quatB.set(-quatB.x, -quatB.y, -quatB.z, -quatB.w);
+        }
         pose.quaternion.copy(quatA).slerp(quatB, t).normalize();
       }
     }

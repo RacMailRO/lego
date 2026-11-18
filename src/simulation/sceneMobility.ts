@@ -166,9 +166,9 @@ function injectChainCouplingMates(
       const hits = loop.some((link) => {
         tmpV.set(link.position[0], link.position[1], link.position[2]).sub(g.center);
         const axial = Math.abs(tmpV.dot(g.axis));
-        if (axial > 0.75) return false;
+        if (axial > 1.1) return false;
         tmpRadial.copy(tmpV).addScaledVector(g.axis, -tmpV.dot(g.axis));
-        return Math.abs(tmpRadial.length() - g.pitchRadius) <= 0.65;
+        return Math.abs(tmpRadial.length() - g.pitchRadius) <= Math.max(0.65, g.pitchRadius * 0.35);
       });
       if (hits) touched.push(g);
     }
@@ -263,11 +263,11 @@ function detectChainLoops(
         const p = ordered[i].position;
         tmpV.set(p[0], p[1], p[2]).sub(cand.center);
         const axial = Math.abs(tmpV.dot(cand.axis));
-        if (axial > 0.75) continue;
+        if (axial > 1.1) continue;
         tmpRadial.copy(tmpV).addScaledVector(cand.axis, -tmpV.dot(cand.axis));
         const radial = tmpRadial.length();
         const radialErr = Math.abs(radial - cand.pitchRadius);
-        if (radialErr > 0.65) continue;
+        if (radialErr > Math.max(0.65, cand.pitchRadius * 0.35)) continue;
         const score = radialErr + axial;
         if (score < bestScore) {
           bestScore = score;

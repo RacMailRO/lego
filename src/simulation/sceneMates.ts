@@ -351,18 +351,22 @@ export function findMisalignedConnectors(
 }
 
 const CHAIN_MIN_PITCH = 0.35;
-const CHAIN_MAX_PITCH = 1.35;
+const CHAIN_MAX_PITCH = 1.65;
 
 /**
  * Finds closed chain/tread loops purely from geometry & connector topology:
- * repeated zero-connector parts sharing the same `partId` whose instances sit in a
- * closed cycle spaced 0.35..1.35 studs apart (6+ links per loop).
+ * repeated zero-connector (or short 2-hole tread) parts sharing the same `partId`
+ * whose instances sit in a closed cycle spaced 0.35..1.65 studs apart (6+ links per loop).
  */
 export function findClosedLinkLoops(parts: PartInstance[], mateParts?: MatePart[]): PartInstance[][] {
   const byPartType = new Map<string, PartInstance[]>();
   const resolved = mateParts ?? parts.map(toMatePart);
   for (let i = 0; i < parts.length; i++) {
-    if (resolved[i].connectors.length > 0) continue;
+    const conns = resolved[i].connectors;
+    const isChainOrTread =
+      conns.length === 0 ||
+      (conns.length === 2 && conns.every((c) => c.kind === 'pin_hole' && c.length < 0.6));
+    if (!isChainOrTread) continue;
     const p = parts[i];
     const baseType = p.partId.replace(/__mirror_x$/i, '').toLowerCase();
     const list = byPartType.get(baseType) ?? [];
@@ -409,13 +413,37 @@ export function findClosedLinkLoops(parts: PartInstance[], mateParts?: MatePart[
       const used = new Set<string>([comp[0].id]);
       while (ordered.length < comp.length) {
         const cur = ordered[ordered.length - 1];
+        const prev = ordered.length >= 2 ? ordered[ordered.length - 2] : null;
+        let prevDirX = 0;
+        let prevDirY = 0;
+        let prevDirZ = 0;
+        if (prev) {
+          const plen =
+            Math.hypot(
+              cur.position[0] - prev.position[0],
+              cur.position[1] - prev.position[1],
+              cur.position[2] - prev.position[2]
+            ) || 1;
+          prevDirX = (cur.position[0] - prev.position[0]) / plen;
+          prevDirY = (cur.position[1] - prev.position[1]) / plen;
+          prevDirZ = (cur.position[2] - prev.position[2]) / plen;
+        }
         let bestNb: PartInstance | null = null;
-        let bestDist = Infinity;
+        let bestScore = Infinity;
         for (const nb of neighbors.get(cur.id) ?? []) {
           if (used.has(nb.id)) continue;
           const d = dist(cur.position, nb.position);
-          if (d < bestDist) {
-            bestDist = d;
+          let score = d;
+          if (prev) {
+            const dx = (nb.position[0] - cur.position[0]) / (d || 1);
+            const dy = (nb.position[1] - cur.position[1]) / (d || 1);
+            const dz = (nb.position[2] - cur.position[2]) / (d || 1);
+            const dot = dx * prevDirX + dy * prevDirY + dz * prevDirZ;
+            // Penalize sharp reversals so closely spaced return strands do not hijack the loop walk
+            if (dot < -0.25) score += 100;
+          }
+          if (score < bestScore) {
+            bestScore = score;
             bestNb = nb;
           }
         }

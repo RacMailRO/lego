@@ -6,11 +6,23 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.2.0',
+    date: '2026-11-18',
+    branch: 'feat/generalized-simulation',
+    title: 'Generalizare lanțuri/șenile, sub-boxuri circulare și degajare coaxială',
+    changes: [
+      'Generalizat findClosedLinkLoops (pas până la 1.65 stud, zale scurte cu 2 găuri 57518, continuitate direcțională) și toleranțe cuplare lanț-pinion.',
+      'Adăugat conectori gear pentru pinioanele de șenilă 32007 și 57519 și verificare antipodală la slerp pe cuaternioni în solverul de lanț.',
+      'Generalizat degajarea geometrică pe întreaga buclă de lanț și pentru șenile dintr-o bucată (71372c01 pe 8419), plus piese coaxiale pe același ax.',
+      'Eliminat depășirea colțurilor dreptunghiulare pe geometrii circulare în buildGeometrySubBoxes — validat 360° pe 9392, 8419 și 42006.',
+    ],
+  },
   {
     version: '0.1.0',
     date: '2026-11-18',

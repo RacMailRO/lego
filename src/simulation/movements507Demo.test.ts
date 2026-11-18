@@ -11,7 +11,7 @@ import {
 } from './movements507Demo';
 import { analyzeSceneMobility } from './sceneMobility';
 import { composePreviewPoses, getAssemblyModes } from './kinematicSolver';
-import { buildCollisionContext } from './collision';
+import { buildCollisionContext, findMotionLimits } from './collision';
 import { detectSceneConnections } from './sceneMates';
 import { importMPDNode, preloadNodeProjectGeometries } from '../ldraw/nodeLDrawLoader';
 import {
@@ -216,6 +216,21 @@ describe('507 Mechanical Movements demo models', () => {
       const updates = composePreviewPoses(report.analysis, rest, { [am.id]: 0.3 });
       expect(updates.length).toBeGreaterThan(0);
     }
+
+    // Real LDraw collision check: chain loop must rotate freely 360° without blocking against adjacent frame/60483
+    await preloadNodeProjectGeometries(project.scene.parts);
+    const ctx = buildCollisionContext(project.scene.parts, report.mates, { checkRestOverlaps: true });
+    const chainLoop = report.analysis.chainLoops?.[0];
+    expect(chainLoop).toBeDefined();
+    const chainLimits = findMotionLimits(
+      (rad) => composePreviewPoses(report.analysis, rest, { [chainLoop!.modeId]: rad }),
+      project.scene.parts,
+      ctx,
+      report.analysis.anchoredIds,
+      Math.PI
+    );
+    expect(chainLimits.boundedNeg).toBe(false);
+    expect(chainLimits.boundedPos).toBe(false);
   });
 
   it('All 13 mechanisms in CLASSIC_507_MECHANISMS simulate with dof >= 1 and 0 rest overlaps', () => {
@@ -259,6 +274,54 @@ describe('507 Mechanical Movements demo models', () => {
       );
     });
     expect(bucketAssembly).toBeDefined();
+
+    // Sprockets 32007 seated inside one-piece rubber treads 71372c01 must rotate freely
+    await preloadNodeProjectGeometries(project.scene.parts);
+    const ctx = buildCollisionContext(project.scene.parts, report.mates, { checkRestOverlaps: true });
+    const rest = new Map(
+      project.scene.parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }])
+    );
+    const sprocketModes = report.analysis.assemblies
+      .flatMap(getAssemblyModes)
+      .filter((m) => m.members.some((r) => /32007/.test(partById.get(r.partId)?.partId ?? '')));
+    expect(sprocketModes.length).toBeGreaterThanOrEqual(2);
+    for (const sm of sprocketModes) {
+      const limits = findMotionLimits(
+        (rad) => composePreviewPoses(report.analysis, rest, { [sm.id]: rad }),
+        project.scene.parts,
+        ctx,
+        report.analysis.anchoredIds,
+        Math.PI
+      );
+      expect(limits.boundedNeg, `8419 sprocket mode ${sm.name} boundedNeg`).toBe(false);
+      expect(limits.boundedPos, `8419 sprocket mode ${sm.name} boundedPos`).toBe(false);
+    }
+  });
+
+  it('Excavator (42006-1.mpd): detects both wide-tread loops (57518) and rotates 57519 sprockets freely', async () => {
+    const mpdPath = path.resolve(process.cwd(), 'public', 'ldraw', 'models', '42006-1.mpd');
+    const mpdText = fs.readFileSync(mpdPath, 'utf8');
+    const project = await importMPDNode(mpdText, '42006-1');
+    await preloadNodeProjectGeometries(project.scene.parts);
+
+    const report = analyzeSceneMobility(project.scene.parts);
+    expect(report.analysis.chainLoops?.length).toBe(2);
+
+    const ctx = buildCollisionContext(project.scene.parts, report.mates, { checkRestOverlaps: true });
+    const rest = new Map(
+      project.scene.parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }])
+    );
+    for (const loop of report.analysis.chainLoops!) {
+      const limits = findMotionLimits(
+        (rad) => composePreviewPoses(report.analysis, rest, { [loop.modeId]: rad }),
+        project.scene.parts,
+        ctx,
+        report.analysis.anchoredIds,
+        Math.PI
+      );
+      expect(limits.boundedNeg, `42006 loop ${loop.id} boundedNeg`).toBe(false);
+      expect(limits.boundedPos, `42006 loop ${loop.id} boundedPos`).toBe(false);
+    }
   });
 
   it('4x4 Crawler (41999-1.mpd): rack carriage does not flood freeSlide across the chassis and mobility completes in < 1.5s', async () => {

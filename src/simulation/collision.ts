@@ -96,6 +96,13 @@ export function buildGeometrySubBoxes(
   const cMaxY = new Float32Array(total).fill(-Infinity);
   const cMaxZ = new Float32Array(total).fill(-Infinity);
 
+  const cx = (bb.min.x + bb.max.x) * 0.5;
+  const cy = (bb.min.y + bb.max.y) * 0.5;
+  const cz = (bb.min.z + bb.max.z) * 0.5;
+  let maxRxy = 0;
+  let maxRxz = 0;
+  let maxRyz = 0;
+
   const markPoint = (x: number, y: number, z: number) => {
     const ix = Math.min(nx - 1, Math.max(0, Math.floor((x - bb.min.x) / step)));
     const iy = Math.min(ny - 1, Math.max(0, Math.floor((y - bb.min.y) / step)));
@@ -108,6 +115,15 @@ export function buildGeometrySubBoxes(
     if (x > cMaxX[c]) cMaxX[c] = x;
     if (y > cMaxY[c]) cMaxY[c] = y;
     if (z > cMaxZ[c]) cMaxZ[c] = z;
+    const dx = x - cx;
+    const dy = y - cy;
+    const dz = z - cz;
+    const rxy = Math.hypot(dx, dy);
+    const rxz = Math.hypot(dx, dz);
+    const ryz = Math.hypot(dy, dz);
+    if (rxy > maxRxy) maxRxy = rxy;
+    if (rxz > maxRxz) maxRxz = rxz;
+    if (ryz > maxRyz) maxRyz = ryz;
   };
 
   const index = geom.index;
@@ -141,6 +157,28 @@ export function buildGeometrySubBoxes(
     }
   }
 
+  const roundXY = maxRxy < Math.hypot(sx * 0.5, sy * 0.5) - 0.15;
+  const roundXZ = maxRxz < Math.hypot(sx * 0.5, sz * 0.5) - 0.15;
+  const roundYZ = maxRyz < Math.hypot(sy * 0.5, sz * 0.5) - 0.15;
+
+  const exceedsRadialEnvelope = (
+    bMinX: number,
+    bMaxX: number,
+    bMinY: number,
+    bMaxY: number,
+    bMinZ: number,
+    bMaxZ: number
+  ): boolean => {
+    if (!roundXY && !roundXZ && !roundYZ) return false;
+    const effX = Math.abs((bMinX + bMaxX) * 0.5 - cx) + Math.max(0.02, (bMaxX - bMinX) * 0.5 - inset);
+    const effY = Math.abs((bMinY + bMaxY) * 0.5 - cy) + Math.max(0.02, (bMaxY - bMinY) * 0.5 - inset);
+    const effZ = Math.abs((bMinZ + bMaxZ) * 0.5 - cz) + Math.max(0.02, (bMaxZ - bMinZ) * 0.5 - inset);
+    if (roundXY && Math.hypot(effX, effY) > maxRxy + 0.02) return true;
+    if (roundXZ && Math.hypot(effX, effZ) > maxRxz + 0.02) return true;
+    if (roundYZ && Math.hypot(effY, effZ) > maxRyz + 0.02) return true;
+    return false;
+  };
+
   // Greedy 3D box merging of occupied voxels
   const visited = new Uint8Array(nx * ny * nz);
   const boxes: LocalSubBox[] = [];
@@ -152,26 +190,73 @@ export function buildGeometrySubBoxes(
         const start = idx(x, y, z);
         if (!occ[start] || visited[start]) continue;
 
+        let bMinX = cMinX[start];
+        let bMaxX = cMaxX[start];
+        let bMinY = cMinY[start];
+        let bMaxY = cMaxY[start];
+        let bMinZ = cMinZ[start];
+        let bMaxZ = cMaxZ[start];
+
         let ex = 1;
-        while (x + ex < nx && occ[idx(x + ex, y, z)] && !visited[idx(x + ex, y, z)]) ex++;
+        while (x + ex < nx) {
+          const k = idx(x + ex, y, z);
+          if (!occ[k] || visited[k]) break;
+          const tMinX = Math.min(bMinX, cMinX[k]);
+          const tMaxX = Math.max(bMaxX, cMaxX[k]);
+          const tMinY = Math.min(bMinY, cMinY[k]);
+          const tMaxY = Math.max(bMaxY, cMaxY[k]);
+          const tMinZ = Math.min(bMinZ, cMinZ[k]);
+          const tMaxZ = Math.max(bMaxZ, cMaxZ[k]);
+          if (exceedsRadialEnvelope(tMinX, tMaxX, tMinY, tMaxY, tMinZ, tMaxZ)) break;
+          bMinX = tMinX; bMaxX = tMaxX;
+          bMinY = tMinY; bMaxY = tMaxY;
+          bMinZ = tMinZ; bMaxZ = tMaxZ;
+          ex++;
+        }
 
         let ey = 1;
         outerY: while (y + ey < ny) {
+          let tMinX = bMinX, tMaxX = bMaxX;
+          let tMinY = bMinY, tMaxY = bMaxY;
+          let tMinZ = bMinZ, tMaxZ = bMaxZ;
           for (let dx = 0; dx < ex; dx++) {
             const k = idx(x + dx, y + ey, z);
             if (!occ[k] || visited[k]) break outerY;
+            if (cMinX[k] < tMinX) tMinX = cMinX[k];
+            if (cMaxX[k] > tMaxX) tMaxX = cMaxX[k];
+            if (cMinY[k] < tMinY) tMinY = cMinY[k];
+            if (cMaxY[k] > tMaxY) tMaxY = cMaxY[k];
+            if (cMinZ[k] < tMinZ) tMinZ = cMinZ[k];
+            if (cMaxZ[k] > tMaxZ) tMaxZ = cMaxZ[k];
           }
+          if (exceedsRadialEnvelope(tMinX, tMaxX, tMinY, tMaxY, tMinZ, tMaxZ)) break outerY;
+          bMinX = tMinX; bMaxX = tMaxX;
+          bMinY = tMinY; bMaxY = tMaxY;
+          bMinZ = tMinZ; bMaxZ = tMaxZ;
           ey++;
         }
 
         let ez = 1;
         outerZ: while (z + ez < nz) {
+          let tMinX = bMinX, tMaxX = bMaxX;
+          let tMinY = bMinY, tMaxY = bMaxY;
+          let tMinZ = bMinZ, tMaxZ = bMaxZ;
           for (let dy = 0; dy < ey; dy++) {
             for (let dx = 0; dx < ex; dx++) {
               const k = idx(x + dx, y + dy, z + ez);
               if (!occ[k] || visited[k]) break outerZ;
+              if (cMinX[k] < tMinX) tMinX = cMinX[k];
+              if (cMaxX[k] > tMaxX) tMaxX = cMaxX[k];
+              if (cMinY[k] < tMinY) tMinY = cMinY[k];
+              if (cMaxY[k] > tMaxY) tMaxY = cMaxY[k];
+              if (cMinZ[k] < tMinZ) tMinZ = cMinZ[k];
+              if (cMaxZ[k] > tMaxZ) tMaxZ = cMaxZ[k];
             }
           }
+          if (exceedsRadialEnvelope(tMinX, tMaxX, tMinY, tMaxY, tMinZ, tMaxZ)) break outerZ;
+          bMinX = tMinX; bMaxX = tMaxX;
+          bMinY = tMinY; bMaxY = tMaxY;
+          bMinZ = tMinZ; bMaxZ = tMaxZ;
           ez++;
         }
 
@@ -467,7 +552,8 @@ function addBearingClearancePairs(parts: PartInstance[], matedPairs: Set<string>
 function addTopologyClearancePairs(
   parts: PartInstance[],
   mates: Mate[],
-  matedPairs: Set<string>
+  matedPairs: Set<string>,
+  restObbs?: Map<string, OBB>
 ): void {
   // 1. Rod <-> cylinder clearance discovered purely from (cylinder <-freeSlide-> piston <-spherical-> rod)
   const guidesByPiston = new Map<string, string[]>();
@@ -535,20 +621,55 @@ function addTopologyClearancePairs(
     }
   }
 
-  // 2. Closed chain/tread loops discovered geometrically (zero name/ID checks)
+  // 1d. Coaxial shaft/pin neighbor clearance: parts seated side-by-side along the same
+  //     straight axle or pin host may sit flush axially and must not block each other's spin.
+  const matesByHost = new Map<string, Array<{ partner: string; point: Vec3; axis: Vec3 }>>();
+  for (const m of mates) {
+    if (m.joint !== 'revolute' && m.joint !== 'prismatic' && m.joint !== 'cylindrical') continue;
+    if (!m.point || !m.axis) continue;
+    (matesByHost.get(m.partAId) ?? (matesByHost.set(m.partAId, []), matesByHost.get(m.partAId)!)).push({
+      partner: m.partBId,
+      point: m.point,
+      axis: m.axis,
+    });
+    (matesByHost.get(m.partBId) ?? (matesByHost.set(m.partBId, []), matesByHost.get(m.partBId)!)).push({
+      partner: m.partAId,
+      point: m.point,
+      axis: m.axis,
+    });
+  }
+  for (const list of matesByHost.values()) {
+    if (list.length < 2) continue;
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j];
+        if (a.partner === b.partner) continue;
+        const dot = a.axis[0] * b.axis[0] + a.axis[1] * b.axis[1] + a.axis[2] * b.axis[2];
+        if (Math.abs(dot) <= 0.98) continue;
+        const dx = b.point[0] - a.point[0];
+        const dy = b.point[1] - a.point[1];
+        const dz = b.point[2] - a.point[2];
+        const axial = dx * a.axis[0] + dy * a.axis[1] + dz * a.axis[2];
+        const radialSq = Math.max(0, dx * dx + dy * dy + dz * dz - axial * axial);
+        if (Math.sqrt(radialSq) < 0.25 && Math.abs(axial) < 2.5) {
+          matedPairs.add(pairKey(a.partner, b.partner));
+        }
+      }
+    }
+  }
+
+  // 2. Closed chain/tread loops discovered geometrically (zero name/ID checks).
+  //    Every link follows the identical loop track during motion, so any external part clearing
+  //    at least one resting link clears every link in the loop, and internal loop pairs never self-block.
   const loops = findClosedLinkLoops(parts);
   for (const loop of loops) {
     const loopSet = new Set(loop.map((l) => l.id));
+    const clearedExternalIds = new Set<string>();
     for (let i = 0; i < loop.length; i++) {
       const a = loop[i];
       for (let j = i + 1; j < loop.length; j++) {
-        const b = loop[j];
-        const d = Math.hypot(
-          b.position[0] - a.position[0],
-          b.position[1] - a.position[1],
-          b.position[2] - a.position[2]
-        );
-        if (d < 2.2) matedPairs.add(pairKey(a.id, b.id));
+        matedPairs.add(pairKey(a.id, loop[j].id));
       }
       for (const other of parts) {
         if (loopSet.has(other.id)) continue;
@@ -557,18 +678,25 @@ function addTopologyClearancePairs(
           other.position[1] - a.position[1],
           other.position[2] - a.position[2]
         );
-        if (d < 2.2) matedPairs.add(pairKey(a.id, other.id));
+        if (d < 2.6) clearedExternalIds.add(other.id);
+      }
+    }
+    for (const link of loop) {
+      for (const extId of clearedExternalIds) {
+        matedPairs.add(pairKey(link.id, extId));
       }
     }
   }
 
   // 3. Concentric connectorless riders mounted on a host (e.g. rubber tyre fitted over a wheel rim)
+  //    or continuous rubber treads enclosing sprockets/rollers.
   const directNeighbors = new Map<string, string[]>();
   for (const m of mates) {
     (directNeighbors.get(m.partAId) ?? (directNeighbors.set(m.partAId, []), directNeighbors.get(m.partAId)!)).push(m.partBId);
     (directNeighbors.get(m.partBId) ?? (directNeighbors.set(m.partBId, []), directNeighbors.get(m.partBId)!)).push(m.partAId);
   }
   const hasMate = new Set(directNeighbors.keys());
+  const tmpDelta = new THREE.Vector3();
   for (const p of parts) {
     if (hasMate.has(p.id) || getPartLocalConnectors(p).length > 0) continue;
     let nearestHost: PartInstance | null = null;
@@ -585,10 +713,47 @@ function addTopologyClearancePairs(
         nearestHost = host;
       }
     }
-    if (!nearestHost) continue;
-    matedPairs.add(pairKey(p.id, nearestHost.id));
-    for (const adjId of directNeighbors.get(nearestHost.id) ?? []) {
-      matedPairs.add(pairKey(p.id, adjId));
+    if (nearestHost) {
+      matedPairs.add(pairKey(p.id, nearestHost.id));
+      for (const adjId of directNeighbors.get(nearestHost.id) ?? []) {
+        matedPairs.add(pairKey(p.id, adjId));
+      }
+      continue;
+    }
+
+    const treadObb = restObbs?.get(p.id);
+    if (!treadObb) continue;
+    const enclosedIds: string[] = [];
+    let enclosesWheelOrSprocket = false;
+    for (const other of parts) {
+      if (other.id === p.id) continue;
+      tmpDelta.set(
+        other.position[0] - treadObb.center.x,
+        other.position[1] - treadObb.center.y,
+        other.position[2] - treadObb.center.z
+      );
+      const px = Math.abs(tmpDelta.dot(treadObb.axes[0]));
+      const py = Math.abs(tmpDelta.dot(treadObb.axes[1]));
+      const pz = Math.abs(tmpDelta.dot(treadObb.axes[2]));
+      if (px <= treadObb.half.x + 0.5 && py <= treadObb.half.y + 0.5 && pz <= treadObb.half.z + 0.5) {
+        enclosedIds.push(other.id);
+        if (
+          hasMate.has(other.id) &&
+          getPartLocalConnectors(other).some(
+            (c) => c.kind === 'gear' || c.kind === 'axle_shaft' || c.kind === 'axle_bore'
+          )
+        ) {
+          enclosesWheelOrSprocket = true;
+        }
+      }
+    }
+    if (enclosesWheelOrSprocket) {
+      for (const eid of enclosedIds) {
+        matedPairs.add(pairKey(p.id, eid));
+        for (const adjId of directNeighbors.get(eid) ?? []) {
+          matedPairs.add(pairKey(p.id, adjId));
+        }
+      }
     }
   }
 }
@@ -611,9 +776,6 @@ export function buildCollisionContext(
     matedPairs.add(pairKey(m.partAId, m.partBId));
   }
 
-  addBearingClearancePairs(parts, matedPairs);
-  addTopologyClearancePairs(parts, mates, matedPairs);
-
   for (const p of parts) {
     const { half, center, subBoxes } = getPartCollisionShape(p);
     localHalfById.set(p.id, half);
@@ -623,6 +785,9 @@ export function buildCollisionContext(
     }
     restObbs.set(p.id, createOBB(p.position, p.quaternion, half, center));
   }
+
+  addBearingClearancePairs(parts, matedPairs);
+  addTopologyClearancePairs(parts, mates, matedPairs, restObbs);
 
   // Only run O(N^2) rest-overlap detection when explicitly requested (e.g. model creation/save),
   // never during live loading or preview simulation.

@@ -244,5 +244,17 @@
       { "kind": "pin_hole", "origin": [0, 0, -0.525], "axis": [0, 0, 1], "length": 0.35 },
       { "kind": "pin_hole", "origin": [0, 0, 0.525], "axis": [0, 0, 1], "length": 0.35 }
     ]
+  },
+  "32007": {
+    "note": "Technic Tread Sprocket Wheel Small (10 Tooth): couples to chain/tread loops along local Z.",
+    "add": [
+      { "kind": "gear", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0, "gear": { "teeth": 10, "type": "spur", "pitchRadius": 1.4 } }
+    ]
+  },
+  "57519": {
+    "note": "Technic Tread Sprocket Wheel Large (10 Tooth): couples to wide tread links 57518 along local Z.",
+    "add": [
+      { "kind": "gear", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0, "gear": { "teeth": 10, "type": "spur", "pitchRadius": 2.4 } }
+    ]
   }
 }
