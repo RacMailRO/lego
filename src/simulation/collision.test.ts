@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
@@ -12,7 +14,7 @@ import {
   probeBoundaryCollisions,
 } from './collision';
 import { detectSceneMatesCached, findMisalignedConnectors } from './sceneMates';
-import { preloadNodeProjectGeometries } from '../ldraw/nodeLDrawLoader';
+import { importMPDNode, preloadNodeProjectGeometries } from '../ldraw/nodeLDrawLoader';
 import { getCachedLDrawGeometry } from '../ldraw/ldrawLoader';
 import { getPartDefinition } from '../parts/library';
 import { buildTwoSpeedGearboxProject } from './gearboxDemo';
@@ -386,5 +388,34 @@ describe('collision (Stage 5 OBB SAT & automatic travel limits)', () => {
       expect(lim.minRad, wm.name).toBeLessThan(-0.78);
       expect(lim.maxRad, wm.name).toBeGreaterThan(0.78);
     }
+  });
+
+  it('spatialGrid broadphase scans all 9392-1.mpd motion limits in < 250ms', async () => {
+    const mpdPath = path.resolve(process.cwd(), 'public', 'ldraw', 'models', '9392-1.mpd');
+    const mpdText = fs.readFileSync(mpdPath, 'utf8');
+    const project = await importMPDNode(mpdText, '9392-1');
+    await preloadNodeProjectGeometries(project.scene.parts);
+    const rep = analyzeSceneMobility(project.scene.parts);
+    const ctx = buildCollisionContext(project.scene.parts, rep.mates, { checkRestOverlaps: true });
+    expect(ctx.spatialGrid?.size).toBeGreaterThan(0);
+
+    const rest = new Map(
+      project.scene.parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }])
+    );
+    const allModes = rep.analysis.assemblies.flatMap(getAssemblyModes);
+    expect(allModes.length).toBeGreaterThan(0);
+
+    const t0 = performance.now();
+    for (const am of allModes) {
+      findMotionLimits(
+        (r) => composePreviewPoses(rep.analysis, rest, { [am.id]: r }),
+        project.scene.parts,
+        ctx,
+        rep.analysis.anchoredIds,
+        Math.PI
+      );
+    }
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(250);
   });
 });

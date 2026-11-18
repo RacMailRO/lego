@@ -6,11 +6,23 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.4.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.4.0',
+    date: '2026-11-18',
+    branch: 'feat/generalized-simulation',
+    title: 'Optimizare performanță: spatialGrid 3D, culling instanțiat și curățare cod legacy',
+    changes: [
+      'Adăugat broadphase spațial 3D (celule de 2 stud) în CollisionContext și detectPoseCollisions, plus sărirea pieselor nemișcate când suprapunerile de repaus au fost deja verificate.',
+      'Activat frustum culling nativ pe instancedMesh și dezactivat umbrele pe straturile imprimate suprapuse, cu shadowSide=FrontSide.',
+      'Înlocuit analiza completă SVD cu detectSceneMatesCached în saveModelToLibrary pentru salvare rapidă.',
+      'Eliminat analizorul legacy bazat pe nume din mechanismGraph (0 erori oxlint).',
+    ],
+  },
   {
     version: '0.3.0',
     date: '2026-11-18',

@@ -294,7 +294,6 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
         args={[geometry, undefined, instances.length]}
         castShadow
         receiveShadow
-        frustumCulled={false}
         onClick={handleClick}
         onPointerOver={handlePointerOver}
         onPointerDown={handlePointerDown}
@@ -312,6 +311,7 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
           metalness={isTransparent ? 0.1 : renderStyle === 'glossy' ? 0.04 : 0}
           envMapIntensity={renderStyle === 'glossy' ? 1.0 : 0.22}
           side={THREE.DoubleSide}
+          shadowSide={THREE.FrontSide}
           polygonOffset
           polygonOffsetFactor={1}
           polygonOffsetUnits={1}
@@ -325,9 +325,6 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
           ref={printedRef}
           key={`${partId}:printed:${instances.length}`}
           args={[printedGeometry, undefined, instances.length]}
-          castShadow
-          receiveShadow
-          frustumCulled={false}
           onClick={handleClick}
           onPointerOver={handlePointerOver}
           onPointerDown={handlePointerDown}

@@ -30,6 +30,9 @@ export interface CollisionContext {
   restOverlaps: Set<string>;
   restOverlapDepths: Map<string, number>;
   restObbs: Map<string, OBB>;
+  spatialGrid?: Map<string, string[]>;
+  restPartById?: Map<string, PartInstance>;
+  checkedRestOverlaps?: boolean;
 }
 
 export interface CollisionResult {
@@ -759,6 +762,57 @@ function addTopologyClearancePairs(
   }
 }
 
+const SPATIAL_GRID_CELL = 2.0;
+
+function obbCellRange(obb: OBB): [number, number, number, number, number, number] {
+  const [a0, a1, a2] = obb.axes;
+  const { x: hx, y: hy, z: hz } = obb.half;
+  const ex = Math.abs(a0.x) * hx + Math.abs(a1.x) * hy + Math.abs(a2.x) * hz + 1e-4;
+  const ey = Math.abs(a0.y) * hx + Math.abs(a1.y) * hy + Math.abs(a2.y) * hz + 1e-4;
+  const ez = Math.abs(a0.z) * hx + Math.abs(a1.z) * hy + Math.abs(a2.z) * hz + 1e-4;
+  return [
+    Math.floor((obb.center.x - ex) / SPATIAL_GRID_CELL),
+    Math.floor((obb.center.x + ex) / SPATIAL_GRID_CELL),
+    Math.floor((obb.center.y - ey) / SPATIAL_GRID_CELL),
+    Math.floor((obb.center.y + ey) / SPATIAL_GRID_CELL),
+    Math.floor((obb.center.z - ez) / SPATIAL_GRID_CELL),
+    Math.floor((obb.center.z + ez) / SPATIAL_GRID_CELL),
+  ];
+}
+
+function insertObbIntoGrid(grid: Map<string, string[]>, id: string, obb: OBB): void {
+  const [x0, x1, y0, y1, z0, z1] = obbCellRange(obb);
+  for (let ix = x0; ix <= x1; ix++) {
+    for (let iy = y0; iy <= y1; iy++) {
+      for (let iz = z0; iz <= z1; iz++) {
+        const key = `${ix},${iy},${iz}`;
+        let bucket = grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          grid.set(key, bucket);
+        }
+        bucket.push(id);
+      }
+    }
+  }
+}
+
+function querySpatialGrid(grid: Map<string, string[]>, obb: OBB, out: Set<string>): void {
+  out.clear();
+  const [x0, x1, y0, y1, z0, z1] = obbCellRange(obb);
+  for (let ix = x0; ix <= x1; ix++) {
+    for (let iy = y0; iy <= y1; iy++) {
+      for (let iz = z0; iz <= z1; iz++) {
+        const bucket = grid.get(`${ix},${iy},${iz}`);
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          out.add(bucket[k]);
+        }
+      }
+    }
+  }
+}
+
 export function buildCollisionContext(
   parts: PartInstance[],
   mates: Mate[] = [],
@@ -769,6 +823,8 @@ export function buildCollisionContext(
   const localCenterById = new Map<string, THREE.Vector3>();
   const localSubBoxesById = new Map<string, LocalSubBox[]>();
   const restObbs = new Map<string, OBB>();
+  const restPartById = new Map<string, PartInstance>();
+  const spatialGrid = new Map<string, string[]>();
   const matedPairs = new Set<string>();
   const restOverlaps = new Set<string>();
   const restOverlapDepths = new Map<string, number>();
@@ -784,13 +840,16 @@ export function buildCollisionContext(
     if (subBoxes.length > 0) {
       localSubBoxesById.set(p.id, subBoxes);
     }
-    restObbs.set(p.id, createOBB(p.position, p.quaternion, half, center));
+    const obb = createOBB(p.position, p.quaternion, half, center);
+    restObbs.set(p.id, obb);
+    restPartById.set(p.id, p);
+    insertObbIntoGrid(spatialGrid, p.id, obb);
   }
 
   addBearingClearancePairs(parts, matedPairs);
   addTopologyClearancePairs(parts, mates, matedPairs, restObbs);
 
-  // Only run O(N^2) rest-overlap detection when explicitly requested (e.g. model creation/save),
+  // Only run rest-overlap detection when explicitly requested (e.g. model creation/save),
   // never during live loading or preview simulation.
   if (checkRestOverlaps) {
     const cachedRestSubs = new Map<string, OBB[]>();
@@ -804,11 +863,15 @@ export function buildCollisionContext(
       return cached;
     };
 
+    const candidateIds = new Set<string>();
     for (let i = 0; i < parts.length; i++) {
       const pA = parts[i];
       const obbA = restObbs.get(pA.id)!;
-      for (let j = i + 1; j < parts.length; j++) {
-        const pB = parts[j];
+      querySpatialGrid(spatialGrid, obbA, candidateIds);
+      for (const idB of candidateIds) {
+        if (idB <= pA.id) continue;
+        const pB = restPartById.get(idB);
+        if (!pB) continue;
         const key = pairKey(pA.id, pB.id);
         if (matedPairs.has(key)) continue;
         const obbB = restObbs.get(pB.id)!;
@@ -832,6 +895,9 @@ export function buildCollisionContext(
     restOverlaps,
     restOverlapDepths,
     restObbs,
+    spatialGrid,
+    restPartById,
+    checkedRestOverlaps: checkRestOverlaps,
   };
 }
 
@@ -844,24 +910,50 @@ export function detectPoseCollisions(
 ): CollisionResult {
   if (updates.length === 0) return { count: 0, collidingPartIds: new Set() };
 
-  const movedIds = new Set(updates.map((u) => u.id));
+  const skipUnchanged = Boolean(context.checkedRestOverlaps);
+  const movedObbs: Array<{
+    id: string;
+    position: Vec3;
+    quaternion: Quat;
+    obb: OBB;
+    subObbs: OBB[] | null;
+  }> = [];
+
+  for (const u of updates) {
+    if (skipUnchanged) {
+      const restPart = context.restPartById?.get(u.id);
+      if (restPart) {
+        const dx = Math.abs(u.position[0] - restPart.position[0]);
+        const dy = Math.abs(u.position[1] - restPart.position[1]);
+        const dz = Math.abs(u.position[2] - restPart.position[2]);
+        const qDot = Math.abs(
+          u.quaternion[0] * restPart.quaternion[0] +
+            u.quaternion[1] * restPart.quaternion[1] +
+            u.quaternion[2] * restPart.quaternion[2] +
+            u.quaternion[3] * restPart.quaternion[3]
+        );
+        if (dx < 1e-5 && dy < 1e-5 && dz < 1e-5 && qDot > 1 - 1e-6) continue;
+      }
+    }
+    const half = context.localHalfById.get(u.id) ?? new THREE.Vector3(0.4, 0.4, 0.4);
+    const center = context.localCenterById.get(u.id);
+    movedObbs.push({
+      id: u.id,
+      position: u.position,
+      quaternion: u.quaternion,
+      obb: createOBB(u.position, u.quaternion, half, center),
+      subObbs: null,
+    });
+  }
+
+  if (movedObbs.length === 0) return { count: 0, collidingPartIds: new Set() };
+
+  const movedIds = new Set(movedObbs.map((m) => m.id));
   const collidingPartIds = new Set<string>();
   const movingCollidingIds = new Set<string>();
   const obstacleCollidingIds = new Set<string>();
   const collidingPairs = new Set<string>();
   let count = 0;
-
-  const movedObbs = updates.map((u) => {
-    const half = context.localHalfById.get(u.id) ?? new THREE.Vector3(0.4, 0.4, 0.4);
-    const center = context.localCenterById.get(u.id);
-    return {
-      id: u.id,
-      position: u.position,
-      quaternion: u.quaternion,
-      obb: createOBB(u.position, u.quaternion, half, center),
-      subObbs: null as OBB[] | null,
-    };
-  });
 
   const staticSubCache = new Map<string, OBB[]>();
   const getStaticSubs = (p: PartInstance, staticObb: OBB): OBB[] => {
@@ -874,44 +966,66 @@ export function detectPoseCollisions(
     return cached;
   };
 
-  for (const p of allParts) {
-    if (movedIds.has(p.id)) continue;
-    if (anchoredIds && !anchoredIds.has(p.id)) continue;
-    const staticObb = context.restObbs.get(p.id);
-    if (!staticObb) continue;
+  const testPair = (
+    m: (typeof movedObbs)[number],
+    p: PartInstance,
+    staticObb: OBB
+  ) => {
+    const key = pairKey(m.id, p.id);
+    if (context.matedPairs.has(key) || extraIgnoredPairs?.has(key)) {
+      return;
+    }
+    const boxDepth = obbPenetrationDepth(m.obb, staticObb);
+    if (boxDepth <= 0) return;
 
+    const subsM = context.localSubBoxesById.get(m.id);
+    const hasSubs = Boolean(subsM && subsM.length > 0) || context.localSubBoxesById.has(p.id);
+    let curDepth = boxDepth;
+    if (hasSubs) {
+      if (!m.subObbs) {
+        m.subObbs =
+          subsM && subsM.length > 0 ? transformSubBoxes(m.position, m.quaternion, subsM) : [m.obb];
+      }
+      curDepth = subBoxesMaxDepth(m.subObbs, getStaticSubs(p, staticObb));
+      if (curDepth <= 0) return;
+    }
+
+    // Only suppress a rest-overlapping pair if its penetration depth has not grown during motion
+    if (context.restOverlaps.has(key)) {
+      const restDepth = context.restOverlapDepths.get(key) ?? Infinity;
+      if (curDepth <= restDepth + 0.04) return;
+    }
+
+    count++;
+    collidingPartIds.add(m.id);
+    collidingPartIds.add(p.id);
+    movingCollidingIds.add(m.id);
+    obstacleCollidingIds.add(p.id);
+    collidingPairs.add(key);
+  };
+
+  if (context.spatialGrid && context.restPartById) {
+    const candidateIds = new Set<string>();
     for (const m of movedObbs) {
-      const key = pairKey(m.id, p.id);
-      if (context.matedPairs.has(key) || extraIgnoredPairs?.has(key)) {
-        continue;
+      querySpatialGrid(context.spatialGrid, m.obb, candidateIds);
+      for (const staticId of candidateIds) {
+        if (movedIds.has(staticId)) continue;
+        if (anchoredIds && !anchoredIds.has(staticId)) continue;
+        const p = context.restPartById.get(staticId);
+        const staticObb = context.restObbs.get(staticId);
+        if (!p || !staticObb) continue;
+        testPair(m, p, staticObb);
       }
-      const boxDepth = obbPenetrationDepth(m.obb, staticObb);
-      if (boxDepth <= 0) continue;
-
-      const subsM = context.localSubBoxesById.get(m.id);
-      const hasSubs = Boolean(subsM && subsM.length > 0) || context.localSubBoxesById.has(p.id);
-      let curDepth = boxDepth;
-      if (hasSubs) {
-        if (!m.subObbs) {
-          m.subObbs =
-            subsM && subsM.length > 0 ? transformSubBoxes(m.position, m.quaternion, subsM) : [m.obb];
-        }
-        curDepth = subBoxesMaxDepth(m.subObbs, getStaticSubs(p, staticObb));
-        if (curDepth <= 0) continue;
+    }
+  } else {
+    for (const p of allParts) {
+      if (movedIds.has(p.id)) continue;
+      if (anchoredIds && !anchoredIds.has(p.id)) continue;
+      const staticObb = context.restObbs.get(p.id);
+      if (!staticObb) continue;
+      for (const m of movedObbs) {
+        testPair(m, p, staticObb);
       }
-
-      // Only suppress a rest-overlapping pair if its penetration depth has not grown during motion
-      if (context.restOverlaps.has(key)) {
-        const restDepth = context.restOverlapDepths.get(key) ?? Infinity;
-        if (curDepth <= restDepth + 0.04) continue;
-      }
-
-      count++;
-      collidingPartIds.add(m.id);
-      collidingPartIds.add(p.id);
-      movingCollidingIds.add(m.id);
-      obstacleCollidingIds.add(p.id);
-      collidingPairs.add(key);
     }
   }
 

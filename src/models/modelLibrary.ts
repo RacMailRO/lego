@@ -3,7 +3,7 @@ import { importMPDToProject } from '../ldraw/mpdImporter';
 import { buildCollisionContext } from '../simulation/collision';
 import { buildTwoSpeedGearboxProject } from '../simulation/gearboxDemo';
 import { CLASSIC_507_MECHANISMS } from '../simulation/movements507Demo';
-import { analyzeSceneMobility } from '../simulation/sceneMobility';
+import { detectSceneMatesCached } from '../simulation/sceneMates';
 import { buildAnsambluRoataProject, buildAnsambluRoataReferenceProject } from './ansambluRoata';
 import { EXTRACTED_TECHNICAL_SOLUTIONS } from './extractedSolutions';
 
@@ -277,8 +277,8 @@ export function saveModelToLibrary(
   thumbnail?: string,
   options?: SaveModelOptions
 ): { entry: ModelLibraryEntry; overlapCount: number; project: ProjectData } {
-  const report = analyzeSceneMobility(project.scene.parts);
-  const ctx = buildCollisionContext(project.scene.parts, report.mates, {
+  const { mates } = detectSceneMatesCached(project.scene.parts);
+  const ctx = buildCollisionContext(project.scene.parts, mates, {
     checkRestOverlaps: true,
   });
   const overlapCount = ctx.restOverlaps.size;
