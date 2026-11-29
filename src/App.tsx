@@ -6,6 +6,7 @@ import { PartSearchModal } from './components/layout/PartSearchModal';
 import { InspectorPanel } from './components/layout/InspectorPanel';
 import { StatusBar } from './components/layout/StatusBar';
 import { Viewport3D, getViewportCamera } from './components/viewport/Viewport3D';
+import { PdfBuildPanel } from './components/pdf/PdfBuildPanel';
 import { useStudioStore } from './store/useStudioStore';
 import { saveProjectToDB } from './storage/projectStorage';
 import { runThumbnailProbe } from './geometry/thumbnailExporter';
@@ -295,8 +296,9 @@ export function App() {
       <TopToolbar />
       <main className="flex-1 flex min-h-0 overflow-hidden">
         <PartsSidebar />
-        <div className="flex-1 min-w-0 h-full">
+        <div className="relative flex-1 min-w-0 h-full">
           <Viewport3D />
+          <PdfBuildPanel />
         </div>
         <InspectorPanel />
       </main>

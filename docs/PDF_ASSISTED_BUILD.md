@@ -1,0 +1,177 @@
+# PDF Assisted Build — scope, architecture and plan
+
+Branch: `feat/pdf-assisted-build` · Status: M1 implemented (service + panel + stepped MPD export), M2 next · Owner: Technic Studio 3D
+
+## 1. Goal
+
+Give the app a LEGO building-instructions PDF and end up with a **working, simulatable 3D model**
+(the app's normal scene, exportable as LDraw `.mpd` with one `0 STEP` per instruction step),
+using only local software and open-weight models.
+
+## 2. Why "assisted" and not "fully automatic"
+
+The experimental pipeline in `C:\temp\ai\lego pdf2mpd` (≈23k lines of Python, ~25 iterations) was
+analysed before starting this branch. Its own evaluation data shows:
+
+| Measurement (source file in `pdf2mpd/workspace`) | Value |
+|---|---|
+| Autoregressive rebuild from *perfect synthetic* diagrams, parts within 1.5 studs (`omr_v7_dev_v3_eval.json`) | **1–4 %** |
+| Single-part placement when all previous parts are correct — top-1 / top-3 / top-24 (`omr_v7_v3_step_acc.json`) | **42 % / 52 % / 63 %** |
+| Candidate generator recall (`v2/cad_recall_rung1.json`) | ~85 % |
+| Real-PDF rollout 42000-1, accuracy after step 1 → 2 → 9 (`v2/rung2_p4/rung2_rollout_report.json`) | 73 % → 67 % → **22 %** |
+| Time for those 9 steps | 736 s |
+
+Conclusions:
+
+1. **Perception is not the bottleneck.** Even with diagrams rendered from the ground-truth model the
+   3D rebuild fails, so better PDF reading alone cannot fix it.
+2. **Errors compound.** A ~42 % top-1 rate per part means a 3-part step is fully right ≈7 % of the
+   time, and every wrong part drags its dependents with it.
+3. **The image doesn't contain the answer at the resolution used.** Render-and-compare at 192–224 px
+   cannot tell "pin in hole 3" from "pin in hole 4" of a beam; silhouette IoU is ~0.3 even on good
+   rollouts. More search does not add missing information.
+
+The fix for (2) is to **stop errors from propagating**: a person confirms each step, so every next
+step starts from a correct model. In that regime the measured numbers are the *teacher-forced* ones
+(52 % top-3, 63 % top-24) at every step — and when the suggestion is wrong, the existing snap engine
+lets the user place the part with one or two clicks. The result is guaranteed to be a correct,
+simulatable model; automation only decides how many clicks it costs.
+
+## 3. Scope
+
+### In scope
+- Upload a PDF in the app → steps are detected, cropped and listed next to the 3D viewport.
+- Set inventory (Rebrickable, closed list of LDraw part + colour + quantity).
+- Per-step part list (vision model + visual match), editable by the user.
+- Per-step "parts tray": the step's parts are spawned ready to be placed with the normal tools.
+- Placement suggestions (ghost previews, top-k, accept with a key) — M2.
+- Step boundaries recorded so the export is a stepped `.mpd`; project saved like any other.
+- Local-only: Python sidecar + Ollama on the user's PC (RTX 4070 Ti SUPER 16 GB, 32 GB RAM).
+- Collect accepted placements as labelled data for later model training — M4.
+
+### Out of scope (for now)
+- Fully automatic, unattended PDF → model.
+- Cloud APIs, hosted deployment of the Python service (cPanel deploy stays front-end only).
+- Non-Technic System sets are allowed but not optimised for.
+- Flexible parts (hoses, chains) beyond what the app already supports.
+
+## 4. Architecture
+
+```
+┌─────────────────────────── browser (Vite / React) ───────────────────────────┐
+│  PdfBuildPanel ── step list, step image, parts tray, step done                │
+│       │                         │                                             │
+│       │ fetch /__pdf/*          │ existing store: addPart, snap engine,       │
+│       ▼                         ▼ collision, mate detector, MPD export        │
+│  pdfBuildStore (zustand)   useStudioStore                                     │
+└───────┬───────────────────────────────────────────────────────────────────────┘
+        │ HTTP (Vite dev proxy /__pdf → 127.0.0.1:4790)
+┌───────▼──────────────── pdf_service (Python, FastAPI) ───────────────────────┐
+│  POST /projects (upload PDF)   → ingest (PyMuPDF, OCR, step detection)        │
+│  POST /projects/{id}/inventory → Rebrickable set inventory                    │
+│  POST /projects/{id}/analyze   → Ollama VLM per step (optional, slow)         │
+│  GET  /projects/{id}           → steps + per-step part lists (merged)         │
+│  GET  /projects/{id}/files/... → step images                                  │
+│  vendored package: pdf_service/lego_mpd  (perception subset of pdf2mpd)       │
+└───────┬──────────────────────────────────────────────────────────────────────┘
+        │ http://localhost:11434
+     Ollama (gemma4:12b today; Qwen2.5-VL-7B / Qwen3-VL-8B candidate in M3)
+```
+
+Decisions:
+- **Python stays a sidecar**, not ported to TS: PyMuPDF, RapidOCR, OpenCV, DINOv2 and Ollama
+  clients already work there. The service is stateless apart from its `workspace/` folder.
+- **3D placement logic lives in the browser** (TS), reusing `src/snap`, `src/simulation`. The
+  Python 3D solver (`solver_3d.py`, `v2/*`) is *not* vendored.
+- **Vendored copy, not a live link** to `C:\temp\ai\lego pdf2mpd`: only the perception modules are
+  copied into `pdf_service/lego_mpd/`, so this repo is self-contained. The experimental repo is left
+  untouched and remains the research sandbox.
+- The front end works without the service running (the panel shows how to start it).
+
+## 5. Data contract (service → app)
+
+`GET /projects/{id}` returns:
+
+```jsonc
+{
+  "id": "6658271",
+  "title": "…", "set_num": "42233-1",
+  "stages": { "ingest": true, "inventory": true, "analyze": false },
+  "inventory": [ { "ref": "P01", "ldraw_part": "92907", "ldraw_color": 0, "rgb": "05131D",
+                   "name": "…", "quantity": 1, "img_url": "…" } ],
+  "steps": [
+    { "key": "step_003", "step": 3, "level": "main", "submodel": null, "page": 1,
+      "image": "steps/step_003/diagram.png",
+      "parts": [ { "ldraw_part": "10928", "ldraw_color": 72, "quantity": 2,
+                   "ref": "P08", "name": "…", "confidence": 0.8, "source": "ai" } ],
+      "needs_review": true }
+  ]
+}
+```
+
+`parts[].source` is `ai` (vision model) or `manual`. Part lists are a *suggestion*; the app lets
+the user edit them.
+
+## 6. Milestones
+
+### M1 — PDF build mode (no AI required) ← first
+- `pdf_service/`: FastAPI app, vendored perception package, `config.yaml`, `requirements.txt`,
+  `run_pdf_service.bat`.
+- Vite proxy `/__pdf` → service.
+- `PdfBuildPanel`: upload PDF, progress, step list, large step image, inventory.
+- Parts tray per step: shows the step's parts with colour; "Add" spawns the part with its LDraw
+  colour next to the model; the user places it with the existing tools.
+- "Step done" records the step boundary (part ids per step) → Build Steps bar and export.
+- **Done when:** a PDF can be uploaded, steps browsed, parts spawned per step, and the finished model
+  saved and exported as a stepped `.mpd`.
+
+### M2 — Placement suggestions
+- For the selected tray part: enumerate connector-pair candidates against the current model with
+  `src/snap` (TS port of the candidate idea in `pdf2mpd/lego_mpd/v2/cad_ops.py`), drop collisions,
+  rank (connector count, symmetry dedup, proximity to last step's parts; later: image score).
+- Show top-5 as ghost previews; keys `1–5` accept, `Tab` cycles; fallback = manual snap.
+- Metric: **clicks per part** and **% parts accepted at top-1 / top-3**.
+
+### M3 — Better perception and 2D localisation
+- Evaluate Qwen2.5-VL-7B / Qwen3-VL-8B (Q4, 6–9 GB VRAM) against gemma4:12b for part ID and for
+  grounding (bounding box / point of the new part in the step image).
+- Estimate camera (reuse `pdf2mpd/lego_mpd/v2/camera_align.py` logic) and keep only candidates
+  whose attachment point projects inside the new-part region → attacks the hole-3-vs-hole-4 issue.
+
+### M4 — Learn from the user
+- Every accepted placement is logged (step image, model state, chosen candidate, rejected ones).
+- Train a small attachment-point / ranking net on that data + synthetic instruction-style renders
+  from the reference models in `modele/`.
+
+## 7. Metrics & evaluation harness
+
+| Metric | Where | Target |
+|---|---|---|
+| Step detection recall | service ingest report vs. known step count | ≥ 98 % on test manuals |
+| Per-step part list exact match | vs. reference MPD step contents | M1 baseline, M3 +20 pp |
+| Placement top-1 / top-3 (teacher-forced) | M2 ranker on reference MPDs | ≥ 50 % / ≥ 75 % |
+| Clicks per part | logged in app | < 1.5 by M3 |
+| Time per step (user) | logged in app | < 20 s median |
+
+Test manuals: 6658271 (42233, modern, outlines), 9392 Race Buggy (scanned 2012), 6606826 (City,
+no step numbers); reference models in `modele/`.
+
+## 8. Risks
+
+- **OCR / layout on old scans** — mitigated by the user editing part lists.
+- **Rebrickable key** needed for inventory — key file or `REBRICKABLE_API_KEY`; without it the
+  part list comes from the VLM only.
+- **VLM speed** (~10–30 s/step) — analysis runs in the background, per step, cached.
+- **Vendored code drift** from the experimental repo — sync manually; source commit recorded in
+  `pdf_service/VENDORED.md`.
+
+## 9. How to run (M1)
+
+```powershell
+cd pdf_service
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python -m uvicorn server:app --host 127.0.0.1 --port 4790
+```
+Then `npm run dev` and open the **PDF** button in the top toolbar.

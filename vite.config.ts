@@ -222,6 +222,14 @@ export default defineConfig({
     port: customPort,
     strictPort: true,
     host: '127.0.0.1',
+    proxy: {
+      // Local PDF service (pdf_service/server.py) for PDF Assisted Build
+      '/__pdf': {
+        target: `http://127.0.0.1:${Number(process.env.PDF_SERVICE_PORT) || 4790}`,
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/__pdf/, ''),
+      },
+    },
   },
   preview: {
     port: customPort + 1,

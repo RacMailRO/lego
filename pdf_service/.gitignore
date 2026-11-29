@@ -1,0 +1,4 @@
+workspace/
+.rebrickable_key
+__pycache__/
+.venv/

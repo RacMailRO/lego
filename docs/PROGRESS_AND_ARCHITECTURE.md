@@ -65,3 +65,9 @@ Directorul `public/ldraw/` (~528 MB, 37.449 fișiere) nu este inclus în Git. Pe
 1. Descărcați arhiva oficială LDraw `complete.zip` de pe `library.ldraw.org`.
 2. Extrageți conținutul în `public/ldraw/` (`LDConfig.ldr`, `parts/`, `p/`).
 3. Modelele `.mpd` demo (ex. `42122-1.mpd`) se pun în `public/ldraw/models/`.
+
+## PDF Assisted Build (branch feat/pdf-assisted-build)
+
+Build a model from an official LEGO instructions PDF with a local Python sidecar (`pdf_service/`) and a
+step-by-step panel in the app. Scope, analysis of the earlier fully-automatic attempt, architecture and
+milestones: [PDF_ASSISTED_BUILD.md](PDF_ASSISTED_BUILD.md).

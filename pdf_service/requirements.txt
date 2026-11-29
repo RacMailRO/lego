@@ -1,0 +1,16 @@
+# pdf_service (PDF Assisted Build). Python 3.11/3.12.
+PyMuPDF>=1.24.10
+Pillow>=10.4.0
+numpy>=1.26
+opencv-python>=4.9
+scipy>=1.11
+requests>=2.32.3
+pydantic>=2.8.2
+PyYAML>=6.0.2
+rapidocr-onnxruntime>=1.3.24; python_version < "3.13"
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9
+# Optional, better visual part matching on the GPU (DINOv2):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+#   pip install transformers>=4.44

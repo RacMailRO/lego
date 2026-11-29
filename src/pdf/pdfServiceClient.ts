@@ -1,0 +1,141 @@
+/**
+ * Typed client for the local PDF service (pdf_service/server.py), reached through the
+ * Vite dev proxy `/__pdf` → http://127.0.0.1:4790. See docs/PDF_ASSISTED_BUILD.md §5.
+ */
+
+export const PDF_SERVICE_BASE = '/__pdf';
+
+export interface PdfServiceHealth {
+  ok: boolean;
+  version: string;
+  ollama: { ok: boolean; model: string; available: string[] };
+  rebrickable_key: boolean;
+}
+
+export interface PdfInventoryRow {
+  ref: string;
+  ldraw_part: string | null;
+  ldraw_color: number | null;
+  rgb: string | null;
+  name: string;
+  color_name: string | null;
+  quantity: number;
+  img_url: string | null;
+}
+
+export interface PdfStepPart {
+  ldraw_part: string | null;
+  ldraw_color: number | null;
+  quantity: number;
+  ref: string | null;
+  name: string;
+  confidence?: number | null;
+  source: 'ai' | 'manual';
+}
+
+export interface PdfStep {
+  key: string;
+  step: number;
+  level: string;
+  submodel: string | null;
+  used_in_main_step: number | null;
+  page: number | null;
+  image: string | null;
+  continuation_images: string[];
+  parts_inventory_image: string | null;
+  parts: PdfStepPart[];
+  analyzed: boolean;
+  needs_review: boolean;
+}
+
+export type PdfStage = 'ingest' | 'inventory' | 'analyze' | 'reconstruct';
+
+export interface PdfJob {
+  id: string;
+  project_id: string;
+  stages: PdfStage[];
+  current: PdfStage | null;
+  done: PdfStage[];
+  status: 'queued' | 'running' | 'done' | 'error';
+  error: string | null;
+  log_tail: string[];
+  elapsed_s: number;
+}
+
+export interface PdfProject {
+  id: string;
+  title: string;
+  set_num: string | null;
+  pdf_name: string | null;
+  stages: Record<PdfStage, boolean>;
+  inventory: PdfInventoryRow[];
+  steps: PdfStep[];
+  job: PdfJob | null;
+}
+
+export interface PdfProjectSummary {
+  id: string;
+  title: string;
+  pdf_name: string | null;
+  steps: number;
+  set_num: string | null;
+}
+
+async function json<T>(resp: Response): Promise<T> {
+  if (!resp.ok) {
+    let detail = `${resp.status} ${resp.statusText}`;
+    try {
+      const body = await resp.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {
+      // keep status text
+    }
+    throw new Error(detail);
+  }
+  return (await resp.json()) as T;
+}
+
+export async function getHealth(signal?: AbortSignal): Promise<PdfServiceHealth> {
+  return json(await fetch(`${PDF_SERVICE_BASE}/health`, { signal }));
+}
+
+export async function listProjects(): Promise<PdfProjectSummary[]> {
+  return json(await fetch(`${PDF_SERVICE_BASE}/projects`));
+}
+
+export async function uploadPdf(file: File, setNum: string): Promise<{ id: string; job: PdfJob }> {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('set_num', setNum);
+  return json(await fetch(`${PDF_SERVICE_BASE}/projects`, { method: 'POST', body: form }));
+}
+
+export async function getProject(id: string): Promise<PdfProject> {
+  return json(await fetch(`${PDF_SERVICE_BASE}/projects/${encodeURIComponent(id)}`));
+}
+
+export async function getJob(id: string): Promise<PdfJob | { status: 'idle' }> {
+  return json(await fetch(`${PDF_SERVICE_BASE}/projects/${encodeURIComponent(id)}/job`));
+}
+
+export async function runStages(
+  id: string,
+  stages: Exclude<PdfStage, 'ingest'>[],
+  opts: { steps?: string[]; setNum?: string } = {}
+): Promise<PdfJob> {
+  return json(
+    await fetch(`${PDF_SERVICE_BASE}/projects/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stages, steps: opts.steps ?? null, set_num: opts.setNum ?? null }),
+    })
+  );
+}
+
+export function projectFileUrl(id: string, relPath: string): string {
+  const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  return `${PDF_SERVICE_BASE}/projects/${encodeURIComponent(id)}/files/${clean
+    .split('/')
+    .map(encodeURIComponent)
+    .join('/')}`;
+}

@@ -30,8 +30,10 @@ import {
   Wrench,
   Crosshair,
   Link2,
+  FileText,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
+import { usePdfBuildStore } from '../../pdf/usePdfBuildStore';
 import {
   exportProjectToJSON,
   importProjectFromJSON,
@@ -45,6 +47,8 @@ export const TopToolbar: React.FC = () => {
     open: boolean;
     tab: 'open' | 'saveas' | 'versions';
   }>({ open: false, tab: 'open' });
+  const pdfBuildOpen = usePdfBuildStore((s) => s.open);
+  const pdfBuildSetOpen = usePdfBuildStore((s) => s.setOpen);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -198,6 +202,13 @@ export const TopToolbar: React.FC = () => {
             title="Import JSON / MPD / LDR"
           >
             <Upload className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => pdfBuildSetOpen(!pdfBuildOpen)}
+            className={iconBtn(pdfBuildOpen)}
+            title="Construire din manual PDF (asistat)"
+          >
+            <FileText className="w-3.5 h-3.5" />
           </button>
           <input
             ref={fileInputRef}

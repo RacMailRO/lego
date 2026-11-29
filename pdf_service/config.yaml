@@ -1,0 +1,43 @@
+# pdf_service configuration (vendored lego_mpd pipeline). Paths are relative to this folder.
+workspace: workspace
+projects: {}            # projects are created on upload; per-project metadata lives in workspace/project_<id>/project.json
+
+pdf:
+  dpi: 250
+  crop_padding_fraction: 0.035
+  anchor_cluster_gap_fraction: 0.075
+
+inventory:
+  min_box_area_fraction: 0.004
+  max_box_area_fraction: 0.6
+  fallback_margin_pt: 28
+  lookup_unknown_elements: false
+
+ollama:
+  base_url: "http://127.0.0.1:11434"
+  model: "gemma4:12b"
+  timeout_seconds: 300
+  temperature: 0.1
+  num_ctx: 8192
+  num_predict: 1536
+  max_retries: 2
+  previous_steps_context: 3
+  keep_alive: "30m"
+  max_diagram_px: 1280
+  compact_schema: true
+  correction_pass: false
+  workers: 1
+
+ldraw:
+  library_path: "../public/ldraw"
+  author: "technic-studio-pdf-build"
+
+visual_match:
+  enabled: true
+  backend: auto           # auto | dinov2 | classic
+  model: facebook/dinov2-small
+
+rebrickable:
+  # API key: env REBRICKABLE_API_KEY, or a file .rebrickable_key in this folder (git-ignored).
+  api_key_env: REBRICKABLE_API_KEY
+  key_file: .rebrickable_key

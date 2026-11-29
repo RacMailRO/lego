@@ -722,6 +722,20 @@ export async function getLDrawColorInfo(colorCode: string): Promise<LDrawColorIn
 }
 
 /**
+ * Reverse colour lookup for exporters: the LDraw code whose LDConfig VALUE equals `hex`,
+ * or a direct colour ("0x2RRGGBB") when none matches.
+ */
+export async function findLDrawColorCodeByHex(hex: string): Promise<string> {
+  await ensureColorsLoaded();
+  const want = hex.trim().toLowerCase();
+  for (const [code, info] of ldConfigColorMap) {
+    if (info.hex === want) return code;
+  }
+  const m = want.match(/^#([0-9a-f]{6})$/);
+  return m ? `0x2${m[1].toUpperCase()}` : '16';
+}
+
+/**
  * Compiles an LDraw part from cached/batched .dat files, welds smooth curved surfaces
  * via toCreasedNormals(36°), normalizes to 1 stud pitch = 1.0 unit (Y-up, LDraw origin), and caches it.
  */
