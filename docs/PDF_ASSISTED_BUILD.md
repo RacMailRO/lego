@@ -1,6 +1,6 @@
 # PDF Assisted Build — scope, architecture and plan
 
-Branch: `feat/pdf-assisted-build` · Status: M1 implemented (service + panel + stepped MPD export), M2 next · Owner: Technic Studio 3D
+Branch: `feat/pdf-assisted-build` · Status: M1 done, M2 v1 done (placement suggestions), M4 recording done; M3 next · Owner: Technic Studio 3D
 
 ## 1. Goal
 
@@ -131,6 +131,17 @@ the user edit them.
   rank (connector count, symmetry dedup, proximity to last step's parts; later: image score).
 - Show top-5 as ghost previews; keys `1–5` accept, `Tab` cycles; fallback = manual snap.
 - Metric: **clicks per part** and **% parts accepted at top-1 / top-3**.
+- **Status: implemented (v1).** `src/pdf/placementSuggestions.ts` tries every connector pair ×
+  4 rolls (× flip for through-holes), keeps poses that form ≥1 real mate, don't collide and don't
+  take an occupied slot (shared `src/simulation/candidateMates.ts`, also used by
+  `scripts/cadServer.ts`), collapses symmetric variants, ranks by mates, partners and the
+  current/previous step's parts, tie-break by distance to where the part was dropped.
+  Suggestions appear automatically after adding a part from the step list (or via
+  "Sugerează plasarea piesei selectate"); ghosts in the 3D view (`PlacementGhosts`), keys
+  `1–5` / `Tab` / `Enter` / `Esc`. Offered count + accepted rank are written to each step's
+  training record (`suggestion_log`), which gives the top-1/top-3 metric.
+- Not yet: image score from the step picture (M3), so with several free holes the ranking
+  cannot tell which one the manual shows — drop the part near the right spot to bias it.
 
 ### M3 — Better perception and 2D localisation
 - Evaluate Qwen2.5-VL-7B / Qwen3-VL-8B (Q4, 6–9 GB VRAM) against gemma4:12b for part ID and for
@@ -164,6 +175,7 @@ Built by `src/pdf/stepRecord.ts`, posted to `POST /projects/{id}/records`. Schem
 | `camera` | viewport camera (`position`, `quaternion`, `fov`) when the step was confirmed |
 | `added_parts` | parts placed in this step: `instance_id`, `ldraw_part`, `mirrored`, `ldraw_color`, `color_hex`, `position`, `quaternion` (studs, Y-up) and `ldraw_line` (the LDraw `1 …` line, LDU) |
 | `model_before` | every other part in the scene, same fields without `ldraw_line` |
+| `suggestion_log` | per added part: suggestions `offered` and `accepted_rank` (1-based, `null` = placed by hand) — the M2 top-k metric |
 | `connections` | connections touching an added part: `type`, `joint`, `part_a`/`point_a`, `part_b`/`point_b`, `added_side` |
 
 Together with the step image this gives (image, model before, parts added, exact poses and which

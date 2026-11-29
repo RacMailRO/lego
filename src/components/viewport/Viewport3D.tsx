@@ -31,6 +31,7 @@ import { computeFittedCameraDistance } from './cameraMath';
 import { PartMesh } from './PartMesh';
 import { InstancedPartsGroup } from './InstancedPartsGroup';
 import { TransformGizmo } from './TransformGizmo';
+import { PlacementGhosts } from './PlacementGhosts';
 import { ConnectorOverlay } from './ConnectorOverlay';
 import { SnapOverlay } from './SnapOverlay';
 import { HoverSnapPointsOverlay } from './HoverSnapPointsOverlay';
@@ -546,6 +547,7 @@ export const Viewport3D: React.FC = () => {
 
         <SnapOverlay />
         <HoverSnapPointsOverlay />
+        <PlacementGhosts />
         <ConnectToolOverlay />
         <ConnectorOverlay />
         <MeasureOverlay />

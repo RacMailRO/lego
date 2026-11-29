@@ -4,6 +4,7 @@ import { findLDrawColorCodeByHex, getLDrawColorInfo, loadLDrawPartGeometry } fro
 import { useStudioStore } from '../store/useStudioStore';
 import { exportPartsToSteppedMPD } from './mpdExport';
 import { buildStepRecord } from './stepRecord';
+import { usePlacementSuggestions } from './usePlacementSuggestions';
 import { getViewportCamera } from '../components/viewport/Viewport3D';
 import {
   getHealth,
@@ -152,6 +153,20 @@ interface PdfBuildState extends PersistedBuild {
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
+/** Part ids placed in the given step and the one before it (preferred suggestion targets). */
+export function recentStepPartIds(
+  s: { project: PdfProject | null; placed: Record<string, string[]> },
+  stepIndex: number
+): string[] {
+  const steps = s.project?.steps ?? [];
+  const ids: string[] = [];
+  for (const i of [stepIndex, stepIndex - 1]) {
+    const st = steps[i];
+    if (st) ids.push(...(s.placed[st.key] ?? []));
+  }
+  return ids;
+}
+
 function stopPolling() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = null;
@@ -202,6 +217,9 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
       expected: buildTray(step, s.manual[step.key], s.rejected[step.key]),
       rejected: aiTrayEntries(step).filter((e) => (s.rejected[step.key] ?? []).includes(e.key)),
       placedIds: s.placed[step.key] ?? [],
+      suggestionLog: (s.placed[step.key] ?? [])
+        .map((id) => usePlacementSuggestions.getState().log[id])
+        .filter((e) => e !== undefined),
       parts: studio.parts,
       connections: studio.connections,
       colorCodes: s.colors,
@@ -375,6 +393,8 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
           placed: { ...s.placed, [step.key]: [...(s.placed[step.key] ?? []), id] },
           colors: entry.ldrawColor !== null ? { ...s.colors, [id]: entry.ldrawColor } : s.colors,
         });
+        // M2: propose where the new part goes, favouring this step's and the previous step's parts
+        void usePlacementSuggestions.getState().suggestFor(id, recentStepPartIds(get(), stepIndex));
       } catch (err) {
         set({ error: String((err as Error).message ?? err) });
       } finally {

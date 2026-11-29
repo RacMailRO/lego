@@ -18,7 +18,8 @@ import {
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { partImageUrl, projectFileUrl, type PdfInventoryRow } from '../../pdf/pdfServiceClient';
-import { buildTray, countPlaced, usePdfBuildStore } from '../../pdf/usePdfBuildStore';
+import { buildTray, countPlaced, recentStepPartIds, usePdfBuildStore } from '../../pdf/usePdfBuildStore';
+import { usePlacementSuggestions } from '../../pdf/usePlacementSuggestions';
 
 const btn =
   'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-medium border transition disabled:opacity-40 disabled:cursor-not-allowed';
@@ -466,6 +467,22 @@ const ProjectView: React.FC = () => {
           </button>
         </div>
 
+        <SuggestionsBox />
+
+        <button
+          type="button"
+          className={`${btnGhost} w-full justify-center`}
+          disabled={selectedCount !== 1}
+          onClick={() => {
+            const st = usePdfBuildStore.getState();
+            const id = useStudioStore.getState().selectedIds[0];
+            if (id) void usePlacementSuggestions.getState().suggestFor(id, recentStepPartIds(st, st.stepIndex));
+          }}
+          title="Calculează pozițiile posibile pentru piesa selectată (fără coliziuni, cu conexiuni reale)"
+        >
+          <Sparkles className="w-3.5 h-3.5" /> Sugerează plasarea piesei selectate
+        </button>
+
         <button
           type="button"
           className={`${btnGhost} w-full justify-center`}
@@ -662,6 +679,69 @@ const InventoryGrid: React.FC<{
         ))}
       </div>
       {visible.length === 0 && <p className="text-[10px] text-neutral-500">Nicio piesă găsită.</p>}
+    </div>
+  );
+};
+
+/** M2: ranked placement suggestions for the part just added (ghosts in the 3D view). */
+const SuggestionsBox: React.FC = () => {
+  const partId = usePlacementSuggestions((s) => s.partId);
+  const suggestions = usePlacementSuggestions((s) => s.suggestions);
+  const activeIndex = usePlacementSuggestions((s) => s.activeIndex);
+  const computing = usePlacementSuggestions((s) => s.computing);
+  const setActive = usePlacementSuggestions((s) => s.setActive);
+  const accept = usePlacementSuggestions((s) => s.accept);
+  const dismiss = usePlacementSuggestions((s) => s.dismiss);
+  const partName = useStudioStore((s) => (partId ? s.parts.find((p) => p.id === partId)?.name : undefined));
+
+  if (!partId) return null;
+  return (
+    <div className="rounded-md border border-emerald-700/50 bg-emerald-950/20 p-2 space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-emerald-200 truncate" title={partName}>
+          Unde merge: {partName ?? 'piesa'}
+        </span>
+        <button type="button" className="text-neutral-400 hover:text-white text-[10px]" onClick={dismiss}>
+          Ascunde (Esc)
+        </button>
+      </div>
+      {computing && (
+        <p className="text-[10px] text-neutral-400 inline-flex items-center gap-1">
+          <Loader2 className="w-3 h-3 animate-spin" /> Caut poziții…
+        </p>
+      )}
+      {!computing && suggestions.length === 0 && (
+        <p className="text-[10px] text-neutral-400">
+          Nicio poziție liberă găsită. Plaseaz-o manual (Snap / Conectare).
+        </p>
+      )}
+      {suggestions.length > 0 && (
+        <>
+          <div className="flex flex-wrap gap-1">
+            {suggestions.map((s, i) => (
+              <button
+                key={i}
+                type="button"
+                onMouseEnter={() => setActive(i)}
+                onFocus={() => setActive(i)}
+                onClick={() => accept(i)}
+                className={`px-2 py-1 rounded border text-[10px] tabular-nums ${
+                  i === activeIndex
+                    ? 'border-emerald-400 bg-emerald-600/30 text-white'
+                    : 'border-neutral-700 bg-[#1e2228] text-neutral-300 hover:border-emerald-500/60'
+                }`}
+                title={`${s.mates} ${s.mates === 1 ? 'conexiune' : 'conexiuni'} — click pentru a plasa`}
+              >
+                {i + 1} · {s.mates}⚭
+              </button>
+            ))}
+          </div>
+          <p className="text-[10px] text-neutral-500">
+            Verde = selectată. Tastele 1–{suggestions.length} plasează, Tab schimbă, Enter acceptă. Dacă
+            niciuna nu e corectă, plaseaz-o manual.
+          </p>
+        </>
+      )}
     </div>
   );
 };
