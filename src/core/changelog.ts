@@ -6,11 +6,49 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.7.0';
+export const APP_VERSION = '0.10.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.10.0',
+    date: '2026-11-29',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Construire din PDF: sugestii de plasare (M2) cu fantome în scenă',
+    changes: [
+      'Pentru fiecare piesă adăugată dintr-un pas, aplicația caută pozițiile posibile pe model (fiecare pereche de conectori × 4 rotiri, plus întoarcere la găurile pass-through), păstrează doar pozițiile cu conexiune reală, fără coliziuni și fără loc deja ocupat, și le ordonează după numărul de conexiuni și piesele pasului curent/anterior (src/pdf/placementSuggestions.ts).',
+      'Top 5 apar ca fantome numerotate în scenă (verde = selectată); tastele 1–5 plasează, Tab schimbă, Enter acceptă, Esc ascunde. Buton nou „Sugerează plasarea piesei selectate” în tabul PDF.',
+      'Logica de conexiuni/coliziuni pentru candidați a fost mutată în src/simulation/candidateMates.ts și e folosită atât în aplicație, cât și de scripts/cadServer.ts.',
+      'Înregistrarea pasului conține acum suggestion_log (câte sugestii au fost oferite și a câta a fost acceptată), pentru măsurarea preciziei top-1/top-3.',
+      'Punctele de jumătate de stud apar acum și pe pini și găuri (liftarm-uri subțiri, pini 1/2), nu doar pe axe; piese în afara inventarului setului pot fi atribuite unui pas din biblioteca completă.',
+    ],
+  },
+  {
+    version: '0.9.0',
+    date: '2026-11-29',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Tab PDF în bara din stânga, înregistrare pentru învățare, rotire relativă la vedere și puncte de 1/2 stud',
+    changes: [
+      'Construirea din PDF este un tab („PDF”) în bara din stânga, cu poze pentru piesele pasului, grilă cu poze pentru inventarul setului, buton „Adaugă toate piesele pasului” și ștergerea sugestiilor AI greșite.',
+      'Fiecare „Pas terminat” salvează local un exemplu de învățare: imaginea pasului, modelul dinainte, piesele adăugate cu poziția exactă, conexiunile, camera și sugestiile respinse (pdf_service/workspace/.../training/step_records.jsonl).',
+      'Unealta Rotire: axe fixe ale lumii, tragere sus-jos / stânga-dreapta în jurul axei care are sens din unghiul de vedere, săgeți de 90°; axa îmbinării se folosește doar când se aliniază cu direcția tragerii.',
+      'Corectat hover-ul: conturul piesei selectate nu mai „prinde” mouse-ul la 1 stud distanță; piesa de sub mouse își arată toate punctele de conexiune (cele incompatibile în gri).',
+      'Puncte de snap la jumătate de stud pe axe, oferite doar pieselor subțiri (bucșe 1/2), ca să poți pune două bucșe 1/2 pe același ax.',
+    ],
+  },
+  {
+    version: '0.8.0',
+    date: '2026-11-29',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Construire asistată din manual PDF (M1)',
+    changes: [
+      'Serviciu local pdf_service (FastAPI, port 4790) care citește manualul PDF, detectează pașii, aduce inventarul setului de pe Rebrickable și identifică piesele fiecărui pas cu un model AI local (Ollama).',
+      'Panou de construire pas cu pas: imaginea pasului, lista pieselor pasului, adăugare în scenă cu culoarea LDraw corectă, „Pas terminat”.',
+      'Export LDraw .mpd cu câte un 0 STEP pentru fiecare pas din PDF (src/pdf/mpdExport.ts), testat dus-întors cu importatorul existent.',
+      'Plan și analiză: docs/PDF_ASSISTED_BUILD.md.',
+    ],
+  },
   {
     version: '0.7.0',
     date: '2026-11-18',
