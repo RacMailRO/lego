@@ -139,9 +139,35 @@ the user edit them.
   whose attachment point projects inside the new-part region → attacks the hole-3-vs-hole-4 issue.
 
 ### M4 — Learn from the user
-- Every accepted placement is logged (step image, model state, chosen candidate, rejected ones).
+- **Recording: implemented.** Every "Pas terminat" stores the confirmed step as a training record
+  (see *Training records* below). Rejected M2 candidates will be added to the record once M2 exists.
 - Train a small attachment-point / ranking net on that data + synthetic instruction-style renders
   from the reference models in `modele/`.
+
+#### Training records
+
+Stored by the service as JSON Lines, one line per confirmed step, appended (a step confirmed
+again later gets a newer line; consumers keep the latest `recorded_at` per `step.key`):
+
+`pdf_service/workspace/project_<id>/training/step_records.jsonl` (git-ignored, local only)
+
+Built by `src/pdf/stepRecord.ts`, posted to `POST /projects/{id}/records`. Schema
+`technic-studio/step-record`, version 1:
+
+| Field | Content |
+|---|---|
+| `recorded_at`, `server_received_at` | ISO-8601 UTC timestamps (client / service) |
+| `project_id`, `set_num`, `pdf_name` | which manual |
+| `step` | `key`, `number`, `level`, `submodel`, `page`, `image` (+ `continuation_images`), paths relative to the project folder |
+| `expected_parts` | the step's part list at confirmation (`ldraw_part`, `ldraw_color`, `quantity`, `ref`, `source` = `ai`/`manual`) — compare with `added_parts` to learn part identification |
+| `rejected_parts` | vision-model suggestions the user deleted from the step's list as wrong (same fields) |
+| `camera` | viewport camera (`position`, `quaternion`, `fov`) when the step was confirmed |
+| `added_parts` | parts placed in this step: `instance_id`, `ldraw_part`, `mirrored`, `ldraw_color`, `color_hex`, `position`, `quaternion` (studs, Y-up) and `ldraw_line` (the LDraw `1 …` line, LDU) |
+| `model_before` | every other part in the scene, same fields without `ldraw_line` |
+| `connections` | connections touching an added part: `type`, `joint`, `part_a`/`point_a`, `part_b`/`point_b`, `added_side` |
+
+Together with the step image this gives (image, model before, parts added, exact poses and which
+connector went where): the supervision the automatic placement ranker was missing.
 
 ## 7. Metrics & evaluation harness
 

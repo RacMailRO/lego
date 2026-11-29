@@ -3,11 +3,14 @@ import { ensureConnectorsExtracted } from '../ldraw/connectorRegistry';
 import { findLDrawColorCodeByHex, getLDrawColorInfo, loadLDrawPartGeometry } from '../ldraw/ldrawLoader';
 import { useStudioStore } from '../store/useStudioStore';
 import { exportPartsToSteppedMPD } from './mpdExport';
+import { buildStepRecord } from './stepRecord';
+import { getViewportCamera } from '../components/viewport/Viewport3D';
 import {
   getHealth,
   getJob,
   getProject,
   listProjects,
+  postStepRecord,
   runStages,
   uploadPdf,
   type PdfInventoryRow,
@@ -38,9 +41,11 @@ interface PersistedBuild {
   manual: Record<string, TrayEntry[]>;
   /** part instance id → LDraw colour code (for exact MPD export) */
   colors: Record<string, number>;
+  /** stepKey → tray keys of vision-model suggestions the user removed as wrong */
+  rejected: Record<string, string[]>;
 }
 
-const EMPTY_BUILD: PersistedBuild = { stepIndex: 0, placed: {}, done: {}, manual: {}, colors: {} };
+const EMPTY_BUILD: PersistedBuild = { stepIndex: 0, placed: {}, done: {}, manual: {}, colors: {}, rejected: {} };
 
 function storageKey(projectId: string) {
   return `pdfbuild:${projectId}`;
@@ -69,8 +74,17 @@ export function trayKey(part: string, color: number | null) {
   return `${part.toLowerCase()}|${color ?? 'x'}`;
 }
 
-/** Merges AI step parts and manual additions into tray lines (same part+colour summed). */
-export function buildTray(step: PdfStep | undefined, manual: TrayEntry[] = []): TrayEntry[] {
+/** AI suggestions of a step as tray lines (one per part+colour). */
+export function aiTrayEntries(step: PdfStep | undefined): TrayEntry[] {
+  return buildTray(step, [], []);
+}
+
+/**
+ * Merges AI step parts and manual additions into tray lines (same part+colour summed).
+ * AI suggestions whose key is in `rejected` are left out.
+ */
+export function buildTray(step: PdfStep | undefined, manual: TrayEntry[] = [], rejected: string[] = []): TrayEntry[] {
+  const rejectedSet = new Set(rejected);
   const lines = new Map<string, TrayEntry>();
   const push = (e: TrayEntry) => {
     const prev = lines.get(e.key);
@@ -78,7 +92,7 @@ export function buildTray(step: PdfStep | undefined, manual: TrayEntry[] = []): 
     else lines.set(e.key, { ...e });
   };
   for (const p of step?.parts ?? []) {
-    if (!p.ldraw_part) continue;
+    if (!p.ldraw_part || rejectedSet.has(trayKey(p.ldraw_part, p.ldraw_color))) continue;
     push({
       key: trayKey(p.ldraw_part, p.ldraw_color),
       ldrawPart: p.ldraw_part,
@@ -104,6 +118,10 @@ interface PdfBuildState extends PersistedBuild {
   busy: boolean;
   /** tray line currently being added (geometry/connectors loading) */
   addingKey: string | null;
+  /** result of the last training record upload, shown in the panel */
+  recordStatus: { ok: boolean; message: string; retryStepKey?: string } | null;
+  /** Re-sends the training record of a step whose upload failed */
+  retryRecord: () => void;
   error: string | null;
 
   setOpen: (open: boolean) => void;
@@ -118,6 +136,15 @@ interface PdfBuildState extends PersistedBuild {
   addTrayPart: (entry: TrayEntry) => Promise<void>;
   addManualEntry: (row: PdfInventoryRow, quantity?: number) => void;
   removeManualEntry: (key: string) => void;
+  /** Removes a wrong vision-model suggestion from the current step's list */
+  rejectAiEntry: (key: string) => void;
+  /**
+   * Attaches the parts selected in the scene (e.g. added from the full library because the
+   * set inventory lacks them) to the current step: listed as manual parts and counted as placed.
+   */
+  attachSelectedToStep: () => Promise<number>;
+  /** Brings back every removed suggestion of the current step */
+  restoreAiEntries: () => void;
   setStepDone: (done: boolean) => void;
   selectStepParts: () => void;
   exportMpd: () => Promise<void>;
@@ -131,7 +158,14 @@ function stopPolling() {
 }
 
 function persisted(s: PdfBuildState): PersistedBuild {
-  return { stepIndex: s.stepIndex, placed: s.placed, done: s.done, manual: s.manual, colors: s.colors };
+  return {
+    stepIndex: s.stepIndex,
+    placed: s.placed,
+    done: s.done,
+    manual: s.manual,
+    colors: s.colors,
+    rejected: s.rejected,
+  };
 }
 
 export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
@@ -156,6 +190,51 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
     }, 1500);
   };
 
+  /** Sends the confirmed step to the service as a training record (M4). */
+  const recordStep = async (step: PdfStep) => {
+    const s = get();
+    if (!s.project) return;
+    const studio = useStudioStore.getState();
+    const cam = getViewportCamera();
+    const record = buildStepRecord({
+      project: s.project,
+      step,
+      expected: buildTray(step, s.manual[step.key], s.rejected[step.key]),
+      rejected: aiTrayEntries(step).filter((e) => (s.rejected[step.key] ?? []).includes(e.key)),
+      placedIds: s.placed[step.key] ?? [],
+      parts: studio.parts,
+      connections: studio.connections,
+      colorCodes: s.colors,
+      camera: cam
+        ? {
+            position: [cam.position.x, cam.position.y, cam.position.z],
+            quaternion: [cam.quaternion.x, cam.quaternion.y, cam.quaternion.z, cam.quaternion.w],
+            fov: (cam as { fov?: number }).fov ?? null,
+          }
+        : null,
+    });
+    if (!record) {
+      set({ recordStatus: { ok: false, message: 'Pasul nu are piese adăugate: nimic de înregistrat' } });
+      return;
+    }
+    try {
+      const res = await postStepRecord(s.project.id, record);
+      const proj = get().project;
+      set({
+        recordStatus: { ok: true, message: `Pas înregistrat pentru învățare (${res.records} în total)` },
+        ...(proj && proj.id === s.project.id ? { project: { ...proj, records: res.records } } : {}),
+      });
+    } catch (err) {
+      set({
+        recordStatus: {
+          ok: false,
+          message: `Înregistrarea a eșuat: ${String((err as Error).message ?? err)}`,
+          retryStepKey: step.key,
+        },
+      });
+    }
+  };
+
   const update = (patch: Partial<PersistedBuild>) => {
     set(patch);
     saveBuild(get().projectId, persisted(get()));
@@ -172,6 +251,13 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
     job: null,
     busy: false,
     addingKey: null,
+    recordStatus: null,
+
+    retryRecord: () => {
+      const { recordStatus, project } = get();
+      const step = project?.steps.find((st) => st.key === recordStatus?.retryStepKey);
+      if (step) void recordStep(step);
+    },
     error: null,
 
     setOpen: (open) => {
@@ -323,11 +409,71 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
       update({ manual: { ...manual, [step.key]: list } });
     },
 
+    attachSelectedToStep: async () => {
+      const { project, stepIndex } = get();
+      const step = project?.steps[stepIndex];
+      if (!step) return 0;
+      const studio = useStudioStore.getState();
+      const already = new Set(Object.values(get().placed).flat());
+      const picked = studio.parts.filter(
+        (p) => studio.selectedIds.includes(p.id) && p.partId.startsWith('ldraw-') && !already.has(p.id)
+      );
+      if (picked.length === 0) {
+        set({ error: 'Selectează în scenă piesele de atribuit (care nu sunt deja în alt pas).' });
+        return 0;
+      }
+      const colors = { ...get().colors };
+      const manual = [...(get().manual[step.key] ?? [])];
+      for (const p of picked) {
+        const part = p.partId.slice('ldraw-'.length);
+        // only plain LDConfig codes; direct colours ("0x2RRGGBB") stay null and export from the hex
+        const looked = colors[p.id] !== undefined ? String(colors[p.id]) : await findLDrawColorCodeByHex(p.color);
+        const color = /^\d+$/.test(looked) ? Number(looked) : null;
+        if (color !== null) colors[p.id] = color;
+        manual.push({
+          key: trayKey(part, color),
+          ldrawPart: part,
+          ldrawColor: color,
+          required: 1,
+          name: p.name,
+          ref: null,
+          source: 'manual',
+        });
+      }
+      const s2 = get();
+      update({
+        placed: { ...s2.placed, [step.key]: [...(s2.placed[step.key] ?? []), ...picked.map((p) => p.id)] },
+        manual: { ...s2.manual, [step.key]: manual },
+        colors,
+      });
+      set({ error: null });
+      return picked.length;
+    },
+
+    rejectAiEntry: (key) => {
+      const { project, stepIndex, rejected } = get();
+      const step = project?.steps[stepIndex];
+      if (!step) return;
+      const list = rejected[step.key] ?? [];
+      if (list.includes(key)) return;
+      update({ rejected: { ...rejected, [step.key]: [...list, key] } });
+    },
+
+    restoreAiEntries: () => {
+      const { project, stepIndex, rejected } = get();
+      const step = project?.steps[stepIndex];
+      if (!step) return;
+      const next = { ...rejected };
+      delete next[step.key];
+      update({ rejected: next });
+    },
+
     setStepDone: (doneFlag) => {
       const { project, stepIndex, done } = get();
       const step = project?.steps[stepIndex];
       if (!step) return;
       update({ done: { ...done, [step.key]: doneFlag } });
+      if (doneFlag && project) void recordStep(step);
       if (doneFlag && project && stepIndex < project.steps.length - 1) get().setStepIndex(stepIndex + 1);
     },
 

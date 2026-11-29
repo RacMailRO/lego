@@ -60,7 +60,7 @@ export const BuildStepsBar: React.FC = () => {
   const historyIdx = past.length;
 
   return (
-    <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(92vw,720px)] rounded-xl bg-[#15181d]/95 border border-neutral-700/80 shadow-2xl backdrop-blur-md px-3.5 py-2.5 text-xs text-neutral-200">
+    <div className="absolute bottom-2 sm:bottom-3 left-1/2 -translate-x-1/2 z-20 w-[min(calc(100%-1rem),720px)] rounded-xl bg-[#15181d]/95 border border-neutral-700/80 shadow-2xl backdrop-blur-md px-2.5 sm:px-3.5 py-2 sm:py-2.5 text-xs text-neutral-200">
       <div className="flex items-center justify-between gap-2 mb-2">
         <div className="flex items-center gap-1 bg-[#1e2228] p-0.5 rounded-lg border border-neutral-700/60">
           <button
@@ -111,14 +111,14 @@ export const BuildStepsBar: React.FC = () => {
 
       {mode === 'steps' ? (
         <div className="space-y-2">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
                 setPlaying(false);
                 setBuildStepLimit(0);
               }}
-              className="p-1.5 rounded bg-[#1e2228] hover:bg-neutral-700 text-neutral-300 transition"
+              className="p-2 sm:p-1.5 rounded bg-[#1e2228] hover:bg-neutral-700 text-neutral-300 transition"
               title="Început (0)"
             >
               <SkipBack className="w-3.5 h-3.5" />
@@ -129,7 +129,7 @@ export const BuildStepsBar: React.FC = () => {
                 setPlaying(false);
                 setBuildStepLimit(Math.max(0, currentStep - 1));
               }}
-              className="p-1.5 rounded bg-[#1e2228] hover:bg-neutral-700 text-neutral-300 transition"
+              className="p-2 sm:p-1.5 rounded bg-[#1e2228] hover:bg-neutral-700 text-neutral-300 transition"
               title="Pasul anterior"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
@@ -142,7 +142,7 @@ export const BuildStepsBar: React.FC = () => {
                 }
                 setPlaying((p) => !p);
               }}
-              className="px-2.5 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-medium flex items-center gap-1 transition"
+              className="px-2.5 py-2 sm:py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-medium flex items-center gap-1 transition"
               title={playing ? 'Pauză' : 'Redă animația pașilor'}
             >
               {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -153,7 +153,7 @@ export const BuildStepsBar: React.FC = () => {
                 setPlaying(false);
                 setBuildStepLimit(Math.min(totalParts, currentStep + 1));
               }}
-              className="p-1.5 rounded bg-[#1e2228] hover:bg-neutral-700 text-neutral-300 transition"
+              className="p-2 sm:p-1.5 rounded bg-[#1e2228] hover:bg-neutral-700 text-neutral-300 transition"
               title="Pasul următor"
             >
               <ChevronRight className="w-3.5 h-3.5" />
@@ -164,7 +164,7 @@ export const BuildStepsBar: React.FC = () => {
                 setPlaying(false);
                 setBuildStepLimit(totalParts);
               }}
-              className="p-1.5 rounded bg-[#1e2228] hover:bg-neutral-700 text-neutral-300 transition"
+              className="p-2 sm:p-1.5 rounded bg-[#1e2228] hover:bg-neutral-700 text-neutral-300 transition"
               title="Final (toate piesele)"
             >
               <SkipForward className="w-3.5 h-3.5" />
@@ -179,24 +179,24 @@ export const BuildStepsBar: React.FC = () => {
                 setPlaying(false);
                 setBuildStepLimit(Number(e.target.value));
               }}
-              className="flex-1 accent-blue-500 mx-1.5 cursor-pointer"
+              className="order-first w-full sm:order-none sm:w-auto sm:flex-1 accent-blue-500 sm:mx-1.5 cursor-pointer"
             />
 
             <button
               type="button"
               onClick={() => setSpeed((sp) => (sp === 1 ? 2 : sp === 2 ? 4 : 1))}
-              className="px-1.5 py-1 rounded bg-[#1e2228] hover:bg-neutral-700 text-[11px] font-mono text-neutral-300"
+              className="px-2 py-1.5 sm:px-1.5 sm:py-1 rounded bg-[#1e2228] hover:bg-neutral-700 text-[11px] font-mono text-neutral-300"
               title="Viteză animație"
             >
               {speed}×
             </button>
 
-            <span className="font-mono text-[11px] text-neutral-300 min-w-[68px] text-right">
+            <span className="ml-auto sm:ml-0 font-mono text-[11px] text-neutral-300 min-w-[60px] text-right">
               {currentStep} / {totalParts}
             </span>
           </div>
 
-          <div className="flex items-center justify-between gap-2 pt-1 border-t border-neutral-800/80 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-neutral-800/80 text-[11px]">
             <div className="flex items-center gap-2 min-w-0">
               {currentPart ? (
                 <>

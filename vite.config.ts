@@ -5,6 +5,7 @@ import type { Connect } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, type Plugin } from 'vite';
+import { buildOmrCatalog, OMR_MODELS_DIR } from './scripts/modelIndex.ts';
 
 function getGitBranch(): string {
   try {
@@ -213,11 +214,44 @@ function ldrawStrict404Plugin(): Plugin {
   };
 }
 
+/**
+ * Keeps src/models/omrCatalog.generated.json in sync with public/ldraw/models/** at dev start,
+ * on build, and live in dev whenever a .mpd/.ldr is added, removed or changed.
+ */
+function omrModelIndexPlugin(): Plugin {
+  const run = (log: (msg: string) => void) => {
+    try {
+      const res = buildOmrCatalog();
+      if (res.written) log(`[omr-index] ${res.count} modele indexate`);
+    } catch (err) {
+      log(`[omr-index] eroare: ${String(err)}`);
+    }
+  };
+  return {
+    name: 'omr-model-index',
+    buildStart() {
+      run((m) => this.info(m));
+    },
+    configureServer(server) {
+      server.watcher.add(OMR_MODELS_DIR);
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const onFs = (file: string) => {
+        if (!/\.(mpd|ldr)$/i.test(file) || !path.resolve(file).startsWith(OMR_MODELS_DIR)) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => run((m) => server.config.logger.info(m)), 300);
+      };
+      server.watcher.on('add', onFs);
+      server.watcher.on('unlink', onFs);
+      server.watcher.on('change', onFs);
+    },
+  };
+}
+
 export default defineConfig({
   define: {
     __GIT_BRANCH__: JSON.stringify(getGitBranch()),
   },
-  plugins: [react(), tailwindcss(), ldrawStrict404Plugin()],
+  plugins: [react(), tailwindcss(), ldrawStrict404Plugin(), omrModelIndexPlugin()],
   server: {
     port: customPort,
     strictPort: true,

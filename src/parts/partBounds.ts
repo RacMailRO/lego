@@ -20,7 +20,7 @@ export interface PartWorldBounds {
  * bounding box center is rotated and added to `part.position`.
  */
 export function getPartWorldBounds(
-  part: Pick<PartInstance, 'position' | 'quaternion'>,
+  part: Pick<PartInstance, 'position' | 'quaternion' | 'scale'>,
   def: PartDefinition | undefined
 ): PartWorldBounds {
   const geom =
@@ -40,6 +40,11 @@ export function getPartWorldBounds(
   } else {
     _boxCenter.set(0, 0, 0);
     _boxSize.set(def?.dimensions[0] ?? 1, def?.dimensions[1] ?? 1, def?.dimensions[2] ?? 1);
+  }
+
+  if (part.scale) {
+    _boxCenter.set(_boxCenter.x * part.scale[0], _boxCenter.y * part.scale[1], _boxCenter.z * part.scale[2]);
+    _boxSize.set(_boxSize.x * part.scale[0], _boxSize.y * part.scale[1], _boxSize.z * part.scale[2]);
   }
 
   const hx = _boxSize.x * 0.5;

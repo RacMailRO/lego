@@ -1,12 +1,14 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { TopToolbar } from './components/layout/TopToolbar';
 import { PartsSidebar } from './components/layout/PartsSidebar';
 import { PartSearchModal } from './components/layout/PartSearchModal';
+import { TutorialModal } from './components/layout/TutorialModal';
 import { InspectorPanel } from './components/layout/InspectorPanel';
 import { StatusBar } from './components/layout/StatusBar';
+import { MobileBottomBar } from './components/layout/MobileBottomBar';
 import { Viewport3D, getViewportCamera } from './components/viewport/Viewport3D';
-import { PdfBuildPanel } from './components/pdf/PdfBuildPanel';
+import { useViewportMode } from './hooks/useViewportMode';
 import { useStudioStore } from './store/useStudioStore';
 import { saveProjectToDB } from './storage/projectStorage';
 import { runThumbnailProbe } from './geometry/thumbnailExporter';
@@ -18,6 +20,24 @@ if (import.meta.env.DEV) {
 }
 
 export function App() {
+  const { isMobile, isOverlayLayout } = useViewportMode();
+  const leftSidebarOpen = useStudioStore((s) => s.leftSidebarOpen);
+  const rightSidebarOpen = useStudioStore((s) => s.rightSidebarOpen);
+  const viewportMaximized = useStudioStore((s) => s.viewportMaximized);
+  const setLeftSidebarOpen = useStudioStore((s) => s.setLeftSidebarOpen);
+  const setRightSidebarOpen = useStudioStore((s) => s.setRightSidebarOpen);
+
+  const prevOverlayRef = useRef(isOverlayLayout);
+  useEffect(() => {
+    if (prevOverlayRef.current === isOverlayLayout) return;
+    prevOverlayRef.current = isOverlayLayout;
+    if (isOverlayLayout) {
+      useStudioStore.setState({ leftSidebarOpen: false, rightSidebarOpen: false });
+    } else if (!useStudioStore.getState().viewportMaximized) {
+      useStudioStore.setState({ leftSidebarOpen: true, rightSidebarOpen: true });
+    }
+  }, [isOverlayLayout]);
+
   useEffect(() => {
     if (import.meta.env.DEV && window.location.search.includes('probe=1')) {
       runThumbnailProbe().then((res) => {
@@ -28,6 +48,7 @@ export function App() {
 
   useEffect(() => {
     const handleKeyDown = async (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const ctrl = e.ctrlKey || e.metaKey;
       if (ctrl && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -50,6 +71,49 @@ export function App() {
       }
 
       const state = useStudioStore.getState();
+      const isModalOpen = Boolean(document.querySelector('[role="dialog"]'));
+
+      if (e.key === 'Escape') {
+        if (state.tutorialOpen) {
+          e.preventDefault();
+          state.setTutorialOpen(false);
+          return;
+        }
+        if (state.partSearchOpen) {
+          e.preventDefault();
+          state.setPartSearchOpen(false);
+          return;
+        }
+        if (isModalOpen) return;
+        if (state.viewportMaximized) {
+          e.preventDefault();
+          state.setViewportMaximized(false);
+          return;
+        }
+        if (window.innerWidth < 1024 && (state.leftSidebarOpen || state.rightSidebarOpen)) {
+          e.preventDefault();
+          state.setLeftSidebarOpen(false);
+          state.setRightSidebarOpen(false);
+          return;
+        }
+        state.clearSelection();
+        state.clearMeasurePoints();
+        return;
+      }
+
+      if (isModalOpen) return;
+
+      if (!ctrl && !e.altKey && e.key === '\\') {
+        e.preventDefault();
+        state.toggleViewportMaximized();
+        return;
+      }
+
+      if (!ctrl && !e.altKey && (e.key === 'F1' || e.key === '?')) {
+        e.preventDefault();
+        state.setTutorialOpen(true);
+        return;
+      }
 
       if (ctrl && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
@@ -102,9 +166,30 @@ export function App() {
         state.deleteSelection();
         return;
       }
-      if (e.key === 'Escape') {
-        state.clearSelection();
-        state.clearMeasurePoints();
+      if (
+        !ctrl &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.code === 'Space' || e.key === ' ') &&
+        state.editorMode === 'edit'
+      ) {
+        e.preventDefault();
+        if (target && target.tagName === 'BUTTON') {
+          (target as HTMLButtonElement).blur();
+        }
+        if (state.activeTool === 'connect' && state.connectGizmoMode !== 'off') {
+          const nextMode = state.connectGizmoMode === 'rotate' ? 'move' : 'rotate';
+          state.setConnectGizmoMode(nextMode);
+          state.showViewportToast(
+            nextMode === 'rotate' ? 'Mod IK: Rotire (Space)' : 'Mod IK: Mutare (Space)'
+          );
+        } else {
+          const nextTool = state.activeTool === 'rotate' ? 'move' : 'rotate';
+          state.setActiveTool(nextTool);
+          state.showViewportToast(
+            nextTool === 'rotate' ? 'Mod: Rotire (Space)' : 'Mod: Mutare (Space)'
+          );
+        }
         return;
       }
       if (!ctrl && e.key.toLowerCase() === 'h') {
@@ -226,12 +311,6 @@ export function App() {
           return;
         }
 
-        if (key === 'c' || code === 'KeyC') {
-          e.preventDefault();
-          state.duplicateSelection();
-          return;
-        }
-
         const rotStep = e.shiftKey ? state.rotationStepDeg : 90;
         let rotAxis: THREE.Vector3 | null = null;
         let rotDeg = 0;
@@ -292,18 +371,38 @@ export function App() {
   }, []);
 
   return (
-    <div className="w-screen h-screen flex flex-col bg-[#15181d] text-neutral-200 overflow-hidden">
-      <TopToolbar />
-      <main className="flex-1 flex min-h-0 overflow-hidden">
-        <PartsSidebar />
+    <div className="w-full h-screen supports-[height:100dvh]:h-dvh flex flex-col bg-[#15181d] text-neutral-200 overflow-hidden">
+      {!viewportMaximized && <TopToolbar />}
+      <main className="relative flex-1 flex min-h-0 overflow-hidden">
+        {!viewportMaximized && isOverlayLayout && (leftSidebarOpen || rightSidebarOpen) && (
+          <div
+            className="absolute inset-0 z-30 bg-black/55 backdrop-blur-[1px]"
+            onClick={() => {
+              setLeftSidebarOpen(false);
+              setRightSidebarOpen(false);
+            }}
+            aria-hidden="true"
+          />
+        )}
+        {!viewportMaximized && !isOverlayLayout && leftSidebarOpen && <PartsSidebar />}
+        {!viewportMaximized && isOverlayLayout && leftSidebarOpen && (
+          <div className="absolute inset-y-0 left-0 z-40 w-[min(88vw,22rem)] max-w-full shadow-2xl">
+            <PartsSidebar isDrawer />
+          </div>
+        )}
         <div className="relative flex-1 min-w-0 h-full">
           <Viewport3D />
-          <PdfBuildPanel />
         </div>
-        <InspectorPanel />
+        {!viewportMaximized && !isOverlayLayout && rightSidebarOpen && <InspectorPanel />}
+        {!viewportMaximized && isOverlayLayout && rightSidebarOpen && (
+          <div className="absolute inset-y-0 right-0 z-40 w-[min(88vw,21rem)] max-w-full shadow-2xl">
+            <InspectorPanel isDrawer />
+          </div>
+        )}
       </main>
-      <StatusBar />
+      {!viewportMaximized && (isMobile ? <MobileBottomBar /> : <StatusBar />)}
       <PartSearchModal />
+      <TutorialModal />
     </div>
   );
 }

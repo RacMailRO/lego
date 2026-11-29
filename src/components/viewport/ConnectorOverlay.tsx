@@ -17,6 +17,10 @@ const KIND_COLORS: Record<ExtractedConnectorKind, string> = {
   gear: '#f87171',
   slider: '#a3e635',
   slider_bore: '#65a30d',
+  clutch_male: '#f472b6',
+  clutch_female: '#ec4899',
+  lead_screw: '#38bdf8',
+  screw_nut: '#0284c7',
 };
 
 /** Drawing every connector of a large selection would hide the model. */

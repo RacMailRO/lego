@@ -71,10 +71,14 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, initialTab, on
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs">
-      <div className="w-full max-w-lg bg-[#1e2228] border border-neutral-700 rounded-lg shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-800">
-          <div className="flex items-center gap-2">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-3">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="w-full max-w-lg max-h-[90dvh] flex flex-col bg-[#1e2228] border border-neutral-700 rounded-lg shadow-2xl overflow-hidden"
+      >
+        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-800 shrink-0">
+          <div className="flex items-center flex-wrap gap-1.5">
             <button
               onClick={() => setTab('open')}
               className={`px-2.5 py-1 rounded text-xs font-medium transition ${
@@ -112,7 +116,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, initialTab, on
           </button>
         </div>
 
-        <div className="p-4 max-h-96 overflow-y-auto">
+        <div className="p-4 flex-1 min-h-0 max-h-96 overflow-y-auto">
           {tab === 'open' && (
             <div className="space-y-2">
               {projects.length === 0 ? (

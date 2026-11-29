@@ -1,0 +1,95 @@
+# Build + deploy FTP(S) pe cPanel la fiecare push pe master/main (sau manual din tabul Actions).
+#
+# Secrets necesare (Settings → Secrets and variables → Actions → Secrets):
+#   FTP_SERVER    ex. ftp.exemplu.ro
+#   FTP_USERNAME  ex. deploy@lego.exemplu.ro   (cont FTP creat în cPanel, limitat la folderul site-ului)
+#   FTP_PASSWORD
+# Variabile opționale (… → Variables):
+#   FTP_SERVER_DIR  folderul țintă RELATIV la rădăcina contului FTP, cu "/" la final. Implicit "./"
+#                   (corect dacă contul FTP are ca rădăcină chiar folderul site-ului).
+#   FTP_PROTOCOL    ftps (implicit) | ftp | ftps-legacy
+#
+# Biblioteca LDraw (public/ldraw, ~800 MB, ignorată de git) NU trece prin acest workflow:
+# se urcă o singură dată manual — vezi docs/DEPLOY_CPANEL.md, pasul 4.
+
+name: Deploy cPanel (FTP)
+
+on:
+  push:
+    branches: [master, main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry-run (arată ce s-ar urca, fără să urce nimic)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-cpanel
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Build & FTP deploy
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          # >= 22.18 necesar: scripts/*.ts rulează direct cu node (type stripping)
+          node-version: 24
+          cache: npm
+
+      - name: Instalare dependențe
+        run: npm ci
+
+      - name: Lint (informativ)
+        run: npm run lint
+        continue-on-error: true
+
+      - name: Build
+        run: npm run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      - name: Verificare build
+        run: |
+          set -e
+          test -f dist/index.html          || { echo "::error::lipsește dist/index.html"; exit 1; }
+          test -f dist/.htaccess           || { echo "::error::lipsește dist/.htaccess (public/.htaccess)"; exit 1; }
+          test -f dist/api/ldraw-batch.php || { echo "::error::lipsește dist/api/ldraw-batch.php"; exit 1; }
+          if [ -d dist/ldraw ]; then echo "::error::dist/ldraw nu trebuie să existe în CI"; exit 1; fi
+          echo "Modele în catalog: $(grep -c '\"file\"' src/models/omrCatalog.generated.json)"
+          du -sh dist
+
+      - name: Deploy FTP
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.6
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ${{ vars.FTP_PROTOCOL || 'ftps' }}
+          port: 21
+          local-dir: ./dist/
+          server-dir: ${{ vars.FTP_SERVER_DIR || './' }}
+          # Fișierul de stare (.ftp-deploy-sync-state.json) permite urcarea doar a fișierelor modificate.
+          # Fișierele de pe server care nu sunt în dist (ex. ldraw/) NU sunt atinse.
+          exclude: |
+            **/.git*
+            **/.git*/**
+            **/node_modules/**
+            ldraw/**
+          dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          log-level: standard

@@ -45,6 +45,13 @@ export interface ConnectionPoint {
   up: Vec3;
   /** Whether mating works from either side along the axis (e.g. a through-hole) */
   bidirectional?: boolean;
+  /** Length in studs of the connector segment this point was sampled from (LDraw parts) */
+  segmentLength?: number;
+  /**
+   * Extra half-stud position on an axle (where a ½-length part such as a half bush sits);
+   * only offered to parts whose own connector is at most ~½ stud long.
+   */
+  halfStep?: boolean;
 }
 
 export type GeometrySpec =
@@ -90,6 +97,8 @@ export interface PartInstance {
   name: string;
   position: Vec3;
   quaternion: Quat;
+  /** Optional non-unit local scale (e.g. stretched LDraw LSynth hoses or scaled cylinder primitives). */
+  scale?: Vec3;
   color: string;
   opacity?: number;
   groupId: string | null;
@@ -153,6 +162,7 @@ export interface SnapCandidate {
 }
 
 export type ToolMode = 'select' | 'move' | 'rotate' | 'connect' | 'measure';
+export type LeftSidebarTab = 'all' | 'favorites' | 'scene' | 'models' | 'pdf';
 export type StudioMode = 'construction' | 'simulation';
 export type MirrorAxis = 'x' | 'y' | 'z';
 export type CameraPreset = 'reset' | 'front' | 'side' | 'top' | 'iso' | 'fit_selection' | 'fit_model';

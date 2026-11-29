@@ -70,6 +70,8 @@ export interface PdfProject {
   stages: Record<PdfStage, boolean>;
   inventory: PdfInventoryRow[];
   steps: PdfStep[];
+  /** training records (confirmed steps) stored by the service */
+  records: number;
   job: PdfJob | null;
 }
 
@@ -138,4 +140,20 @@ export function projectFileUrl(id: string, relPath: string): string {
     .split('/')
     .map(encodeURIComponent)
     .join('/')}`;
+}
+
+/** Reference photo of a set-inventory row (served from the service's local cache). */
+export function partImageUrl(id: string, ref: string): string {
+  return `${PDF_SERVICE_BASE}/projects/${encodeURIComponent(id)}/part-image/${encodeURIComponent(ref)}`;
+}
+
+/** Stores one confirmed step as a training record (see src/pdf/stepRecord.ts). */
+export async function postStepRecord(id: string, record: unknown): Promise<{ ok: boolean; records: number }> {
+  return json(
+    await fetch(`${PDF_SERVICE_BASE}/projects/${encodeURIComponent(id)}/records`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(record),
+    })
+  );
 }

@@ -89,10 +89,22 @@ export interface ConnectSolveBaseInput {
   swingLimits?: Map<string, number>;
   /** Above this many moving bodies the dense solve is too slow; the caller should fall back. */
   maxBodies?: number;
+  /** When true, keyed prismatic axle mates may slide axially within slideLimits instead of fusing bodies. */
+  allowPrismaticSlide?: boolean;
+  /** Deadband tolerance (studs) allowed on existing non-goal joints to close over-constrained loops. */
+  jointTolerance?: number;
+  /** Controls how parts are grouped into rigid bodies before Tarjan dead-end collapse. */
+  rigidGroupingMode?: 'full' | 'groups_only' | 'keep_goals_separated';
+  /** User group membership per part id (used when rigidGroupingMode === 'groups_only'). */
+  partGroupIds?: ReadonlyMap<string, string | null>;
 }
 
 export interface ConnectSolveInput extends ConnectSolveBaseInput {
   goal: ConnectGoal;
+}
+
+export interface MultiConnectSolveInput extends ConnectSolveBaseInput {
+  goals: ConnectGoal[];
 }
 
 export interface RelativeSolveInput extends ConnectSolveBaseInput {
@@ -104,6 +116,10 @@ export interface ConnectSolveResult {
   poses: Map<string, BodyPose>;
   /** Largest remaining joint separation in studs (goal included). */
   residual: number;
+  /** Largest remaining separation across goal constraints (studs). */
+  goalResidual: number;
+  /** Largest remaining separation across existing non-goal mates (studs). */
+  mateResidual: number;
   iterations: number;
   bodyCount: number;
 }
@@ -111,6 +127,7 @@ export interface ConnectSolveResult {
 // Weights: hard joint constraints dominate; soft preferences only choose among valid poses.
 const W_HARD = 10;
 const W_LIMIT = 10;
+const W_TOL_SOFT = 0.6;
 const W_SLIDE_FRICTION = 0.25;
 const W_SWING_NEUTRAL = 0.5;
 /** Insertion depth of the new connection: weaker than staying put, so it never drags the mechanism. */
@@ -125,6 +142,7 @@ interface Body {
   index: number;
   /** -1 when anchored, otherwise position of the body's 6 unknowns in the solution vector. */
   slot: number;
+  memberCount: number;
   centre: THREE.Vector3;
   rot: THREE.Quaternion;
   trans: THREE.Vector3;
@@ -151,6 +169,8 @@ interface Constraint {
   slideRest: number;
   friction: boolean;
   swingLimit?: number;
+  /** Deadband tolerance (studs) on existing mates when solving with flex-fit play. */
+  tolerance?: number;
   /** Target angle in radians [0, PI] for `kind === 'angle'`. */
   targetAngleRad?: number;
   /** Target distance in studs for `kind === 'distance'`. */
@@ -198,33 +218,127 @@ function coaxial(p1: THREE.Vector3, a1: THREE.Vector3, p2: THREE.Vector3, a2: TH
  */
 function groupRigidBodies(
   input: ConnectSolveBaseInput,
-  goalPair?: [string, string]
+  goalPairs?: Array<[string, string]>
 ): UnionFind {
   const uf = new UnionFind();
   const anchored = Array.from(input.anchoredIds).filter((id) => input.restPoses.has(id));
   for (let i = 1; i < anchored.length; i++) uf.union(anchored[0], anchored[i]);
 
-  // Keyed prismatic mates (`axle_shaft <-> axle_bore` without `freeSlide`) lock a subassembly
-  // together on its axle, unless the current goal moves two parts within that same prismatic cluster.
   const prismaticMates = input.mates.filter((m) => m.joint === 'prismatic' && !m.freeSlide);
-  const prismaticUf = new UnionFind();
-  for (const m of prismaticMates) prismaticUf.union(m.partAId, m.partBId);
-  const excludedPrismaticCluster =
-    goalPair &&
-    goalPair[0] !== goalPair[1] &&
-    prismaticUf.find(goalPair[0]) === prismaticUf.find(goalPair[1])
-      ? prismaticUf.find(goalPair[0])
-      : null;
-  for (const m of prismaticMates) {
-    if (excludedPrismaticCluster && prismaticUf.find(m.partAId) === excludedPrismaticCluster) {
-      continue;
-    }
-    uf.union(m.partAId, m.partBId);
-  }
-
   const axial = input.mates.filter(
     (m) => (m.joint === 'revolute' || m.joint === 'cylindrical' || m.joint === 'prismatic') && m.point && m.axis
   );
+
+  if (input.rigidGroupingMode === 'groups_only' && input.partGroupIds) {
+    const groupIds = input.partGroupIds;
+    const firstByGroup = new Map<string, string>();
+    for (const id of input.restPoses.keys()) {
+      const gid = groupIds.get(id);
+      if (!gid) continue;
+      const first = firstByGroup.get(gid);
+      if (first) uf.union(first, id);
+      else firstByGroup.set(gid, id);
+    }
+
+    const groupedRoots = new Set<string>();
+    for (const id of input.restPoses.keys()) {
+      if (groupIds.get(id)) groupedRoots.add(uf.find(id));
+    }
+    const isUngrouped = (id: string) => !groupIds.get(id);
+    const hasGroupedRoot = (id: string) => groupedRoots.has(uf.find(id));
+
+    if (!input.allowPrismaticSlide) {
+      for (const m of prismaticMates) {
+        if (isUngrouped(m.partAId) && isUngrouped(m.partBId) && !hasGroupedRoot(m.partAId) && !hasGroupedRoot(m.partBId)) {
+          uf.union(m.partAId, m.partBId);
+        }
+      }
+    }
+
+    if (input.plainPinIds) {
+      const hostsByPin = new Map<string, string[]>();
+      for (const m of axial) {
+        if (m.joint !== 'revolute') continue;
+        for (const [pin, host] of [
+          [m.partAId, m.partBId],
+          [m.partBId, m.partAId],
+        ]) {
+          if (!input.plainPinIds.has(pin) || input.plainPinIds.has(host)) continue;
+          if (!isUngrouped(pin) || !isUngrouped(host)) continue;
+          hostsByPin.set(pin, [...(hostsByPin.get(pin) ?? []), host]);
+        }
+      }
+      for (const [pin, hosts] of hostsByPin) {
+        if (input.anchoredIds.has(pin) || hasGroupedRoot(pin)) continue;
+        const validHosts = hosts.filter((h) => !hasGroupedRoot(h));
+        if (validHosts.length === 0) continue;
+        const host = validHosts.find((h) => input.anchoredIds.has(h)) ?? validHosts[0];
+        uf.union(pin, host);
+      }
+    }
+
+    let merged = true;
+    while (merged) {
+      merged = false;
+      const byPair = new Map<string, Array<{ p: THREE.Vector3; a: THREE.Vector3 }>>();
+      for (const m of axial) {
+        if (!isUngrouped(m.partAId) || !isUngrouped(m.partBId)) continue;
+        const ra = uf.find(m.partAId);
+        const rb = uf.find(m.partBId);
+        if (ra === rb || groupedRoots.has(ra) || groupedRoots.has(rb)) continue;
+        const key = ra < rb ? `${ra}|${rb}` : `${rb}|${ra}`;
+        const joint = { p: new THREE.Vector3(...m.point), a: new THREE.Vector3(...m.axis).normalize() };
+        const list = byPair.get(key) ?? [];
+        if (list.some((j) => !coaxial(j.p, j.a, joint.p, joint.a))) {
+          uf.union(ra, rb);
+          merged = true;
+          break;
+        }
+        list.push(joint);
+        byPair.set(key, list);
+      }
+    }
+    return uf;
+  }
+
+  const wouldMergeGoal = (a: string, b: string): boolean => {
+    if (input.rigidGroupingMode !== 'keep_goals_separated' || !goalPairs || goalPairs.length === 0) {
+      return false;
+    }
+    const ra = uf.find(a);
+    const rb = uf.find(b);
+    if (ra === rb) return false;
+    for (const [gA, gB] of goalPairs) {
+      const rGA = uf.find(gA);
+      const rGB = uf.find(gB);
+      if ((rGA === ra && rGB === rb) || (rGA === rb && rGB === ra)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Keyed prismatic mates (`axle_shaft <-> axle_bore` without `freeSlide`) lock a subassembly
+  // together on its axle, unless `allowPrismaticSlide` is enabled or the single goal moves two
+  // parts within that same prismatic cluster.
+  if (!input.allowPrismaticSlide) {
+    const singleGoalPair = goalPairs?.length === 1 ? goalPairs[0] : undefined;
+    const prismaticUf = new UnionFind();
+    for (const m of prismaticMates) prismaticUf.union(m.partAId, m.partBId);
+    const excludedPrismaticCluster =
+      singleGoalPair &&
+      singleGoalPair[0] !== singleGoalPair[1] &&
+      prismaticUf.find(singleGoalPair[0]) === prismaticUf.find(singleGoalPair[1])
+        ? prismaticUf.find(singleGoalPair[0])
+        : null;
+    for (const m of prismaticMates) {
+      if (excludedPrismaticCluster && prismaticUf.find(m.partAId) === excludedPrismaticCluster) {
+        continue;
+      }
+      if (wouldMergeGoal(m.partAId, m.partBId)) continue;
+      uf.union(m.partAId, m.partBId);
+    }
+  }
 
   // A plain pin carries no torque: it rides with one of its hosts, preferably an anchored one
   if (input.plainPinIds) {
@@ -241,7 +355,9 @@ function groupRigidBodies(
     }
     for (const [pin, hosts] of hostsByPin) {
       if (input.anchoredIds.has(pin)) continue;
-      const host = hosts.find((h) => input.anchoredIds.has(h)) ?? hosts[0];
+      const candidateHosts = hosts.filter((h) => !wouldMergeGoal(pin, h));
+      if (candidateHosts.length === 0) continue;
+      const host = candidateHosts.find((h) => input.anchoredIds.has(h)) ?? candidateHosts[0];
       uf.union(pin, host);
     }
   }
@@ -259,6 +375,7 @@ function groupRigidBodies(
       const joint = { p: new THREE.Vector3(...m.point), a: new THREE.Vector3(...m.axis).normalize() };
       const list = byPair.get(key) ?? [];
       if (list.some((j) => !coaxial(j.p, j.a, joint.p, joint.a))) {
+        if (wouldMergeGoal(ra, rb)) continue;
         uf.union(ra, rb);
         merged = true;
         break;
@@ -268,6 +385,83 @@ function groupRigidBodies(
     }
   }
   return uf;
+}
+
+/**
+ * Losslessly collapses hanging dead-end branches (gears, bushes, pins, or even closed loops
+ * attached at a single cut-vertex) that contain neither an anchored part nor a goal endpoint.
+ * They have zero reason to move relative to their cut-vertex host, reducing moving body count.
+ */
+function collapseTerminalFreeBranches(
+  uf: UnionFind,
+  input: ConnectSolveBaseInput,
+  terminalPartIds: Iterable<string>
+): void {
+  const terminals = new Set<string>();
+  for (const id of input.anchoredIds) {
+    if (input.restPoses.has(id)) terminals.add(uf.find(id));
+  }
+  for (const id of terminalPartIds) {
+    if (input.restPoses.has(id)) terminals.add(uf.find(id));
+  }
+  if (terminals.size === 0) return;
+
+  const adj = new Map<string, Set<string>>();
+  const ensure = (r: string) => {
+    let s = adj.get(r);
+    if (!s) {
+      s = new Set();
+      adj.set(r, s);
+    }
+    return s;
+  };
+  for (const m of input.mates) {
+    if (m.joint === 'gear' || !m.point) continue;
+    if (!input.restPoses.has(m.partAId) || !input.restPoses.has(m.partBId)) continue;
+    const ra = uf.find(m.partAId);
+    const rb = uf.find(m.partBId);
+    if (ra === rb) continue;
+    ensure(ra).add(rb);
+    ensure(rb).add(ra);
+  }
+
+  const visited = new Set<string>();
+  const disc = new Map<string, number>();
+  const low = new Map<string, number>();
+  let timer = 0;
+
+  const dfs = (u: string, parent: string | null): { hasTerminal: boolean; nodes: string[] } => {
+    visited.add(u);
+    const d = timer++;
+    disc.set(u, d);
+    low.set(u, d);
+    let hasTerminal = terminals.has(u);
+    const nodes: string[] = [u];
+
+    for (const v of adj.get(u) ?? []) {
+      if (v === parent) continue;
+      if (!visited.has(v)) {
+        const child = dfs(v, u);
+        low.set(u, Math.min(low.get(u)!, low.get(v)!));
+        if (low.get(v)! >= disc.get(u)! && !child.hasTerminal) {
+          for (const w of child.nodes) uf.union(w, u);
+        } else if (child.hasTerminal) {
+          hasTerminal = true;
+        }
+        for (const w of child.nodes) nodes.push(w);
+      } else {
+        low.set(u, Math.min(low.get(u)!, disc.get(v)!));
+      }
+    }
+
+    return { hasTerminal, nodes };
+  };
+
+  for (const start of terminals) {
+    if (!visited.has(start) && adj.has(start)) {
+      dfs(start, null);
+    }
+  }
 }
 
 const tmpP = new THREE.Vector3();
@@ -351,37 +545,75 @@ function evaluate(c: Constraint, softScale: number, out: Float64Array, offset: n
   }
 
   let separation: number;
+  const tol = c.tolerance && c.tolerance > 0 ? c.tolerance : 0;
 
   if (c.sliding) {
+    const du = tmpD.dot(tmpU);
+    const dv = tmpD.dot(tmpV);
     const axial = tmpD.dot(tmpAxA);
-    out[k++] = W_HARD * tmpD.dot(tmpU);
-    out[k++] = W_HARD * tmpD.dot(tmpV);
+    if (tol > 0) {
+      const perpMag = Math.hypot(du, dv);
+      const excessScale = perpMag > tol ? (W_HARD * (perpMag - tol)) / perpMag : 0;
+      const factor = softScale * W_TOL_SOFT + excessScale;
+      out[k++] = factor * du;
+      out[k++] = factor * dv;
+    } else {
+      out[k++] = W_HARD * du;
+      out[k++] = W_HARD * dv;
+    }
     const lo = c.slide?.min ?? -Infinity;
     const hi = c.slide?.max ?? Infinity;
     const excess = axial > hi ? axial - hi : axial < lo ? axial - lo : 0;
     out[k++] = W_LIMIT * excess;
     const hold = c.kind === 'goal' ? W_GOAL_DEPTH : W_SLIDE_FRICTION;
     out[k++] = c.friction ? softScale * hold * (axial - c.slideRest) : 0;
-    separation = Math.hypot(tmpD.dot(tmpU), tmpD.dot(tmpV), excess);
+    separation = Math.hypot(du, dv, excess);
   } else {
-    out[k++] = W_HARD * tmpD.x;
-    out[k++] = W_HARD * tmpD.y;
-    out[k++] = W_HARD * tmpD.z;
-    separation = tmpD.length();
+    const mag = tmpD.length();
+    if (tol > 0) {
+      const excessScale = mag > tol ? (W_HARD * (mag - tol)) / mag : 0;
+      const factor = softScale * W_TOL_SOFT + excessScale;
+      out[k++] = factor * tmpD.x;
+      out[k++] = factor * tmpD.y;
+      out[k++] = factor * tmpD.z;
+    } else {
+      out[k++] = W_HARD * tmpD.x;
+      out[k++] = W_HARD * tmpD.y;
+      out[k++] = W_HARD * tmpD.z;
+    }
+    separation = mag;
   }
 
   if (c.alignAxes) {
     const su = tmpAxB.dot(tmpU);
     const sv = tmpAxB.dot(tmpV);
-    out[k++] = W_HARD * su;
-    out[k++] = W_HARD * sv;
+    if (tol > 0) {
+      const sinMag = Math.hypot(su, sv);
+      const angTol = Math.min(0.12, tol * 0.5);
+      const excessScale = sinMag > angTol ? (W_HARD * (sinMag - angTol)) / sinMag : 0;
+      const factor = softScale * W_TOL_SOFT + excessScale;
+      out[k++] = factor * su;
+      out[k++] = factor * sv;
+    } else {
+      out[k++] = W_HARD * su;
+      out[k++] = W_HARD * sv;
+    }
     // Half a stud of lever arm turns the misalignment angle into a comparable length
     separation = Math.max(separation, 0.5 * Math.hypot(su, sv));
   }
 
   if (c.lockRoll) {
     tmpW.copy(c.uB).applyQuaternion(c.b.rot);
-    out[k++] = W_HARD * tmpW.dot(tmpV);
+    const roll = tmpW.dot(tmpV);
+    if (tol > 0) {
+      const angTol = Math.min(0.12, tol * 0.5);
+      const absRoll = Math.abs(roll);
+      const excessRoll = absRoll > angTol ? (absRoll - angTol) * Math.sign(roll) : 0;
+      out[k++] = softScale * W_TOL_SOFT * roll + W_HARD * excessRoll;
+      separation = Math.max(separation, 0.5 * absRoll);
+    } else {
+      out[k++] = W_HARD * roll;
+    }
   }
 
   if (c.swingLimit !== undefined) {
@@ -399,7 +631,7 @@ function evaluate(c: Constraint, softScale: number, out: Float64Array, offset: n
 
 /** Six rows that softly hold a body at its rest pose (translation, then rotation vector). */
 function evaluateStay(b: Body, softScale: number, out: Float64Array, offset: number): void {
-  const w = softScale * W_STAY;
+  const w = softScale * W_STAY * Math.sqrt(Math.min(b.memberCount, 25));
   out[offset] = w * b.trans.x;
   out[offset + 1] = w * b.trans.y;
   out[offset + 2] = w * b.trans.z;
@@ -464,45 +696,75 @@ function applyStep(b: Body, x: Float64Array, scale: number): void {
   }
 }
 
+function buildConnectConstraint(
+  goal: ConnectGoal,
+  restPoses: Map<string, RestPose>,
+  bodyOf: (id: string) => Body | undefined
+): Omit<Constraint, 'rows'> | null {
+  const goalA = bodyOf(goal.partAId);
+  const goalB = bodyOf(goal.partBId);
+  if (!goalA || !goalB) return null;
+  const rA = restPoses.get(goal.partAId)!;
+  const rB = restPoses.get(goal.partBId)!;
+  const qA = new THREE.Quaternion(...rA.quaternion);
+  const qB = new THREE.Quaternion(...rB.quaternion);
+  const axA = goal.localAxisA.clone().applyQuaternion(qA).normalize();
+  const u = perpendicularTo(axA);
+  return {
+    kind: 'goal',
+    a: goalA,
+    b: goalB,
+    pA: goal.localA.clone().applyQuaternion(qA).add(new THREE.Vector3(...rA.position)),
+    pB: goal.localB.clone().applyQuaternion(qB).add(new THREE.Vector3(...rB.position)),
+    axA,
+    axB: goal.localAxisB.clone().applyQuaternion(qB).normalize(),
+    uA: u,
+    vA: new THREE.Vector3().crossVectors(axA, u),
+    uB: u.clone(),
+    alignAxes: goal.alignAxes,
+    lockRoll: false,
+    sliding: Boolean(goal.slide) && goal.alignAxes,
+    slide: goal.slide,
+    slideRest: goal.slide?.preferred ?? 0,
+    friction: goal.slide?.preferred !== undefined,
+    swingLimit: undefined,
+  };
+}
+
 /**
  * Solves the connection goal. Returns null when the mechanism has more moving bodies than
  * `maxBodies` (the caller then uses its own fallback).
  */
 export function solveConnectGoal(input: ConnectSolveInput): ConnectSolveResult | null {
-  return solveWithGoal(
+  return solveWithGoals(
     input,
     (bodyOf) => {
-      const { goal, restPoses } = input;
-      const goalA = bodyOf(goal.partAId);
-      const goalB = bodyOf(goal.partBId);
-      if (!goalA || !goalB) return null;
-      const rA = restPoses.get(goal.partAId)!;
-      const rB = restPoses.get(goal.partBId)!;
-      const qA = new THREE.Quaternion(...rA.quaternion);
-      const qB = new THREE.Quaternion(...rB.quaternion);
-      const axA = goal.localAxisA.clone().applyQuaternion(qA).normalize();
-      const u = perpendicularTo(axA);
-      return {
-        kind: 'goal',
-        a: goalA,
-        b: goalB,
-        pA: goal.localA.clone().applyQuaternion(qA).add(new THREE.Vector3(...rA.position)),
-        pB: goal.localB.clone().applyQuaternion(qB).add(new THREE.Vector3(...rB.position)),
-        axA,
-        axB: goal.localAxisB.clone().applyQuaternion(qB).normalize(),
-        uA: u,
-        vA: new THREE.Vector3().crossVectors(axA, u),
-        uB: u.clone(),
-        alignAxes: goal.alignAxes,
-        lockRoll: false,
-        sliding: Boolean(goal.slide) && goal.alignAxes,
-        slide: goal.slide,
-        slideRest: goal.slide?.preferred ?? 0,
-        friction: goal.slide?.preferred !== undefined,
-        swingLimit: undefined,
-      };
+      const c = buildConnectConstraint(input.goal, input.restPoses, bodyOf);
+      return c ? [c] : null;
     },
-    [input.goal.partAId, input.goal.partBId]
+    [[input.goal.partAId, input.goal.partBId]]
+  );
+}
+
+/**
+ * Solves multiple connection goals simultaneously while keeping existing joints assembled
+ * (within `jointTolerance` if specified) and anchored parts stationary.
+ */
+export function solveMultiConnectGoals(input: MultiConnectSolveInput): ConnectSolveResult | null {
+  if (input.goals.length === 0) return null;
+  const goalPairs = input.goals.map((g): [string, string] => [g.partAId, g.partBId]);
+  return solveWithGoals(
+    input,
+    (bodyOf) => {
+      const built: Omit<Constraint, 'rows'>[] = [];
+      for (const goal of input.goals) {
+        const c = buildConnectConstraint(goal, input.restPoses, bodyOf);
+        if (!c) return null;
+        built.push(c);
+      }
+      return built;
+    },
+    goalPairs
   );
 }
 
@@ -511,9 +773,10 @@ export function solveConnectGoal(input: ConnectSolveInput): ConnectSolveResult |
  * while keeping all existing joints assembled and anchored parts stationary.
  */
 export function solveRelativeGoal(input: RelativeSolveInput): ConnectSolveResult | null {
-  const goalPair: [string, string] | undefined =
-    input.goal.kind === 'pose' ? undefined : [input.goal.partAId, input.goal.partBId];
-  return solveWithGoal(
+  const goalPairs: Array<[string, string]> | undefined =
+    input.goal.kind === 'pose' ? undefined : [[input.goal.partAId, input.goal.partBId]];
+  const terminalIds = input.goal.kind === 'pose' ? [input.goal.partId] : undefined;
+  return solveWithGoals(
     input,
     (bodyOf) => {
       const { goal, restPoses } = input;
@@ -524,24 +787,26 @@ export function solveRelativeGoal(input: RelativeSolveInput): ConnectSolveResult
         const r = restPoses.get(goal.partId)!;
         const qRest = new THREE.Quaternion(...r.quaternion);
         const targetDeltaRot = goal.targetQuaternion.clone().multiply(qRest.clone().invert()).normalize();
-        return {
-          kind: 'pose',
-          a: body,
-          b: body,
-          pA: new THREE.Vector3(...r.position),
-          pB: goal.targetPosition.clone(),
-          axA: new THREE.Vector3(1, 0, 0),
-          axB: new THREE.Vector3(1, 0, 0),
-          uA: new THREE.Vector3(0, 1, 0),
-          vA: new THREE.Vector3(0, 0, 1),
-          uB: new THREE.Vector3(0, 1, 0),
-          alignAxes: false,
-          lockRoll: false,
-          sliding: false,
-          slideRest: 0,
-          friction: false,
-          targetDeltaRot,
-        };
+        return [
+          {
+            kind: 'pose',
+            a: body,
+            b: body,
+            pA: new THREE.Vector3(...r.position),
+            pB: goal.targetPosition.clone(),
+            axA: new THREE.Vector3(1, 0, 0),
+            axB: new THREE.Vector3(1, 0, 0),
+            uA: new THREE.Vector3(0, 1, 0),
+            vA: new THREE.Vector3(0, 0, 1),
+            uB: new THREE.Vector3(0, 1, 0),
+            alignAxes: false,
+            lockRoll: false,
+            sliding: false,
+            slideRest: 0,
+            friction: false,
+            targetDeltaRot,
+          },
+        ];
       }
 
       const goalA = bodyOf(goal.partAId);
@@ -555,79 +820,96 @@ export function solveRelativeGoal(input: RelativeSolveInput): ConnectSolveResult
       if (goal.kind === 'angle') {
         const axA = goal.localAxisA.clone().applyQuaternion(qA).normalize();
         const u = perpendicularTo(axA);
-        return {
-          kind: 'angle',
-          a: goalA,
-          b: goalB,
-          pA: new THREE.Vector3(),
-          pB: new THREE.Vector3(),
-          axA,
-          axB: goal.localAxisB.clone().applyQuaternion(qB).normalize(),
-          uA: u,
-          vA: new THREE.Vector3().crossVectors(axA, u),
-          uB: u.clone(),
-          alignAxes: false,
-          lockRoll: false,
-          sliding: false,
-          slideRest: 0,
-          friction: false,
-          targetAngleRad: Math.max(0, Math.min(Math.PI, goal.targetAngleRad)),
-        };
+        return [
+          {
+            kind: 'angle',
+            a: goalA,
+            b: goalB,
+            pA: new THREE.Vector3(),
+            pB: new THREE.Vector3(),
+            axA,
+            axB: goal.localAxisB.clone().applyQuaternion(qB).normalize(),
+            uA: u,
+            vA: new THREE.Vector3().crossVectors(axA, u),
+            uB: u.clone(),
+            alignAxes: false,
+            lockRoll: false,
+            sliding: false,
+            slideRest: 0,
+            friction: false,
+            targetAngleRad: Math.max(0, Math.min(Math.PI, goal.targetAngleRad)),
+          },
+        ];
       }
 
       if (goal.kind === 'distance') {
-        return {
-          kind: 'distance',
-          a: goalA,
-          b: goalB,
-          pA: goal.localA.clone().applyQuaternion(qA).add(new THREE.Vector3(...rA.position)),
-          pB: goal.localB.clone().applyQuaternion(qB).add(new THREE.Vector3(...rB.position)),
-          axA: new THREE.Vector3(1, 0, 0),
-          axB: new THREE.Vector3(1, 0, 0),
-          uA: new THREE.Vector3(0, 1, 0),
-          vA: new THREE.Vector3(0, 0, 1),
-          uB: new THREE.Vector3(0, 1, 0),
-          alignAxes: false,
-          lockRoll: false,
-          sliding: false,
-          slideRest: 0,
-          friction: false,
-          targetDistance: Math.max(0, goal.targetDistance),
-        };
+        return [
+          {
+            kind: 'distance',
+            a: goalA,
+            b: goalB,
+            pA: goal.localA.clone().applyQuaternion(qA).add(new THREE.Vector3(...rA.position)),
+            pB: goal.localB.clone().applyQuaternion(qB).add(new THREE.Vector3(...rB.position)),
+            axA: new THREE.Vector3(1, 0, 0),
+            axB: new THREE.Vector3(1, 0, 0),
+            uA: new THREE.Vector3(0, 1, 0),
+            vA: new THREE.Vector3(0, 0, 1),
+            uB: new THREE.Vector3(0, 1, 0),
+            alignAxes: false,
+            lockRoll: false,
+            sliding: false,
+            slideRest: 0,
+            friction: false,
+            targetDistance: Math.max(0, goal.targetDistance),
+          },
+        ];
       }
 
       // coaxial
       const axA = goal.localAxisA.clone().applyQuaternion(qA).normalize();
       const u = perpendicularTo(axA);
-      return {
-        kind: 'goal',
-        a: goalA,
-        b: goalB,
-        pA: goal.localA.clone().applyQuaternion(qA).add(new THREE.Vector3(...rA.position)),
-        pB: goal.localB.clone().applyQuaternion(qB).add(new THREE.Vector3(...rB.position)),
-        axA,
-        axB: goal.localAxisB.clone().applyQuaternion(qB).normalize(),
-        uA: u,
-        vA: new THREE.Vector3().crossVectors(axA, u),
-        uB: u.clone(),
-        alignAxes: true,
-        lockRoll: false,
-        sliding: true,
-        slideRest: 0,
-        friction: false,
-      };
+      return [
+        {
+          kind: 'goal',
+          a: goalA,
+          b: goalB,
+          pA: goal.localA.clone().applyQuaternion(qA).add(new THREE.Vector3(...rA.position)),
+          pB: goal.localB.clone().applyQuaternion(qB).add(new THREE.Vector3(...rB.position)),
+          axA,
+          axB: goal.localAxisB.clone().applyQuaternion(qB).normalize(),
+          uA: u,
+          vA: new THREE.Vector3().crossVectors(axA, u),
+          uB: u.clone(),
+          alignAxes: true,
+          lockRoll: false,
+          sliding: true,
+          slideRest: 0,
+          friction: false,
+        },
+      ];
     },
-    goalPair
+    goalPairs,
+    terminalIds
   );
 }
 
-function solveWithGoal(
+function solveWithGoals(
   input: ConnectSolveBaseInput,
-  buildGoal: (bodyOf: (id: string) => Body | undefined) => Omit<Constraint, 'rows'> | null,
-  goalPair?: [string, string]
+  buildGoals: (bodyOf: (id: string) => Body | undefined) => Array<Omit<Constraint, 'rows'>> | null,
+  goalPairs?: Array<[string, string]>,
+  extraTerminalIds?: string[]
 ): ConnectSolveResult | null {
   const { restPoses } = input;
-  const uf = groupRigidBodies(input, goalPair);
+  const uf = groupRigidBodies(input, goalPairs);
+
+  const terminalIds: string[] = [];
+  if (goalPairs) {
+    for (const [a, b] of goalPairs) {
+      terminalIds.push(a, b);
+    }
+  }
+  if (extraTerminalIds) terminalIds.push(...extraTerminalIds);
+  collapseTerminalFreeBranches(uf, input, terminalIds);
 
   // ── Bodies ────────────────────────────────────────────────────────────────────────────
   const anchoredRoots = new Set<string>();
@@ -648,6 +930,7 @@ function solveWithGoal(
     bodyByRoot.set(root, {
       index: bodyByRoot.size,
       slot: isAnchored ? -1 : slots,
+      memberCount: members.length,
       centre,
       rot: new THREE.Quaternion(),
       trans: new THREE.Vector3(),
@@ -658,12 +941,14 @@ function solveWithGoal(
     restPoses.has(partId) ? bodyByRoot.get(uf.find(partId)) : undefined;
 
   const movingBodies = Array.from(bodyByRoot.values()).filter((b) => b.slot >= 0);
-  if (movingBodies.length > (input.maxBodies ?? 60)) return null;
+  if (movingBodies.length > (input.maxBodies ?? 100)) return null;
   const n = slots;
 
   // ── Constraints ───────────────────────────────────────────────────────────────────────
   const constraints: Constraint[] = [];
   const push = (c: Omit<Constraint, 'rows'>) => constraints.push({ ...c, rows: rowsOf(c) });
+  const mateTolerance =
+    input.jointTolerance && input.jointTolerance > 0 ? input.jointTolerance : undefined;
 
   for (const m of input.mates) {
     if (m.joint === 'gear' || !m.point) continue;
@@ -696,12 +981,13 @@ function solveWithGoal(
       slideRest: 0,
       friction: sliding && !m.freeSlide,
       swingLimit: spherical ? input.swingLimits?.get(m.id) : undefined,
+      ...(mateTolerance !== undefined ? { tolerance: mateTolerance } : {}),
     });
   }
 
-  const builtGoal = buildGoal(bodyOf);
-  if (!builtGoal) return null;
-  push(builtGoal);
+  const builtGoals = buildGoals(bodyOf);
+  if (!builtGoals || builtGoals.length === 0) return null;
+  for (const builtGoal of builtGoals) push(builtGoal);
 
   const offsets: number[] = [];
   let m = 0;
@@ -714,7 +1000,8 @@ function solveWithGoal(
   m += n;
   const incident = new Map<Body, number[]>();
   constraints.forEach((c, i) => {
-    for (const b of [c.a, c.b]) {
+    const bodies = c.a === c.b ? [c.a] : [c.a, c.b];
+    for (const b of bodies) {
       if (b.slot < 0) continue;
       incident.set(b, [...(incident.get(b) ?? []), i]);
     }
@@ -731,16 +1018,29 @@ function solveWithGoal(
   const nonZero = new Int32Array(n);
   const EPS = 1e-6;
 
-  const evalAll = (softScale: number, out: Float64Array): { cost: number; separation: number } => {
+  const evalAll = (
+    softScale: number,
+    out: Float64Array
+  ): { cost: number; separation: number; goalResidual: number; mateResidual: number } => {
     let cost = 0;
     let separation = 0;
+    let goalResidual = 0;
+    let mateResidual = 0;
     for (let i = 0; i < constraints.length; i++) {
-      const sep = evaluate(constraints[i], softScale, out, offsets[i]);
+      const c = constraints[i];
+      const sep = evaluate(c, softScale, out, offsets[i]);
       if (sep > separation) separation = sep;
+      const isGoal =
+        c.kind === 'goal' || c.kind === 'angle' || c.kind === 'distance' || c.kind === 'pose';
+      if (isGoal) {
+        if (sep > goalResidual) goalResidual = sep;
+      } else if (sep > mateResidual) {
+        mateResidual = sep;
+      }
     }
     for (const b of movingBodies) evaluateStay(b, softScale, out, stayBase + b.slot);
     for (let i = 0; i < m; i++) cost += out[i] * out[i];
-    return { cost, separation };
+    return { cost, separation, goalResidual, mateResidual };
   };
 
   const saved = movingBodies.map(() => ({ rot: new THREE.Quaternion(), trans: new THREE.Vector3() }));
@@ -748,7 +1048,6 @@ function solveWithGoal(
   const restore = () => movingBodies.forEach((b, i) => (b.rot.copy(saved[i].rot), b.trans.copy(saved[i].trans)));
 
   let iterations = 0;
-  let separation = 0;
   if (n > 0) {
     // Phase 1 settles on the preferred pose (straight drive joints, unslid axles); phase 2 drops
     // the preferences so the joints themselves close exactly.
@@ -845,8 +1144,8 @@ function solveWithGoal(
         if (!improved || stepNorm < 1e-7) break;
       }
     }
-    separation = evalAll(0, rTrial).separation;
   }
+  const finalEval = evalAll(0, rTrial);
 
   // ── Part poses ────────────────────────────────────────────────────────────────────────
   const poses = new Map<string, BodyPose>();
@@ -862,5 +1161,12 @@ function solveWithGoal(
     }
   }
 
-  return { poses, residual: separation, iterations, bodyCount: movingBodies.length };
+  return {
+    poses,
+    residual: finalEval.separation,
+    goalResidual: finalEval.goalResidual,
+    mateResidual: finalEval.mateResidual,
+    iterations,
+    bodyCount: movingBodies.length,
+  };
 }

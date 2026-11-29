@@ -15,6 +15,8 @@ import {
   Network,
   Pencil,
   Ungroup,
+  PanelRightClose,
+  X,
 } from 'lucide-react';
 import { LEGO_COLORS, TECHNIC_COLORS } from '../../core/constants';
 import { getPartDefinition } from '../../parts/library';
@@ -24,7 +26,7 @@ import { MechanismMapPanel } from '../viewport/MechanismMapPanel';
 import { ConnectAlignPanel } from '../viewport/ConnectAlignPanel';
 import { ProblemsPanel } from './ProblemsPanel';
 
-export const InspectorPanel: React.FC = () => {
+export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = false }) => {
   const parts = useStudioStore((s) => s.parts);
   const groups = useStudioStore((s) => s.groups);
   const connections = useStudioStore((s) => s.connections);
@@ -34,6 +36,7 @@ export const InspectorPanel: React.FC = () => {
   const activeTool = useStudioStore((s) => s.activeTool);
   const previewSession = useStudioStore((s) => s.previewSession);
   const problemsPanelOpen = useStudioStore((s) => s.problemsPanelOpen);
+  const setRightSidebarOpen = useStudioStore((s) => s.setRightSidebarOpen);
 
   const selectPart = useStudioStore((s) => s.selectPart);
   const setPartTransform = useStudioStore((s) => s.setPartTransform);
@@ -133,18 +136,33 @@ export const InspectorPanel: React.FC = () => {
   };
 
   return (
-    <aside className="w-72 shrink-0 bg-[#1e2228] border-l border-neutral-800 flex flex-col h-full">
-      <div className="px-3 py-2.5 border-b border-neutral-800">
-        <span className="text-xs font-semibold uppercase tracking-wider text-neutral-300">
-          Inspector Proprietăți
+    <aside
+      className={`${
+        isDrawer ? 'w-full' : 'w-72 shrink-0'
+      } bg-[#1e2228] border-l border-neutral-800 flex flex-col h-full`}
+    >
+      <div className="px-3 py-2.5 border-b border-neutral-800 flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold uppercase tracking-wider text-neutral-300 truncate">
+          {editorMode === 'preview' ? 'Mecanisme & Scenă' : 'Inspector Proprietăți'}
         </span>
+        <button
+          type="button"
+          onClick={() => setRightSidebarOpen(false)}
+          className="p-1 -mr-1 rounded text-neutral-400 hover:text-white hover:bg-neutral-800 transition shrink-0"
+          title="Ascunde panoul"
+          data-testid="close-inspector-btn"
+        >
+          {isDrawer ? <X className="w-4 h-4" /> : <PanelRightClose className="w-3.5 h-3.5" />}
+        </button>
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-4">
         {!primary ? (
-          <div className="text-xs text-neutral-500 py-4 text-center border border-dashed border-neutral-800 rounded">
-            Selectează o piesă sau un grup din scenă pentru a edita proprietățile.
-          </div>
+          editorMode === 'edit' ? (
+            <div className="text-xs text-neutral-500 py-4 text-center border border-dashed border-neutral-800 rounded">
+              Selectează o piesă sau un grup din scenă pentru a edita proprietățile.
+            </div>
+          ) : null
         ) : (
           <>
             {/* Header Info */}
@@ -509,7 +527,7 @@ export const InspectorPanel: React.FC = () => {
                       className={`p-0.5 rounded transition shrink-0 ${
                         isHidden
                           ? 'text-amber-400 hover:bg-neutral-700'
-                          : 'text-neutral-500 opacity-0 group-hover:opacity-100 hover:text-neutral-200 hover:bg-neutral-700'
+                          : 'text-neutral-500 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 hover:text-neutral-200 hover:bg-neutral-700'
                       }`}
                       title={isHidden ? 'Arată piesa' : 'Ascunde piesa'}
                       data-testid={`toggle-part-vis-${p.id}`}
@@ -602,7 +620,7 @@ export const InspectorPanel: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => movePartsToGroup(selectedIds, g.id)}
-                            className="px-1 py-0.5 rounded text-[9px] text-emerald-300 opacity-0 group-hover:opacity-100 hover:bg-emerald-600/30 transition"
+                            className="px-1 py-0.5 rounded text-[9px] text-emerald-300 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 hover:bg-emerald-600/30 transition"
                             title="Mută piesele selectate în acest grup"
                           >
                             +Mută
@@ -614,7 +632,7 @@ export const InspectorPanel: React.FC = () => {
                             setRenamingGroupId(g.id);
                             setRenameValue(g.name);
                           }}
-                          className="p-0.5 rounded text-neutral-500 opacity-0 group-hover:opacity-100 hover:text-neutral-200 hover:bg-neutral-700 transition"
+                          className="p-0.5 rounded text-neutral-500 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 hover:text-neutral-200 hover:bg-neutral-700 transition"
                           title="Redenumește grupul"
                         >
                           <Pencil className="w-2.5 h-2.5" />
@@ -625,7 +643,7 @@ export const InspectorPanel: React.FC = () => {
                           className={`p-0.5 rounded transition ${
                             allHidden
                               ? 'text-amber-400 hover:bg-neutral-700'
-                              : 'text-neutral-500 opacity-0 group-hover:opacity-100 hover:text-neutral-200 hover:bg-neutral-700'
+                              : 'text-neutral-500 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 hover:text-neutral-200 hover:bg-neutral-700'
                           }`}
                           title={allHidden ? 'Arată grupul' : 'Ascunde grupul'}
                           data-testid={`toggle-group-vis-${g.id}`}
@@ -699,7 +717,10 @@ export const InspectorPanel: React.FC = () => {
       {problemsPanelOpen && <ProblemsPanel />}
       {editorMode === 'edit' && activeTool === 'connect' && <ConnectAlignPanel />}
       {editorMode === 'preview' && previewSession?.analysis && (
-        <MechanismMapPanel analysis={previewSession.analysis} />
+        <MechanismMapPanel
+          analysis={previewSession.analysis}
+          expanded={editorMode === 'preview'}
+        />
       )}
     </aside>
   );

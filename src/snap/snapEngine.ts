@@ -50,6 +50,21 @@ export function areConnectorsCompatible(
   return COMPATIBILITY_MATRIX[kindA]?.[kindB]?.connectionType ?? null;
 }
 
+/** Max connector length (studs) of a part that may use the half-stud axle points. */
+const HALF_STEP_MAX_LENGTH = 0.6;
+
+/**
+ * Point-level compatibility: connector kinds must mate, and half-stud axle points only take
+ * parts whose own connector is about ½ stud long (a full bush keeps the whole-stud points).
+ */
+export function arePointsCompatible(a: ConnectionPoint, b: ConnectionPoint): ConnectionType | null {
+  const type = areConnectorsCompatible(a.kind, b.kind);
+  if (!type) return null;
+  if (a.halfStep && !((b.segmentLength ?? Infinity) <= HALF_STEP_MAX_LENGTH)) return null;
+  if (b.halfStep && !((a.segmentLength ?? Infinity) <= HALF_STEP_MAX_LENGTH)) return null;
+  return type;
+}
+
 export function canConnectOrAlign(
   kindA: ConnectorKind,
   kindB: ConnectorKind
@@ -129,6 +144,13 @@ function quaternionFromTo(fromDir: THREE.Vector3, toDir: THREE.Vector3): THREE.Q
   return new THREE.Quaternion().setFromUnitVectors(fromDir, toDir);
 }
 
+export interface SnapOrientOptions {
+  /** Additional rotation around targetPoint.worldAxis in degrees (e.g., ±90, ±15). */
+  rollDeg?: number;
+  /** Flip part 180° (negates desiredAxis for bidirectional connectors, or adds 180° roll for unidirectional). */
+  flipAxis?: boolean;
+}
+
 /**
  * Computes the aligned pose & SnapCandidate for snapping `mPt` on `movingPart` into `tPt`.
  */
@@ -137,25 +159,35 @@ function buildSnapCandidate(
   mPt: WorldConnectionPoint,
   tPt: WorldConnectionPoint,
   connType: ConnectionType,
-  dist: number
+  dist: number,
+  options?: SnapOrientOptions
 ): SnapCandidate {
   const bidirectional = Boolean(mPt.point.bidirectional || tPt.point.bidirectional);
-  const desiredAxis = tPt.worldAxis.clone();
+  const desiredAxis = tPt.worldAxis.clone().normalize();
   if (bidirectional) {
-    const dot = mPt.worldAxis.dot(tPt.worldAxis);
+    const dot = mPt.worldAxis.dot(desiredAxis);
     if (Math.abs(dot) >= 0.25) {
       // Align to whichever direction (+ or -) is closest to current orientation
       if (dot < 0) desiredAxis.negate();
     } else {
       // When nearly perpendicular, insert from the side the moving part is approaching from
       const approach = tPt.worldPos.clone().sub(mPt.worldPos);
-      if (approach.lengthSq() > 1e-4 && approach.dot(tPt.worldAxis) < 0) {
+      if (approach.lengthSq() > 1e-4 && approach.dot(desiredAxis) < 0) {
         desiredAxis.negate();
       }
     }
   } else {
     // Plug & socket face each other
     desiredAxis.negate();
+  }
+
+  let extraRollDeg = options?.rollDeg ?? 0;
+  if (options?.flipAxis) {
+    if (bidirectional) {
+      desiredAxis.negate();
+    } else {
+      extraRollDeg += 180;
+    }
   }
 
   const currentQuat = new THREE.Quaternion(...movingPart.quaternion);
@@ -185,6 +217,15 @@ function buildSnapCandidate(
     finalQuat = rollQuat.multiply(alignedQuat).normalize();
   }
 
+  if (Math.abs(extraRollDeg) > 1e-6) {
+    const rollAxis = tPt.worldAxis.clone().normalize();
+    const extraRollQuat = new THREE.Quaternion().setFromAxisAngle(
+      rollAxis,
+      THREE.MathUtils.degToRad(extraRollDeg)
+    );
+    finalQuat = extraRollQuat.multiply(finalQuat).normalize();
+  }
+
   // Compute exact world position so mPt lands on tPt.worldPos
   const localOffset = new THREE.Vector3(...mPt.point.position).applyQuaternion(finalQuat);
   const targetPos = tPt.worldPos.clone().sub(localOffset);
@@ -203,6 +244,51 @@ function buildSnapCandidate(
   };
 }
 
+const ANCHORABLE_CONNECTOR_KINDS = new Set<ConnectorKind>([
+  'pin_hole',
+  'pin_male',
+  'axle_shaft',
+  'axle_bore',
+  'ball_stud',
+  'ball_socket',
+]);
+
+/**
+ * Returns all connection points on `movingPart` compatible with `targetPoint`,
+ * preserving natural connector order from the part definition.
+ */
+export function getCompatibleSourcePoints(
+  movingPart: PartInstance,
+  targetPoint: WorldConnectionPoint
+): WorldConnectionPoint[] {
+  return getWorldConnectionPoints(movingPart).filter(
+    (mPt) => arePointsCompatible(mPt.point, targetPoint.point) !== null
+  );
+}
+
+/**
+ * True when `part` has another interactive connector lying > 0.4 studs perpendicular to
+ * the first anchor's axis line (e.g. beams, L-beams, frames), false for collinear pins/axles.
+ */
+export function hasNonCollinearAnchorPoints(
+  part: PartInstance,
+  firstAnchorPointId: string
+): boolean {
+  const pts = getWorldConnectionPoints(part);
+  const anchor = pts.find((p) => p.point.id === firstAnchorPointId);
+  if (!anchor) return false;
+
+  const anchorAxis = anchor.worldAxis.clone().normalize();
+  for (const pt of pts) {
+    if (pt.point.id === firstAnchorPointId) continue;
+    if (!ANCHORABLE_CONNECTOR_KINDS.has(pt.point.kind)) continue;
+    const v = pt.worldPos.clone().sub(anchor.worldPos);
+    const perp = v.addScaledVector(anchorAxis, -v.dot(anchorAxis));
+    if (perp.length() > 0.4) return true;
+  }
+  return false;
+}
+
 /**
  * Returns all connection points on `targetPart` compatible with at least one point on `movingPart`.
  */
@@ -214,8 +300,24 @@ export function getCompatibleTargetPoints(
   if (movingPoints.length === 0) return [];
   const targetPoints = getWorldConnectionPoints(targetPart);
   return targetPoints.filter((tPt) =>
-    movingPoints.some((mPt) => areConnectorsCompatible(mPt.point.kind, tPt.point.kind) !== null)
+    movingPoints.some((mPt) => arePointsCompatible(mPt.point, tPt.point) !== null)
   );
+}
+
+/**
+ * Computes a snap candidate aligning a caller-chosen `movingPoint` on `movingPart`
+ * onto `targetPoint`, with optional roll/flip orientation overrides.
+ */
+export function computeSnapForSpecificPoints(
+  movingPart: PartInstance,
+  movingPoint: WorldConnectionPoint,
+  targetPoint: WorldConnectionPoint,
+  options?: SnapOrientOptions
+): SnapCandidate | null {
+  const connType = arePointsCompatible(movingPoint.point, targetPoint.point);
+  if (!connType) return null;
+  const dist = movingPoint.worldPos.distanceTo(targetPoint.worldPos);
+  return buildSnapCandidate(movingPart, movingPoint, targetPoint, connType, dist, options);
 }
 
 /**
@@ -224,26 +326,23 @@ export function getCompatibleTargetPoints(
  */
 export function computeSnapToTargetPoint(
   movingPart: PartInstance,
-  targetPoint: WorldConnectionPoint
+  targetPoint: WorldConnectionPoint,
+  options?: SnapOrientOptions
 ): SnapCandidate | null {
-  const movingPoints = getWorldConnectionPoints(movingPart);
+  const compat = getCompatibleSourcePoints(movingPart, targetPoint);
   let bestMPt: WorldConnectionPoint | null = null;
-  let bestConnType: ConnectionType | null = null;
   let bestDist = Infinity;
 
-  for (const mPt of movingPoints) {
-    const connType = areConnectorsCompatible(mPt.point.kind, targetPoint.point.kind);
-    if (!connType) continue;
+  for (const mPt of compat) {
     const dist = mPt.worldPos.distanceTo(targetPoint.worldPos);
     if (dist < bestDist) {
       bestDist = dist;
       bestMPt = mPt;
-      bestConnType = connType;
     }
   }
 
-  if (!bestMPt || !bestConnType) return null;
-  return buildSnapCandidate(movingPart, bestMPt, targetPoint, bestConnType, bestDist);
+  if (!bestMPt) return null;
+  return computeSnapForSpecificPoints(movingPart, bestMPt, targetPoint, options);
 }
 
 /**
@@ -260,7 +359,7 @@ export function getCompatibleTargetPointsForGroup(
   if (movingPoints.length === 0) return [];
   const targetPoints = getWorldConnectionPoints(targetPart);
   return targetPoints.filter((tPt) =>
-    movingPoints.some((mPt) => areConnectorsCompatible(mPt.point.kind, tPt.point.kind) !== null)
+    movingPoints.some((mPt) => arePointsCompatible(mPt.point, tPt.point) !== null)
   );
 }
 
@@ -304,7 +403,8 @@ export function computeGroupSecondSnap(
   anchorWorldPos: Vec3,
   anchorPartId: string,
   anchorPointId: string,
-  targetPoint2: WorldConnectionPoint
+  targetPoint2: WorldConnectionPoint,
+  candidateOffset = 0
 ): GroupSecondSnapResult | null {
   const anchorVec = new THREE.Vector3(...anchorWorldPos);
   const vDst = targetPoint2.worldPos.clone().sub(anchorVec);
@@ -312,15 +412,17 @@ export function computeGroupSecondSnap(
   if (dstLen < 1e-4) return null;
   const vDstDir = vDst.clone().divideScalar(dstLen);
 
-  let bestPart: PartInstance | null = null;
-  let bestMPt: WorldConnectionPoint | null = null;
-  let bestConnType: ConnectionType | null = null;
-  let bestScore = Infinity;
+  const candidates: Array<{
+    part: PartInstance;
+    mPt: WorldConnectionPoint;
+    connType: ConnectionType;
+    score: number;
+  }> = [];
 
   for (const mp of movingParts) {
     for (const mPt of getWorldConnectionPoints(mp)) {
       if (mp.id === anchorPartId && mPt.point.id === anchorPointId) continue;
-      const connType = areConnectorsCompatible(mPt.point.kind, targetPoint2.point.kind);
+      const connType = arePointsCompatible(mPt.point, targetPoint2.point);
       if (!connType) continue;
       const srcLen = mPt.worldPos.distanceTo(anchorVec);
       if (srcLen < 1e-4) continue;
@@ -328,16 +430,15 @@ export function computeGroupSecondSnap(
       const lenDiff = Math.abs(srcLen - dstLen);
       const prox = mPt.worldPos.distanceTo(targetPoint2.worldPos);
       const score = lenDiff * 10 + prox;
-      if (score < bestScore) {
-        bestScore = score;
-        bestPart = mp;
-        bestMPt = mPt;
-        bestConnType = connType;
-      }
+      candidates.push({ part: mp, mPt, connType, score });
     }
   }
 
-  if (!bestPart || !bestMPt || !bestConnType) return null;
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.score - b.score);
+  const pickedIdx =
+    ((candidateOffset % candidates.length) + candidates.length) % candidates.length;
+  const { part: bestPart, mPt: bestMPt, connType: bestConnType } = candidates[pickedIdx];
 
   const vSrcDir = bestMPt.worldPos.clone().sub(anchorVec).normalize();
   const qYaw = quaternionFromTo(vSrcDir, vDstDir);
@@ -403,7 +504,7 @@ export function findBestSnapCandidate(
 
   for (const mPt of movingPoints) {
     for (const tPt of stationaryPoints) {
-      const connType = areConnectorsCompatible(mPt.point.kind, tPt.point.kind);
+      const connType = arePointsCompatible(mPt.point, tPt.point);
       if (!connType) continue;
 
       const dist = mPt.worldPos.distanceTo(tPt.worldPos);

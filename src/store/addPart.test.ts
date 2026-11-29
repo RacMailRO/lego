@@ -108,4 +108,57 @@ describe('useStudioStore.addPart non-overlapping placement', () => {
     );
     expect(Math.abs(qGearDelta.dot(qAxleDelta))).toBeCloseTo(1, 4);
   });
+
+  it('switches activeTool from select to move on addPart and selects geometrically mated assembly on selectConnectedAssembly', () => {
+    useStudioStore.getState().setActiveTool('select');
+    const added = useStudioStore.getState().addPart('beam-5m');
+    expect(added).toBeTruthy();
+    expect(useStudioStore.getState().activeTool).toBe('move');
+
+    // Reset scene with a pin engaging beamA (connections array empty!) + an unrelated disconnected beamB
+    useStudioStore.getState().newProject();
+    const qPinY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+    useStudioStore.setState({
+      parts: [
+        {
+          id: 'beam-a',
+          partId: 'ldraw-32524',
+          name: 'Beam A',
+          position: [0, 0, 0],
+          quaternion: [0, 0, 0, 1],
+          color: '#9ca3af',
+          groupId: null,
+          lockedAxes: { x: false, y: false, z: false },
+        },
+        {
+          id: 'pin-ab',
+          partId: 'ldraw-2780',
+          name: 'Pin AB',
+          position: [0, 0.5, 0],
+          quaternion: [qPinY.x, qPinY.y, qPinY.z, qPinY.w],
+          color: '#111827',
+          groupId: null,
+          lockedAxes: { x: false, y: false, z: false },
+        },
+        {
+          id: 'beam-free',
+          partId: 'ldraw-32524',
+          name: 'Free Beam',
+          position: [12, 0, 0],
+          quaternion: [0, 0, 0, 1],
+          color: '#9ca3af',
+          groupId: null,
+          lockedAxes: { x: false, y: false, z: false },
+        },
+      ],
+      connections: [],
+      selectedIds: ['beam-a'],
+    });
+
+    useStudioStore.getState().selectConnectedAssembly();
+    const sel = new Set(useStudioStore.getState().selectedIds);
+    expect(sel.has('beam-a')).toBe(true);
+    expect(sel.has('pin-ab')).toBe(true);
+    expect(sel.has('beam-free')).toBe(false);
+  });
 });

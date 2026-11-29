@@ -23,7 +23,7 @@ export type JointType =
   /** Meshing teeth: couples the motion of two gears (or a pinion and a rack). */
   | 'gear';
 
-export type GearMeshKind = 'parallel' | 'perpendicular' | 'worm' | 'rack' | 'chain';
+export type GearMeshKind = 'parallel' | 'perpendicular' | 'worm' | 'rack' | 'chain' | 'screw';
 
 export interface MatePart {
   id: string;
@@ -51,15 +51,22 @@ export interface Mate {
   friction?: boolean;
   /** True when axial sliding is an intentional linear guide (e.g. rack carriage on guide rail). */
   freeSlide?: boolean;
+  /** Physical travel bounds [min, max] in studs along `axis` (relative to rest) for bounded sliders. */
+  slideLimits?: [number, number];
+  /** True for constant-velocity ball/socket pairs (1:1 homokinetic spin across the bend). */
+  cv?: boolean;
+  cvAxisA?: V3;
+  cvAxisB?: V3;
   gear?: {
     kind: GearMeshKind;
     teethA: number;
     teethB: number;
     /** World direction in which the two pitch surfaces move together at the pitch point. */
     tangent: V3;
-    /** Worm meshes only: which side is the worm, and its world axis. */
+    /** Worm / lead-screw meshes: which side is the screw, its world axis, and pitch. */
     wormIsA?: boolean;
     wormAxis?: V3;
+    leadPitch?: number;
   };
 }
 
@@ -87,8 +94,8 @@ export interface WorldConnector {
 export const MATE_TOLERANCE = {
   /** cos(2 deg): maximum angle between engaged axes. */
   parallelCos: 0.99939,
-  /** Maximum distance between the two axis lines. */
-  axisDistance: 0.05,
+  /** Maximum distance between the two axis lines (slightly over 1 LDU = 0.05M to avoid float rejection). */
+  axisDistance: 0.055,
   /** Minimum engaged length for a pin or axle to count as inserted. */
   minOverlap: 0.2,
   /** Maximum distance between a ball centre and its socket centre. */
@@ -138,8 +145,8 @@ export function toWorldConnectors(part: MatePart): WorldConnector[] {
   }));
 }
 
-const MALE_KINDS = new Set(['pin_male', 'axle_shaft', 'ball_stud', 'slider']);
-const FEMALE_KINDS = new Set(['pin_hole', 'axle_bore', 'ball_socket', 'slider_bore']);
+const MALE_KINDS = new Set(['pin_male', 'axle_shaft', 'ball_stud', 'slider', 'clutch_male']);
+const FEMALE_KINDS = new Set(['pin_hole', 'axle_bore', 'ball_socket', 'slider_bore', 'clutch_female']);
 
 function jointFor(maleKind: string, femaleKind: string): JointType | null {
   if (maleKind === 'pin_male' && (femaleKind === 'pin_hole' || femaleKind === 'axle_bore')) {
@@ -150,6 +157,8 @@ function jointFor(maleKind: string, femaleKind: string): JointType | null {
   if (maleKind === 'ball_stud' && femaleKind === 'ball_socket') return 'spherical';
   // A piston in its cylinder is a linear guide: it travels along the bore and nothing else
   if (maleKind === 'slider' && femaleKind === 'slider_bore') return 'prismatic';
+  // Engaged dog clutch locks driving ring rotationally to the clutch gear / joiner
+  if (maleKind === 'clutch_male' && femaleKind === 'clutch_female') return 'prismatic';
   return null;
 }
 
@@ -158,6 +167,10 @@ export interface ConnectorMatch {
   point: V3;
   axis: V3;
   overlap: number;
+  slideLimits?: [number, number];
+  cv?: boolean;
+  cvAxisA?: V3;
+  cvAxisB?: V3;
 }
 
 /**
@@ -170,7 +183,14 @@ export function matchConnectors(male: WorldConnector, female: WorldConnector): C
 
   if (joint === 'spherical') {
     if (len(sub(male.o, female.o)) > MATE_TOLERANCE.ballDistance) return null;
-    return { joint, point: female.o, axis: female.a, overlap: 0 };
+    const isCv = Boolean(male.connector.cv && female.connector.cv);
+    return {
+      joint,
+      point: female.o,
+      axis: female.a,
+      overlap: 0,
+      ...(isCv ? { cv: true, cvAxisA: male.a, cvAxisB: female.a } : {}),
+    };
   }
 
   if (Math.abs(dot(male.a, female.a)) < MATE_TOLERANCE.parallelCos) return null;
@@ -185,7 +205,30 @@ export function matchConnectors(male: WorldConnector, female: WorldConnector): C
   const overlap = hi - lo;
   if (overlap < MATE_TOLERANCE.minOverlap) return null;
 
-  return { joint, point: add(female.o, scl(female.a, (lo + hi) / 2)), axis: female.a, overlap };
+  // Project onto the male shaft/pin axis so every hole on the same straight shaft is strictly collinear.
+  const pointOnFemale = add(female.o, scl(female.a, (lo + hi) / 2));
+  const point = add(male.o, scl(male.a, dot(sub(pointOnFemale, male.o), male.a)));
+
+  let slideLimits: [number, number] | undefined;
+  if (
+    male.connector.kind === 'slider' &&
+    female.connector.kind === 'slider_bore' &&
+    female.connector.boundedStroke
+  ) {
+    const tMin = halfM - halfF;
+    const tMax = halfF + halfM - 0.4;
+    const dMinF = Math.min(0, tMin - t);
+    const dMaxF = Math.max(0, tMax - t);
+    slideLimits = dot(male.a, female.a) >= 0 ? [dMinF, dMaxF] : [-dMaxF, -dMinF];
+  }
+
+  return {
+    joint,
+    point,
+    axis: male.a,
+    overlap,
+    ...(slideLimits ? { slideLimits } : {}),
+  };
 }
 
 /**
@@ -277,10 +320,12 @@ export function matchGears(ga: WorldConnector, gb: WorldConnector): GearMatch | 
     const radial = sub(d, scl(first.a, axial));
     const distance = len(radial);
     if (distance < 1e-6) return null;
+    const rSum = fa.pitchRadius + fb.pitchRadius;
+    const frac = rSum > 1e-6 ? fa.pitchRadius / rSum : 0.5;
     return {
       kind: 'parallel',
-      point: add(first.o, scl(radial, fa.pitchRadius / distance)),
-      error: Math.abs(distance - (fa.pitchRadius + fb.pitchRadius)),
+      point: add(first.o, scl(radial, frac)),
+      error: Math.abs(distance - rSum),
       tangent: normalize(cross(first.a, radial)),
     };
   }
@@ -299,8 +344,22 @@ export function matchGears(ga: WorldConnector, gb: WorldConnector): GearMatch | 
     // The axes themselves must intersect
     const n = normalize(cross(first.a, second.a));
     const skew = Math.abs(dot(d, n));
-    const errA = Math.min(Math.abs(distAToAxisB - rbIn), Math.abs(distAToAxisB - rbOut));
-    const errB = Math.min(Math.abs(distBToAxisA - raIn), Math.abs(distBToAxisA - raOut));
+    // Thin single-bevel gears (6589/87407) also seat at their nominal pitch radius `teeth / 16`.
+    const singleBevel = fa.type === 'bevel' || fb.type === 'bevel';
+    const errA = singleBevel
+      ? Math.min(
+          Math.abs(distAToAxisB - rbIn),
+          Math.abs(distAToAxisB - fb.pitchRadius),
+          Math.abs(distAToAxisB - rbOut)
+        )
+      : Math.min(Math.abs(distAToAxisB - rbIn), Math.abs(distAToAxisB - rbOut));
+    const errB = singleBevel
+      ? Math.min(
+          Math.abs(distBToAxisA - raIn),
+          Math.abs(distBToAxisA - fa.pitchRadius),
+          Math.abs(distBToAxisA - raOut)
+        )
+      : Math.min(Math.abs(distBToAxisA - raIn), Math.abs(distBToAxisA - raOut));
     // Pitch point: on the line through the apex (where the axes cross) whose distances to
     // the two axes are in the ratio of the tooth counts, level with gear A.
     const apex = add(first.o, scl(first.a, dot(d, first.a)));
@@ -339,11 +398,15 @@ export function detectMates(parts: MatePart[]): MateDetectionResult {
   const males: WorldConnector[] = [];
   const females: WorldConnector[] = [];
   const gears: WorldConnector[] = [];
+  const screws: WorldConnector[] = [];
+  const nuts: WorldConnector[] = [];
   for (const part of parts) {
     for (const wc of toWorldConnectors(part)) {
       if (MALE_KINDS.has(wc.connector.kind)) males.push(wc);
       else if (FEMALE_KINDS.has(wc.connector.kind)) females.push(wc);
       else if (wc.connector.kind === 'gear') gears.push(wc);
+      else if (wc.connector.kind === 'lead_screw') screws.push(wc);
+      else if (wc.connector.kind === 'screw_nut') nuts.push(wc);
     }
   }
 
@@ -397,6 +460,45 @@ export function detectMates(parts: MatePart[]): MateDetectionResult {
         ...(male.connector.kind === 'pin_male' ? { friction: Boolean(male.connector.friction) } : {}),
         // Unlike an axle in a cross hole, a slider is meant to travel: never treat it as held by friction
         ...(male.connector.kind === 'slider' ? { freeSlide: true } : {}),
+        ...(match.slideLimits ? { slideLimits: match.slideLimits } : {}),
+        ...(match.cv ? { cv: true, cvAxisA: match.cvAxisA, cvAxisB: match.cvAxisB } : {}),
+      });
+    }
+  }
+
+  // Coaxial lead screw <-> screw nut couplings (linear actuators)
+  for (const screw of screws) {
+    for (const nut of nuts) {
+      if (screw.partId === nut.partId) continue;
+      if (Math.abs(dot(screw.a, nut.a)) < MATE_TOLERANCE.parallelCos) continue;
+      const w = sub(nut.o, screw.o);
+      const t = dot(w, screw.a);
+      if (len(sub(w, scl(screw.a, t))) > MATE_TOLERANCE.axisDistance) continue;
+      const halfS = screw.connector.length / 2;
+      const halfN = nut.connector.length / 2;
+      const lo = Math.max(t - halfN, -halfS);
+      const hi = Math.min(t + halfN, halfS);
+      const overlap = hi - lo;
+      if (overlap < MATE_TOLERANCE.minOverlap) continue;
+      mates.push({
+        id: `mate-${mates.length}`,
+        joint: 'gear',
+        partAId: screw.partId,
+        connectorAId: screw.connector.id,
+        partBId: nut.partId,
+        connectorBId: nut.connector.id,
+        point: add(screw.o, scl(screw.a, (lo + hi) / 2)),
+        axis: screw.a,
+        overlap,
+        gear: {
+          kind: 'screw',
+          teethA: 0,
+          teethB: 0,
+          tangent: screw.a,
+          wormIsA: true,
+          wormAxis: screw.a,
+          leadPitch: screw.connector.leadPitch ?? 0.0625,
+        },
       });
     }
   }

@@ -178,13 +178,93 @@
     "note": "Technic Steering Wheel Hub with Brake Disc and 3 Pegholes: bearing shaft (pin_male) for 11950 and inner CV socket (ball_socket) for 32494.",
     "add": [
       { "kind": "pin_male", "origin": [0, 0, -0.925], "axis": [0, 0, -1], "length": 0.8, "friction": false },
-      { "kind": "ball_socket", "origin": [0, 0, -1.2], "axis": [0, 0, -1], "length": 0, "radius": 0.3 }
+      { "kind": "ball_socket", "origin": [0, 0, -1.2], "axis": [0, 0, -1], "length": 0, "radius": 0.3, "cv": true }
     ]
   },
   "32494": {
     "note": "Technic Wheel Spindle Axle Driver (CV Joint Male): 6-LDU CV ball stud at origin.",
     "add": [
-      { "kind": "ball_stud", "origin": [0, 0, 0], "axis": [0, 0, -1], "length": 0, "radius": 0.3 }
+      { "kind": "ball_stud", "origin": [0, 0, 0], "axis": [0, 0, -1], "length": 0, "radius": 0.3, "cv": true }
+    ]
+  },
+  "92906": {
+    "note": "Technic CV Joint Female Axle: spherical constant-velocity socket at origin.",
+    "add": [
+      { "kind": "ball_socket", "origin": [0, 0, 0], "axis": [0, 0, -1], "length": 0, "radius": 0.3, "cv": true }
+    ]
+  },
+  "48452": {
+    "note": "Turntable Type 2 Base: central bearing hub along Y (two stopped halves prevent axial separation).",
+    "add": [
+      { "kind": "pin_male", "origin": [0, 1.25, 0], "axis": [0, 1, 0], "length": 0.5, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "pin_male", "origin": [0, 0.75, 0], "axis": [0, -1, 0], "length": 0.5, "friction": false, "stops": { "neg": true, "pos": false } }
+    ]
+  },
+  "48168": {
+    "note": "Turntable Type 2 Top (56 Tooth): bearing bore and 56-tooth spur ring gear along Y.",
+    "add": [
+      { "kind": "pin_hole", "origin": [0, 1.0, 0], "axis": [0, 1, 0], "length": 1.0 },
+      { "kind": "gear", "origin": [0, 1.05, 0], "axis": [0, 1, 0], "length": 0, "gear": { "teeth": 56, "type": "spur", "pitchRadius": 3.5 } }
+    ]
+  },
+  "62271c01": {
+    "note": "Technic Linear Actuator Body: telescoping piston bore along -Z and rear bearing for input screw 47157.",
+    "add": [
+      { "kind": "slider_bore", "origin": [0, 0, -5.05], "axis": [0, 0, -1], "length": 5.7, "boundedStroke": true },
+      { "kind": "pin_hole", "origin": [0, 0, -0.5], "axis": [0, 0, 1], "length": 1.0 }
+    ]
+  },
+  "62274c01": {
+    "note": "Technic Linear Actuator Piston Rod: telescoping slider + internal screw nut along -Z.",
+    "add": [
+      { "kind": "slider", "origin": [0, 0, 3.15], "axis": [0, 0, -1], "length": 6.3 },
+      { "kind": "screw_nut", "origin": [0, 0, 3.15], "axis": [0, 0, -1], "length": 6.3 }
+    ]
+  },
+  "47157": {
+    "note": "Technic Linear Actuator Input Screw Axle: turns in housing 62271c01 and drives piston 62274c01 via lead screw.",
+    "add": [
+      { "kind": "pin_male", "origin": [0, 0, -0.5], "axis": [0, 0, 1], "length": 1.0, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "lead_screw", "origin": [0, 0, -5.0], "axis": [0, 0, -1], "length": 10.0, "leadPitch": 0.0625 }
+    ]
+  },
+  "92693c01": {
+    "note": "Technic Mini Linear Actuator Body: telescoping piston bore along -Z and bearing for input screw 92695.",
+    "add": [
+      { "kind": "slider_bore", "origin": [0, 0, -3.65], "axis": [0, 0, -1], "length": 3.7, "boundedStroke": true },
+      { "kind": "pin_hole", "origin": [0, 0, -1.5], "axis": [0, 0, 1], "length": 1.0 }
+    ]
+  },
+  "92695": {
+    "note": "Technic Mini Linear Actuator Input Screw Axle: turns in housing 92693c01 and drives piston 92696 via lead screw.",
+    "add": [
+      { "kind": "pin_male", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0.8, "friction": false, "stops": { "neg": true, "pos": false } },
+      { "kind": "lead_screw", "origin": [0, 0, -3.5], "axis": [0, 0, -1], "length": 7.0, "leadPitch": 0.0625 }
+    ]
+  },
+  "92696": {
+    "note": "Technic Mini Linear Actuator Piston Rod: telescoping slider + internal screw nut along -Z.",
+    "add": [
+      { "kind": "slider", "origin": [0, 0, 2.1], "axis": [0, 0, -1], "length": 4.2 },
+      { "kind": "screw_nut", "origin": [0, 0, 2.1], "axis": [0, 0, -1], "length": 4.2 }
+    ]
+  },
+  "6539": {
+    "note": "Technic Driving Ring 2L: slides axially on 6538b spline and locks to adjacent 6542b clutch gear when shifted +-0.5M.",
+    "add": [
+      { "kind": "clutch_male", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 1.9 }
+    ]
+  },
+  "6538b": {
+    "note": "Technic Axle Connector 2L Smooth: outer spline carries driving ring 6539.",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 1.8 }
+    ]
+  },
+  "6542b": {
+    "note": "Technic Gear 16 Tooth with Clutch: inner dog-clutch teeth engage driving ring 6539 when shifted +-0.5M (0.1M clearance at neutral).",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0.9 }
     ]
   },
   "4255": {
@@ -249,6 +329,12 @@
     "note": "Technic Tread Sprocket Wheel Small (10 Tooth): couples to chain/tread loops along local Z.",
     "add": [
       { "kind": "gear", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0, "gear": { "teeth": 10, "type": "spur", "pitchRadius": 1.4 } }
+    ]
+  },
+  "99008": {
+    "note": "Technic Axle 4 with Centre Stop: fills the 1M shaft section at x=0..1 adjacent to the centre stop.",
+    "add": [
+      { "kind": "axle_shaft", "origin": [0.5, 0, 0], "axis": [1, 0, 0], "length": 1 }
     ]
   },
   "57519": {

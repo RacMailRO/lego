@@ -13,6 +13,8 @@ interface MateAnchor {
   localB: THREE.Vector3;
   localAxisA: THREE.Vector3;
   localAxisB: THREE.Vector3;
+  localRefA: THREE.Vector3 | null;
+  localRefB: THREE.Vector3 | null;
   projectPerp: boolean;
   alignAxes: boolean;
 }
@@ -21,11 +23,35 @@ const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const wAxisA = new THREE.Vector3();
 const wAxisB = new THREE.Vector3();
+const wRefA = new THREE.Vector3();
+const wRefB = new THREE.Vector3();
 const err = new THREE.Vector3();
 const rVec = new THREE.Vector3();
 const torque = new THREE.Vector3();
 const angAxis = new THREE.Vector3();
 const dq = new THREE.Quaternion();
+
+const restAnchorCache = new WeakMap<
+  Mate[],
+  WeakMap<Map<string, { position: Vec3; quaternion: [number, number, number, number] }>, MateAnchor[]>
+>();
+
+function getCachedRestLocalAnchors(
+  mates: Mate[],
+  restPoses: Map<string, { position: Vec3; quaternion: [number, number, number, number] }>
+): MateAnchor[] {
+  let byRest = restAnchorCache.get(mates);
+  if (!byRest) {
+    byRest = new WeakMap();
+    restAnchorCache.set(mates, byRest);
+  }
+  let anchors = byRest.get(restPoses);
+  if (!anchors) {
+    anchors = computeRestLocalAnchors(mates, restPoses);
+    byRest.set(restPoses, anchors);
+  }
+  return anchors;
+}
 
 function computeRestLocalAnchors(
   mates: Mate[],
@@ -59,8 +85,17 @@ function computeRestLocalAnchors(
 
     const localAxisA = worldAxis.clone().applyQuaternion(invA).normalize();
     const localAxisB = worldAxis.clone().applyQuaternion(invB).normalize();
-    const projectPerp = Boolean(m.freeSlide || m.joint === 'cylindrical' || m.joint === 'prismatic');
+    const projectPerp = Boolean(m.freeSlide || m.joint === 'cylindrical');
     const alignAxes = hasAxis && m.joint !== 'spherical';
+    const lockRoll = m.joint === 'prismatic' && !m.freeSlide && hasAxis;
+    let localRefA: THREE.Vector3 | null = null;
+    let localRefB: THREE.Vector3 | null = null;
+    if (lockRoll) {
+      const seed = Math.abs(worldAxis.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+      const worldRef = new THREE.Vector3().crossVectors(worldAxis, seed).normalize();
+      localRefA = worldRef.clone().applyQuaternion(invA).normalize();
+      localRefB = worldRef.clone().applyQuaternion(invB).normalize();
+    }
 
     anchors.push({
       mate: m,
@@ -68,6 +103,8 @@ function computeRestLocalAnchors(
       localB,
       localAxisA,
       localAxisB,
+      localRefA,
+      localRefB,
       projectPerp,
       alignAxes,
     });
@@ -136,10 +173,14 @@ function runAnchorIterations(
     return 1.0;
   };
 
+  const activeAnchors = anchors.filter(
+    (a) => weightOf(a.mate.partAId) + weightOf(a.mate.partBId) > 1e-6
+  );
+
   for (let iter = 0; iter < iterations; iter++) {
     let maxPosErr = 0;
     let maxAngErr = 0;
-    for (const a of anchors) {
+    for (const a of activeAnchors) {
       const wA = weightOf(a.mate.partAId);
       const wB = weightOf(a.mate.partBId);
       const wSum = wA + wB;
@@ -206,6 +247,34 @@ function runAnchorIterations(
           }
         }
       }
+
+      if (a.localRefA && a.localRefB) {
+        wAxisA.copy(a.localAxisA).applyQuaternion(pA.quaternion).normalize();
+        wRefA.copy(a.localRefA).applyQuaternion(pA.quaternion);
+        wRefA.addScaledVector(wAxisA, -wRefA.dot(wAxisA)).normalize();
+        wRefB.copy(a.localRefB).applyQuaternion(pB.quaternion);
+        wRefB.addScaledVector(wAxisA, -wRefB.dot(wAxisA)).normalize();
+        angAxis.crossVectors(wRefA, wRefB);
+        const sinRoll = angAxis.length();
+        const rollAngle = Math.atan2(sinRoll, Math.max(-1, Math.min(1, wRefA.dot(wRefB))));
+        const signedRoll = angAxis.dot(wAxisA) >= 0 ? rollAngle : -rollAngle;
+        if (Math.abs(signedRoll) > maxAngErr) maxAngErr = Math.abs(signedRoll);
+        if (Math.abs(signedRoll) > 1e-5) {
+          const angScale = (Math.max(-0.5, Math.min(0.5, signedRoll)) * 0.95) / wSum;
+          if (wA > 0) {
+            tmpA.copy(a.localA).applyQuaternion(pA.quaternion).add(pA.position);
+            dq.setFromAxisAngle(wAxisA, wA * angScale);
+            pA.position.sub(tmpA).applyQuaternion(dq).add(tmpA);
+            pA.quaternion.premultiply(dq).normalize();
+          }
+          if (wB > 0) {
+            tmpB.copy(a.localB).applyQuaternion(pB.quaternion).add(pB.position);
+            dq.setFromAxisAngle(wAxisA, -wB * angScale);
+            pB.position.sub(tmpB).applyQuaternion(dq).add(tmpB);
+            pB.quaternion.premultiply(dq).normalize();
+          }
+        }
+      }
     }
     if (maxPosErr < 1e-4 && maxAngErr < 1e-4) break;
   }
@@ -253,6 +322,8 @@ export function solveGoalWithMates(
     localB: goal.localB.clone(),
     localAxisA: goal.localAxisA.clone().normalize(),
     localAxisB: goal.localAxisB.clone().normalize(),
+    localRefA: null,
+    localRefB: null,
     projectPerp: false,
     alignAxes: goal.alignAxes,
   });
@@ -276,17 +347,12 @@ export function solveClosedLoopPoses(
 ): void {
   if (mates.length === 0 || poses.size === 0) return;
 
-  // Only solve mates where at least one side is in `poses` (moving)
-  const relevantMates = mates.filter(
-    (m) =>
-      (poses.has(m.partAId) || poses.has(m.partBId)) &&
-      m.joint !== 'gear' &&
-      !excludedPartIds?.has(m.partAId) &&
-      !excludedPartIds?.has(m.partBId)
+  const anchors = getCachedRestLocalAnchors(mates, restPoses).filter(
+    (a) =>
+      (poses.has(a.mate.partAId) || poses.has(a.mate.partBId)) &&
+      !excludedPartIds?.has(a.mate.partAId) &&
+      !excludedPartIds?.has(a.mate.partBId)
   );
-  if (relevantMates.length === 0) return;
-
-  const anchors = computeRestLocalAnchors(relevantMates, restPoses);
   if (anchors.length === 0) return;
 
   // Quick check: if 1st-order pose already has negligible positional and axis error, skip iterations
@@ -303,6 +369,15 @@ export function solveClosedLoopPoses(
       wAxisB.copy(a.localAxisB).applyQuaternion(pB.quaternion).normalize();
       const sinAng = angAxis.crossVectors(wAxisA, wAxisB).length();
       if (sinAng > initialAngMax) initialAngMax = sinAng;
+    }
+    if (a.localRefA && a.localRefB) {
+      wAxisA.copy(a.localAxisA).applyQuaternion(pA.quaternion).normalize();
+      wRefA.copy(a.localRefA).applyQuaternion(pA.quaternion);
+      wRefA.addScaledVector(wAxisA, -wRefA.dot(wAxisA)).normalize();
+      wRefB.copy(a.localRefB).applyQuaternion(pB.quaternion);
+      wRefB.addScaledVector(wAxisA, -wRefB.dot(wAxisA)).normalize();
+      const sinRoll = angAxis.crossVectors(wRefA, wRefB).length();
+      if (sinRoll > initialAngMax) initialAngMax = sinRoll;
     }
   }
   if (initialMax < 0.008 && initialAngMax < 0.008) return;

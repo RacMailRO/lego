@@ -22,6 +22,15 @@ interface RawPlacement {
 const LDU_TO_STUD = 0.05;
 const RX_180 = new THREE.Matrix4().makeRotationX(Math.PI);
 
+/** Extracts non-unit LDraw placement scale when a part matrix stretches beyond tolerance. */
+export function extractPartScale(scale: THREE.Vector3): Vec3 | undefined {
+  const hasScale =
+    Math.abs(scale.x - 1) > 0.005 ||
+    Math.abs(scale.y - 1) > 0.005 ||
+    Math.abs(scale.z - 1) > 0.005;
+  return hasScale ? [Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z)] : undefined;
+}
+
 /**
  * Parses an LDraw .mpd or .ldr text file into flat part placements in LDraw coordinates.
  * Embedded .dat subfiles (unofficial parts like tires, grilles, stickers) are preserved as parts
@@ -213,7 +222,14 @@ export async function importMPDToProject(
     properMat.decompose(pos, quat, scale);
     quat.normalize();
     pos.multiplyScalar(LDU_TO_STUD);
-    return { ldrawId: effectiveId, colorCode: pl.colorCode, pos, quat };
+    const partScale = extractPartScale(scale);
+    return {
+      ldrawId: effectiveId,
+      colorCode: pl.colorCode,
+      pos,
+      quat,
+      ...(partScale ? { scale: partScale } : {}),
+    };
   });
 
   return finalizeMPDPlacements(projectPlacements, title || fallbackName, colorMap, onProgress);
@@ -224,7 +240,7 @@ export async function importMPDToProject(
  * used by both browser importMPDToProject and Node test importMPDNode.
  */
 export async function finalizeMPDPlacements(
-  placements: Array<{ ldrawId: string; colorCode: string; pos: THREE.Vector3; quat: THREE.Quaternion }>,
+  placements: Array<{ ldrawId: string; colorCode: string; pos: THREE.Vector3; quat: THREE.Quaternion; scale?: Vec3 }>,
   name: string,
   colorMap?: Map<string, { hex: string; opacity: number }>,
   onProgress?: (loaded: number, total: number, stage?: string) => void
@@ -242,6 +258,7 @@ export async function finalizeMPDPlacements(
       name: def.name,
       position: [pl.pos.x, pl.pos.y, pl.pos.z] as Vec3,
       quaternion: [pl.quat.x, pl.quat.y, pl.quat.z, pl.quat.w] as Quat,
+      ...(pl.scale ? { scale: pl.scale } : {}),
       color: colorInfo.hex,
       opacity: colorInfo.opacity < 1.0 ? colorInfo.opacity : undefined,
       groupId: null,

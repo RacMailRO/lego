@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "test": "vitest run",
     "extract:connectors": "node --disable-warning=ExperimentalWarning scripts/extractConnectors.ts",
-    "download:models": "node --disable-warning=ExperimentalWarning scripts/downloadModels.ts"
+    "download:models": "node --disable-warning=ExperimentalWarning scripts/downloadModels.ts",
+    "index:models": "node --disable-warning=ExperimentalWarning scripts/modelIndex.ts",
+    "update:sets": "node --disable-warning=ExperimentalWarning scripts/updateSetCatalog.ts"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",

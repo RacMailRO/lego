@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { PartInstance } from '../core/types';
 import { getPartConnectors } from '../ldraw/connectorRegistry';
 import { detectMates } from '../simulation/mateDetector';
-import { solveConnectWithDOF } from './dofConnectSolver';
+import { findMisalignedConnectors } from '../simulation/sceneMates';
+import { solveConnectWithDOF, solveSubassemblyAlignment } from './dofConnectSolver';
 import { getWorldConnectionPoints } from './snapEngine';
 import { splitCompleteUniversalJoints } from './universalJointSplit';
 import { create507BevelGearProject } from '../simulation/movements507Demo';
@@ -348,5 +349,334 @@ describe('dofConnectSolver + universalJointSplit', () => {
         m.members.some((r) => r.partId === outWheel.id && r.mode === 'translate')
     );
     expect(slideMode).toBeDefined();
+  });
+
+  it('collapses >100 hanging dead-end bodies via Tarjan cut-vertex reduction and solves quickly via LM', () => {
+    const qPinY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+    const pinQuatY: [number, number, number, number] = [qPinY.x, qPinY.y, qPinY.z, qPinY.w];
+
+    const beamA = makePart('beamA', 'ldraw-32524', [0, 0, 0]);
+    const qStart = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.52);
+    const beamQuatB: [number, number, number, number] = [qStart.x, qStart.y, qStart.z, qStart.w];
+    const beamB = makePart('beamB', 'ldraw-32524', [0, 1, 0], beamQuatB);
+    const pivotPin = makePart('pivotPin', 'ldraw-2780', [0, 0.5, 0], pinQuatY);
+
+    // Axle rotated 90° around Z has axle_shaft along Y, creating cylindrical mates (unmerged by rigid locking).
+    const qAxleY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+    const axleQuatY: [number, number, number, number] = [qAxleY.x, qAxleY.y, qAxleY.z, qAxleY.w];
+
+    const parts: PartInstance[] = [beamA, beamB, pivotPin];
+    const hangingAxleIds: string[] = [];
+
+    // Stack 22 extension beams rigidly onto beamB (2 pins each) and hang 5 loose axles on each -> 110 uncollapsed cylindrical bodies
+    for (let layer = 1; layer <= 22; layer++) {
+      const extId = `ext-${layer}`;
+      parts.push(makePart(extId, 'ldraw-32524', [0, 1 + layer, 0], beamQuatB));
+      for (const zLocal of [-2, -1]) {
+        const p = new THREE.Vector3(0, 0.5 + layer, zLocal).applyQuaternion(qStart);
+        const qPin = qStart.clone().multiply(qPinY).normalize();
+        parts.push(makePart(`epin-${layer}-${zLocal}`, 'ldraw-2780', [p.x, p.y, p.z], [qPin.x, qPin.y, qPin.z, qPin.w]));
+      }
+      for (const zLocal of [-3, 0, 1, 2, 3]) {
+        const axPos = new THREE.Vector3(0, 1 + layer, zLocal).applyQuaternion(qStart);
+        const axId = `hang-axle-${layer}-${zLocal}`;
+        hangingAxleIds.push(axId);
+        parts.push(makePart(axId, 'ldraw-32062', [axPos.x, axPos.y, axPos.z], axleQuatY));
+      }
+    }
+
+    const ptsA = getWorldConnectionPoints(beamA).filter((p) => p.point.kind === 'pin_hole');
+    const ptsB = getWorldConnectionPoints(beamB).filter((p) => p.point.kind === 'pin_hole');
+    const holeA = ptsA.reduce((best, cur) => (cur.worldPos.z > best.worldPos.z ? cur : best), ptsA[0]);
+    const holeB = ptsB.reduce((best, cur) => (cur.worldPos.z > best.worldPos.z ? cur : best), ptsB[0]);
+
+    const t0 = performance.now();
+    const solved = solveConnectWithDOF(
+      parts,
+      beamB,
+      holeB,
+      beamA,
+      holeA,
+      undefined,
+      new Set(['beamA'])
+    );
+    const elapsedMs = performance.now() - t0;
+
+    expect(solved).not.toBeNull();
+    expect(solved!.ok).toBe(true);
+    expect(solved!.goalResidual!).toBeLessThan(0.01);
+    expect(solved!.mateResidual!).toBeLessThan(0.01);
+    expect(elapsedMs).toBeLessThan(1500);
+
+    // Every hanging axle moved rigidly along with beamB
+    for (const axId of hangingAxleIds) {
+      expect(solved!.transforms.get(axId)).toBeDefined();
+    }
+    expect(solved!.transforms.get('beamA')).toBeUndefined();
+  });
+
+  it('respects explicit user anchors on the source assembly without deadlocking against larger targets', () => {
+    const qPinY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+    const pinQuatY: [number, number, number, number] = [qPinY.x, qPinY.y, qPinY.z, qPinY.w];
+
+    // Smaller source assembly (4 parts), explicitly anchored by user
+    const beamA1 = makePart('beamA1', 'ldraw-32524', [0, 0, 0]);
+    const beamA2 = makePart('beamA2', 'ldraw-32524', [0, 1, 0]);
+    const pinA1 = makePart('pinA1', 'ldraw-2780', [0, 0.5, -1], pinQuatY);
+    const pinA2 = makePart('pinA2', 'ldraw-2780', [0, 0.5, 1], pinQuatY);
+
+    // Larger disconnected target assembly (7 parts, >= 4 so auto-anchoring would normally anchor subB)
+    const beamB1 = makePart('beamB1', 'ldraw-32524', [5, 0, 0]);
+    const beamB2 = makePart('beamB2', 'ldraw-32524', [5, 1, 0]);
+    const beamB3 = makePart('beamB3', 'ldraw-32524', [5, 2, 0]);
+    const pinB1 = makePart('pinB1', 'ldraw-2780', [5, 0.5, -1], pinQuatY);
+    const pinB2 = makePart('pinB2', 'ldraw-2780', [5, 0.5, 1], pinQuatY);
+    const pinB3 = makePart('pinB3', 'ldraw-2780', [5, 1.5, -1], pinQuatY);
+    const pinB4 = makePart('pinB4', 'ldraw-2780', [5, 1.5, 1], pinQuatY);
+
+    const parts = [beamA1, beamA2, pinA1, pinA2, beamB1, beamB2, beamB3, pinB1, pinB2, pinB3, pinB4];
+    const holeA = getWorldConnectionPoints(beamA1).find(
+      (p) => p.point.kind === 'pin_hole' && Math.abs(p.worldPos.z - 3) < 0.1
+    )!;
+    const holeB = getWorldConnectionPoints(beamB1).find(
+      (p) => p.point.kind === 'pin_hole' && Math.abs(p.worldPos.z - 3) < 0.1
+    )!;
+
+    const solved = solveConnectWithDOF(
+      parts,
+      beamA1,
+      holeA,
+      beamB1,
+      holeB,
+      undefined,
+      new Set(['beamA1'])
+    );
+
+    expect(solved).not.toBeNull();
+    expect(solved!.ok).toBe(true);
+    expect(solved!.goalResidual!).toBeLessThan(0.01);
+    expect(solved!.mateResidual!).toBeLessThan(0.01);
+    // Source assembly stayed fixed; target assembly moved over to align holeB coaxially with holeA
+    expect(solved!.transforms.get('beamA1')).toBeUndefined();
+    expect(solved!.transforms.get('beamA2')).toBeUndefined();
+    const b1T = solved!.transforms.get('beamB1');
+    expect(b1T).toBeDefined();
+    const updatedB1 = { ...beamB1, position: b1T!.position, quaternion: b1T!.quaternion };
+    const newHoleB = getWorldConnectionPoints(updatedB1).find((p) => p.point.id === holeB.point.id)!;
+    const diff = newHoleB.worldPos.clone().sub(holeA.worldPos);
+    const perpDist = diff.clone().addScaledVector(holeA.worldAxis, -diff.dot(holeA.worldAxis)).length();
+    expect(perpDist).toBeLessThan(0.01);
+    expect(Math.abs(newHoleB.worldAxis.dot(holeA.worldAxis))).toBeGreaterThan(0.999);
+  });
+
+  it('retries with axial prismatic sliding when a keyed cross-axle prevents strict rigid closure', () => {
+    const qPinZ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2);
+    const pinQuatZ: [number, number, number, number] = [qPinZ.x, qPinZ.y, qPinZ.z, qPinZ.w];
+
+    const axle = makePart('axle', 'ldraw-3705', [0, 0, 0]); // 4L along X (-2..+2)
+    const joinerA = makePart('joinerA', 'ldraw-6536', [-1.5, 0, 0]);
+    const joinerB = makePart('joinerB', 'ldraw-6536', [1.0, 0, 0]); // pin_hole-0 at [1.0, -1, 0] along Z
+    const targetPin = makePart('targetPin', 'ldraw-2780', [1.25, -1, 0.5], pinQuatZ); // pin_male-0 at [1.25, -1, 0]
+
+    const parts = [axle, joinerA, joinerB, targetPin];
+    const holeB = getWorldConnectionPoints(joinerB).find((p) => p.point.kind === 'pin_hole')!;
+    const malePin = getWorldConnectionPoints(targetPin).find(
+      (p) => p.point.kind === 'pin_male' && Math.abs(p.worldPos.z) < 0.2
+    )!;
+
+    const solved = solveConnectWithDOF(
+      parts,
+      joinerB,
+      holeB,
+      targetPin,
+      malePin,
+      undefined,
+      new Set(['axle', 'joinerA', 'targetPin']),
+      0
+    );
+
+    expect(solved).not.toBeNull();
+    expect(solved!.ok).toBe(true);
+    expect(solved!.usedTolerance).toBe(false);
+    expect(solved!.goalResidual!).toBeLessThan(0.01);
+    expect(solved!.mateResidual!).toBeLessThan(0.01);
+    const jbT = solved!.transforms.get('joinerB')!;
+    expect(jbT.position[0]).toBeCloseTo(1.25, 2);
+  });
+
+  function buildThreeSubassemblyL3x5Loop(grouped: boolean): PartInstance[] {
+    const qPinY = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
+    const pinQuatY: [number, number, number, number] = [qPinY.x, qPinY.y, qPinY.z, qPinY.w];
+    const qY90 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
+    const beamQuatX: [number, number, number, number] = [qY90.x, qY90.y, qY90.z, qY90.w];
+
+    const withGroup = (p: PartInstance, gid: string): PartInstance =>
+      grouped ? { ...p, groupId: gid } : p;
+
+    // Subassembly 1 (base) + 3x5 L-beam (32526) bridging toward Subassembly 2 at [2, 2, 0] & [1, 2, 0]
+    const sub1: PartInstance[] = [
+      withGroup(makePart('s1_beam', 'ldraw-32524', [0, 0, 0]), 'sub1'),
+      withGroup(makePart('s1_brace', 'ldraw-32524', [0, 1, 0]), 'sub1'),
+      withGroup(makePart('s1_pin1', 'ldraw-2780', [0, 0.5, -3], pinQuatY), 'sub1'),
+      withGroup(makePart('s1_pin2', 'ldraw-2780', [0, 0.5, 0], pinQuatY), 'sub1'),
+      withGroup(makePart('lBeam', 'ldraw-32526', [0, 2, 4]), 'sub1'), // pin_hole-5 at [1,2,0], pin_hole-6 at [2,2,0]
+      withGroup(makePart('s1_lpin1', 'ldraw-2780', [0, 1.5, 0], pinQuatY), 'sub1'),
+      withGroup(makePart('s1_lpin2', 'ldraw-2780', [0, 1.5, 1], pinQuatY), 'sub1'),
+    ];
+
+    // Subassembly 3 (bridge connecting Sub1 [x=0] to Sub2 [x=5..6] along Z=2..3 at Y=-1)
+    // Two 32526 L-beams lock s3_arm (z=3) and s3_arm2 (z=2) rigidly together.
+    const qY180 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+    const lQuat180: [number, number, number, number] = [qY180.x, qY180.y, qY180.z, qY180.w];
+    const sub3: PartInstance[] = [
+      withGroup(makePart('s3_arm', 'ldraw-32524', [3, -1, 3], beamQuatX), 'sub3'),
+      withGroup(makePart('s3_arm2', 'ldraw-32524', [3, -1, 2], beamQuatX), 'sub3'),
+      withGroup(makePart('s3_L1', 'ldraw-32526', [3, -2, -1], lQuat180), 'sub3'), // z=-1..3 at x=3; x=1..3 at z=3
+      withGroup(makePart('s3_L2', 'ldraw-32526', [6, -2, -1], lQuat180), 'sub3'), // z=-1..3 at x=6; x=4..6 at z=3
+      withGroup(makePart('s3_l1p1', 'ldraw-2780', [2, -1.5, 3], pinQuatY), 'sub3'),
+      withGroup(makePart('s3_l1p2', 'ldraw-2780', [3, -1.5, 3], pinQuatY), 'sub3'),
+      withGroup(makePart('s3_l1p3', 'ldraw-2780', [3, -1.5, 2], pinQuatY), 'sub3'),
+      withGroup(makePart('s3_l2p1', 'ldraw-2780', [5, -1.5, 3], pinQuatY), 'sub3'),
+      withGroup(makePart('s3_l2p2', 'ldraw-2780', [6, -1.5, 3], pinQuatY), 'sub3'),
+      withGroup(makePart('s3_l2p3', 'ldraw-2780', [6, -1.5, 2], pinQuatY), 'sub3'),
+      withGroup(makePart('s13_pin1', 'ldraw-2780', [0, -0.5, 3], pinQuatY), 'sub3'),
+      withGroup(makePart('s13_pin2', 'ldraw-2780', [0, -0.5, 2], pinQuatY), 'sub3'),
+    ];
+
+    // Subassembly 2 (nominal frame rotated by 0.018 rad = 1.03° around [5.5, -0.5, 3] so s23 pins still mate
+    // within 0.01 M while bridge pins at [1..2, 1.5, 0] sit ~0.09 M off from lBeam's holes!)
+    // s2_cross (z=3) + s2_cross2 (z=2) locked rigidly to s2_beam (x=2) & s2_beam1 (x=1) via 2 pins each.
+    const rawSub2: PartInstance[] = [
+      makePart('s2_cross', 'ldraw-32524', [4, 0, 3], beamQuatX), // x=1..7, y=0, z=3
+      makePart('s2_cross2', 'ldraw-32524', [4, 0, 2], beamQuatX), // x=1..7, y=0, z=2
+      makePart('s2_beam', 'ldraw-32524', [2, 1, 0]), // x=2, y=1, z=-3..3
+      makePart('s2_beam1', 'ldraw-32524', [1, 1, 0]), // x=1, y=1, z=-3..3
+      makePart('s2_cpin1', 'ldraw-2780', [2, 0.5, 3], pinQuatY),
+      makePart('s2_cpin1b', 'ldraw-2780', [2, 0.5, 2], pinQuatY),
+      makePart('s2_cpin2', 'ldraw-2780', [1, 0.5, 3], pinQuatY),
+      makePart('s2_cpin2b', 'ldraw-2780', [1, 0.5, 2], pinQuatY),
+      makePart('s23_pin1', 'ldraw-2780', [6, -0.5, 3], pinQuatY),
+      makePart('s23_pin2', 'ldraw-2780', [5, -0.5, 3], pinQuatY),
+      makePart('bridgePin1', 'ldraw-2780', [1, 1.5, 0], pinQuatY),
+      makePart('bridgePin2', 'ldraw-2780', [2, 1.5, 0], pinQuatY),
+    ];
+
+    const pivot = new THREE.Vector3(5.5, -0.5, 3);
+    const qMisalign = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.018);
+    const sub2 = rawSub2.map((p) => {
+      const pos = new THREE.Vector3(...p.position).sub(pivot).applyQuaternion(qMisalign).add(pivot);
+      const q = qMisalign.clone().multiply(new THREE.Quaternion(...p.quaternion)).normalize();
+      return withGroup(
+        {
+          ...p,
+          position: [pos.x, pos.y, pos.z],
+          quaternion: [q.x, q.y, q.z, q.w],
+        },
+        'sub2'
+      );
+    });
+
+    return [...sub1, ...sub3, ...sub2];
+  }
+
+  it('refuses an over-constrained 3-subassembly L-3x5 loop at 0M tolerance, and aligns cleanly with tolerance (grouped & ungrouped)', () => {
+    const groupedParts = buildThreeSubassemblyL3x5Loop(true);
+    const lBeamG = groupedParts.find((p) => p.id === 'lBeam')!;
+    const bridgePin2G = groupedParts.find((p) => p.id === 'bridgePin2')!;
+    const lHole6 = getWorldConnectionPoints(lBeamG).find(
+      (p) => p.point.id.startsWith('pin_hole-6')
+    )!;
+    const pinTop = getWorldConnectionPoints(bridgePin2G).find(
+      (p) => p.point.kind === 'pin_male' && p.worldPos.y > 1.7
+    )!;
+
+    // Strict 0M tolerance must refuse to deform the model
+    const strictRes = solveConnectWithDOF(
+      groupedParts,
+      lBeamG,
+      lHole6,
+      bridgePin2G,
+      pinTop,
+      undefined,
+      new Set(['s1_beam']),
+      0
+    );
+    expect(strictRes).not.toBeNull();
+    expect(strictRes!.ok).toBe(false);
+    expect(strictRes!.transforms.size).toBe(0);
+
+    // Grouped subassemblies with 0.05M tolerance flex cleanly at inter-subassembly joints while keeping each group rigid
+    const tolGroupedRes = solveConnectWithDOF(
+      groupedParts,
+      lBeamG,
+      lHole6,
+      bridgePin2G,
+      pinTop,
+      undefined,
+      new Set(['s1_beam']),
+      0.05
+    );
+    expect(tolGroupedRes).not.toBeNull();
+    expect(tolGroupedRes!.ok).toBe(true);
+    expect(tolGroupedRes!.usedTolerance).toBe(true);
+    expect(tolGroupedRes!.goalResidual!).toBeLessThan(0.02);
+    expect(tolGroupedRes!.mateResidual!).toBeLessThanOrEqual(0.065);
+    expect(tolGroupedRes!.transforms.get('s1_beam')).toBeUndefined();
+    expect(tolGroupedRes!.transforms.get('lBeam')).toBeUndefined();
+
+    // Ungrouped subassemblies with 0.10M tolerance also align cleanly via keep_goals_separated
+    const ungroupedParts = buildThreeSubassemblyL3x5Loop(false);
+    const lBeamU = ungroupedParts.find((p) => p.id === 'lBeam')!;
+    const bridgePin2U = ungroupedParts.find((p) => p.id === 'bridgePin2')!;
+    const lHole6U = getWorldConnectionPoints(lBeamU).find(
+      (p) => p.point.id.startsWith('pin_hole-6')
+    )!;
+    const pinTopU = getWorldConnectionPoints(bridgePin2U).find(
+      (p) => p.point.kind === 'pin_male' && p.worldPos.y > 1.7
+    )!;
+
+    const tolUngroupedRes = solveConnectWithDOF(
+      ungroupedParts,
+      lBeamU,
+      lHole6U,
+      bridgePin2U,
+      pinTopU,
+      undefined,
+      new Set(['s1_beam']),
+      0.1
+    );
+    expect(tolUngroupedRes).not.toBeNull();
+    expect(tolUngroupedRes!.ok).toBe(true);
+    expect(tolUngroupedRes!.usedTolerance).toBe(true);
+    expect(tolUngroupedRes!.goalResidual!).toBeLessThan(0.02);
+    expect(tolUngroupedRes!.mateResidual!).toBeLessThanOrEqual(0.115);
+  });
+
+  it('detects and simultaneously aligns multiple near-miss points across subassemblies via solveSubassemblyAlignment', () => {
+    const parts = buildThreeSubassemblyL3x5Loop(true);
+    const nearMisses = findMisalignedConnectors(parts);
+
+    const bridgeItems = nearMisses.filter(
+      (m) =>
+        (m.partAId === 'bridgePin1' || m.partAId === 'bridgePin2') &&
+        m.partBId === 'lBeam'
+    );
+    expect(bridgeItems.length).toBe(2);
+
+    const res = solveSubassemblyAlignment({
+      parts,
+      misalignedItems: bridgeItems,
+      extraAnchoredIds: new Set(['s1_beam']),
+      jointTolerance: 0.05,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.alignedCount).toBe(2);
+    expect(res.usedTolerance).toBe(true);
+    expect(res.goalResidual).toBeLessThan(0.02);
+    expect(res.mateResidual).toBeLessThanOrEqual(0.065);
+    expect(res.transforms.get('s1_beam')).toBeUndefined();
+    expect(res.transforms.get('bridgePin1')).toBeDefined();
+    expect(res.transforms.get('bridgePin2')).toBeDefined();
   });
 });

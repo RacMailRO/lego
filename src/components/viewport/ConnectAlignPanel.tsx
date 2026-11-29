@@ -5,8 +5,11 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   Compass,
+  Eye,
+  Layers,
   Lock,
   Move,
+  RefreshCw,
   RotateCcw,
   Ruler,
   Sliders,
@@ -30,10 +33,22 @@ import {
   solveRelativeConstraint,
   type AxisChoice,
 } from '../../simulation/relativeConstraintSolver';
+import {
+  detectSceneMatesCached,
+  findMisalignedConnectors,
+  type MisalignedConnector,
+} from '../../simulation/sceneMates';
+import { solveSubassemblyAlignment } from '../../snap/dofConnectSolver';
 import type { PartInstance } from '../../core/types';
 
-type PanelTab = 'dof' | 'constraint';
+type PanelTab = 'dof' | 'constraint' | 'subassembly';
 type ConstraintKind = 'angle' | 'distance' | 'coaxial';
+
+const TOLERANCE_PRESETS = [0, 0.05, 0.1, 0.15, 0.25] as const;
+
+function nearMissKey(item: MisalignedConnector): string {
+  return `${item.partAId}|${item.connectorAId}|${item.partBId}|${item.connectorBId}`;
+}
 
 function partLabel(part: PartInstance | undefined): string {
   if (!part) return '—';
@@ -46,7 +61,12 @@ export const ConnectAlignPanel: React.FC = () => {
   const selectedIds = useStudioStore((s) => s.selectedIds);
   const alignPinnedIds = useStudioStore((s) => s.alignPinnedIds);
   const connectGizmoMode = useStudioStore((s) => s.connectGizmoMode);
+  const connectJointTolerance = useStudioStore((s) => s.connectJointTolerance);
+  const connectFeedback = useStudioStore((s) => s.connectFeedback);
   const setConnectGizmoMode = useStudioStore((s) => s.setConnectGizmoMode);
+  const setConnectJointTolerance = useStudioStore((s) => s.setConnectJointTolerance);
+  const setConnectFeedback = useStudioStore((s) => s.setConnectFeedback);
+  const setInspectedIssue = useStudioStore((s) => s.setInspectedIssue);
   const toggleAlignPin = useStudioStore((s) => s.toggleAlignPin);
   const removeAlignPin = useStudioStore((s) => s.removeAlignPin);
   const clearAlignPins = useStudioStore((s) => s.clearAlignPins);
@@ -56,6 +76,10 @@ export const ConnectAlignPanel: React.FC = () => {
   const markDirty = useStudioStore((s) => s.markDirty);
 
   const [tab, setTab] = useState<PanelTab>('dof');
+  const [subScope, setSubScope] = useState<'all' | 'selection'>('all');
+  const [searchRadius, setSearchRadius] = useState<number>(0.65);
+  const [subScanTick, setSubScanTick] = useState(0);
+  const [excludedNearKeys, setExcludedNearKeys] = useState<Set<string>>(() => new Set());
 
   // ── Fixed / Pinned parts ──────────────────────────────────────────────────────────────
   const extraAnchoredSet = useMemo(() => new Set(alignPinnedIds), [alignPinnedIds]);
@@ -292,6 +316,106 @@ export const ConnectAlignPanel: React.FC = () => {
     ? Number(currentModeValue.toFixed(2))
     : Math.round((currentModeValue * 180) / Math.PI);
 
+  // ── Subassembly Near-Miss Scanner & Multi-Point Align ─────────────────────────────────
+  const allNearMisses = useMemo(() => {
+    void subScanTick;
+    if (tab !== 'subassembly' || parts.length < 2) return [];
+    const { mates } = detectSceneMatesCached(parts);
+    return findMisalignedConnectors(parts, mates, searchRadius);
+  }, [tab, parts, searchRadius, subScanTick]);
+
+  const selectionNearMissCount = useMemo(() => {
+    if (selectedIds.length === 0) return 0;
+    const selSet = new Set(selectedIds);
+    return allNearMisses.filter((m) => selSet.has(m.partAId) || selSet.has(m.partBId)).length;
+  }, [allNearMisses, selectedIds]);
+
+  const visibleNearMisses = useMemo(() => {
+    if (subScope === 'all') return allNearMisses;
+    if (selectedIds.length === 0) return [];
+    const selSet = new Set(selectedIds);
+    return allNearMisses.filter((m) => selSet.has(m.partAId) || selSet.has(m.partBId));
+  }, [allNearMisses, subScope, selectedIds]);
+
+  const checkedNearMisses = useMemo(
+    () => visibleNearMisses.filter((m) => !excludedNearKeys.has(nearMissKey(m))),
+    [visibleNearMisses, excludedNearKeys]
+  );
+
+  const toggleNearMissKey = useCallback((key: string) => {
+    setExcludedNearKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const selectAllVisibleNearMisses = useCallback(() => {
+    setExcludedNearKeys((prev) => {
+      const next = new Set(prev);
+      for (const item of visibleNearMisses) {
+        next.delete(nearMissKey(item));
+      }
+      return next;
+    });
+  }, [visibleNearMisses]);
+
+  const selectNoneVisibleNearMisses = useCallback(() => {
+    setExcludedNearKeys((prev) => {
+      const next = new Set(prev);
+      for (const item of visibleNearMisses) {
+        next.add(nearMissKey(item));
+      }
+      return next;
+    });
+  }, [visibleNearMisses]);
+
+  const runSubassemblyAlignment = useCallback(
+    (items: MisalignedConnector[]) => {
+      if (items.length === 0) return;
+      if (anyDisplaced) bakeAndReanalyze();
+      const res = solveSubassemblyAlignment({
+        parts,
+        misalignedItems: items,
+        extraAnchoredIds: extraAnchoredSet,
+        jointTolerance: connectJointTolerance,
+      });
+      if (!res.ok) {
+        setConnectFeedback({
+          ok: false,
+          message: res.reason ?? 'Nu s-au putut alinia punctele selectate.',
+        });
+        return;
+      }
+      applySolvedConnectTransforms(res.transforms);
+      setInspectedIssue(null);
+      setSubScanTick((t) => t + 1);
+      setConnectFeedback({
+        ok: true,
+        message: res.usedTolerance
+          ? `Aliniate ${res.alignedCount} puncte cu toleranță ±${connectJointTolerance.toFixed(2)} M (${res.movedPartCount} piese mutate, deviație max. ${res.mateResidual.toFixed(3)} M).`
+          : `Aliniate ${res.alignedCount} puncte exact (${res.movedPartCount} piese mutate).`,
+      });
+      setTimeout(rebuildDofSnapshot, 0);
+    },
+    [
+      anyDisplaced,
+      bakeAndReanalyze,
+      parts,
+      extraAnchoredSet,
+      connectJointTolerance,
+      setConnectFeedback,
+      applySolvedConnectTransforms,
+      setInspectedIssue,
+      rebuildDofSnapshot,
+    ]
+  );
+
+  const handleAlignSubassemblies = useCallback(() => {
+    runSubassemblyAlignment(checkedNearMisses);
+  }, [runSubassemblyAlignment, checkedNearMisses]);
+
   return (
     <div className="border-t border-neutral-800 flex flex-col max-h-[52vh] bg-[#15181d] text-xs text-neutral-200 overflow-hidden shrink-0">
       {/* Header */}
@@ -393,6 +517,73 @@ export const ConnectAlignPanel: React.FC = () => {
         )}
       </div>
 
+      {/* Joint Tolerance Bar */}
+      <div className="px-3 py-1.5 border-b border-neutral-800/80 bg-[#13161b]/60 space-y-1">
+        <div className="flex items-center justify-between gap-1">
+          <span
+            className="text-[10px] text-neutral-400 font-medium"
+            title="Se încearcă mereu alinierea strictă (0 M); toleranța se folosește doar când subansamblele sunt supraconstrânse"
+          >
+            Toleranță joc:
+          </span>
+          <span className="text-[10px] font-mono text-sky-300">
+            ±{connectJointTolerance.toFixed(2)} M
+          </span>
+        </div>
+        <div className="grid grid-cols-5 gap-1">
+          {TOLERANCE_PRESETS.map((tol) => {
+            const active = Math.abs(connectJointTolerance - tol) < 0.005;
+            return (
+              <button
+                key={tol}
+                type="button"
+                onClick={() => setConnectJointTolerance(tol)}
+                className={`py-0.5 rounded text-[10px] font-mono transition ${
+                  active
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                }`}
+                title={
+                  tol === 0
+                    ? 'Strict (0 joc permis pe îmbinările existente)'
+                    : `Permite până la ±${tol.toFixed(2)} M joc pe îmbinări pentru închidere bucle`
+                }
+              >
+                {tol === 0 ? '0M' : tol.toFixed(2)}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Connect / Align Feedback Banner */}
+      {connectFeedback && (
+        <div
+          className={`px-2.5 py-1.5 border-b text-[10px] flex items-start justify-between gap-1.5 ${
+            connectFeedback.ok
+              ? 'bg-emerald-950/50 border-emerald-700/50 text-emerald-200'
+              : 'bg-amber-950/50 border-amber-700/50 text-amber-200'
+          }`}
+        >
+          <div className="flex items-start gap-1.5 min-w-0">
+            {connectFeedback.ok ? (
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400 mt-0.5" />
+            )}
+            <span className="leading-snug">{connectFeedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setConnectFeedback(null)}
+            className="text-neutral-400 hover:text-white shrink-0"
+            title="Ascunde mesajul"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
       {/* Constrained 3D Gizmo Switcher */}
       <div className="px-3 py-1.5 border-b border-neutral-800/80 bg-[#14171d] space-y-1">
         <div className="grid grid-cols-3 gap-1">
@@ -434,11 +625,11 @@ export const ConnectAlignPanel: React.FC = () => {
       </div>
 
       {/* Mode Tabs */}
-      <div className="grid grid-cols-2 border-b border-neutral-800 bg-[#171a21]">
+      <div className="grid grid-cols-3 border-b border-neutral-800 bg-[#171a21]">
         <button
           type="button"
           onClick={() => setTab('dof')}
-          className={`py-1.5 text-[11px] font-medium flex items-center justify-center gap-1.5 border-b-2 transition ${
+          className={`py-1.5 text-[10px] font-medium flex items-center justify-center gap-1 border-b-2 transition ${
             tab === 'dof'
               ? 'border-sky-400 text-sky-300 bg-sky-950/20'
               : 'border-transparent text-neutral-400 hover:text-neutral-200'
@@ -453,14 +644,31 @@ export const ConnectAlignPanel: React.FC = () => {
             if (anyDisplaced) bakeAndReanalyze();
             setTab('constraint');
           }}
-          className={`py-1.5 text-[11px] font-medium flex items-center justify-center gap-1.5 border-b-2 transition ${
+          className={`py-1.5 text-[10px] font-medium flex items-center justify-center gap-1 border-b-2 transition ${
             tab === 'constraint'
               ? 'border-sky-400 text-sky-300 bg-sky-950/20'
               : 'border-transparent text-neutral-400 hover:text-neutral-200'
           }`}
         >
           <Compass className="w-3 h-3" />
-          Restricții 2 Piese
+          2 Piese
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (anyDisplaced) bakeAndReanalyze();
+            setTab('subassembly');
+            setSubScope(selectedIds.length > 0 ? 'selection' : 'all');
+            setSubScanTick((t) => t + 1);
+          }}
+          className={`py-1.5 text-[10px] font-medium flex items-center justify-center gap-1 border-b-2 transition ${
+            tab === 'subassembly'
+              ? 'border-sky-400 text-sky-300 bg-sky-950/20'
+              : 'border-transparent text-neutral-400 hover:text-neutral-200'
+          }`}
+        >
+          <Layers className="w-3 h-3" />
+          Subansamble
         </button>
       </div>
 
@@ -602,7 +810,7 @@ export const ConnectAlignPanel: React.FC = () => {
               </>
             )}
           </>
-        ) : (
+        ) : tab === 'constraint' ? (
           /* Tab 2: Relative 2-Part Constraints */
           <div className="space-y-2.5">
             {/* Part A & Part B Picker */}
@@ -817,6 +1025,159 @@ export const ConnectAlignPanel: React.FC = () => {
                 <span>{constraintFeedback.message}</span>
               </div>
             )}
+          </div>
+        ) : (
+          /* Tab 3: Subassembly alignment */
+          <div className="space-y-2">
+            {/* Scope + Radius Controls */}
+            <div className="flex items-center justify-between gap-1">
+              <div className="grid grid-cols-2 gap-1 flex-1">
+                <button
+                  type="button"
+                  onClick={() => setSubScope('all')}
+                  className={`py-1 px-1 rounded text-[10px] font-medium transition ${
+                    subScope === 'all'
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                  }`}
+                >
+                  Tot modelul ({allNearMisses.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubScope('selection')}
+                  className={`py-1 px-1 rounded text-[10px] font-medium transition ${
+                    subScope === 'selection'
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                  }`}
+                >
+                  Doar selecția ({selectionNearMissCount})
+                </button>
+              </div>
+              <select
+                value={searchRadius}
+                onChange={(e) => setSearchRadius(Number(e.target.value))}
+                className="bg-[#111318] border border-neutral-700 rounded px-1.5 py-1 text-[10px] text-neutral-200 focus:outline-none focus:border-sky-500"
+                title="Raza maximă de căutare pentru puncte nealiniate"
+              >
+                <option value={0.45}>0.45 M</option>
+                <option value={0.65}>0.65 M</option>
+                <option value={0.9}>0.90 M</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setSubScanTick((t) => t + 1)}
+                className="p-1 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300"
+                title="Rescanează punctele nealiniate"
+              >
+                <RefreshCw className="w-3 h-3" />
+              </button>
+            </div>
+
+            {subScope === 'selection' && selectedIds.length === 0 ? (
+              <div className="text-[10px] text-neutral-400 bg-neutral-900/60 border border-neutral-800 rounded p-2">
+                Selectează una sau mai multe piese (sau apasă <kbd className="px-1 bg-neutral-800 rounded">L</kbd> pt. subansamblu), ori comută pe{' '}
+                <strong className="text-neutral-200">Tot modelul</strong>.
+              </div>
+            ) : visibleNearMisses.length === 0 ? (
+              <div className="text-[10px] text-emerald-400 bg-neutral-900/60 border border-neutral-800 rounded p-2 text-center">
+                Niciun punct nealiniat detectat în raza {searchRadius.toFixed(2)} M.
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between text-[10px] text-neutral-400 px-0.5">
+                  <span>
+                    Bifate: <strong className="text-neutral-200">{checkedNearMisses.length}</strong>/{visibleNearMisses.length}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={selectAllVisibleNearMisses}
+                      className="px-1.5 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 transition"
+                    >
+                      Toate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={selectNoneVisibleNearMisses}
+                      className="px-1.5 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 transition"
+                    >
+                      Niciuna
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-1 max-h-40 overflow-y-auto pr-0.5">
+                  {visibleNearMisses.map((item) => {
+                    const key = nearMissKey(item);
+                    const checked = !excludedNearKeys.has(key);
+                    return (
+                      <div
+                        key={key}
+                        className="flex items-start gap-1.5 p-1.5 rounded bg-[#1a1e24] border border-neutral-800 text-[10px]"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleNearMissKey(key)}
+                          className="mt-0.5 accent-sky-500 cursor-pointer shrink-0"
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="text-orange-300 truncate">
+                            {partLabel(partMap.get(item.partAId))}
+                          </div>
+                          <div className="text-neutral-300 truncate">
+                            ↔ {partLabel(partMap.get(item.partBId))}
+                          </div>
+                          <div className="text-[9px] text-amber-400/90">
+                            {item.jointKind} • {item.distance.toFixed(2)} M
+                            {item.angleDeg && item.angleDeg > 0.5
+                              ? ` • ${item.angleDeg.toFixed(1)}°`
+                              : ''}
+                          </div>
+                        </div>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => runSubassemblyAlignment([item])}
+                            className="px-1.5 py-0.5 rounded bg-sky-600/80 hover:bg-sky-500 text-white text-[9px] font-medium transition"
+                            title="Aliniază doar acest punct"
+                          >
+                            Aliniază
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setInspectedIssue({
+                                movingIds: [item.partAId],
+                                obstacleIds: [item.partBId],
+                              })
+                            }
+                            className="p-0.5 rounded hover:bg-neutral-700 text-neutral-400 hover:text-white"
+                            title="Evidențiază X-Ray în 3D"
+                          >
+                            <Eye className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            <button
+              type="button"
+              disabled={checkedNearMisses.length === 0}
+              onClick={handleAlignSubassemblies}
+              className="w-full py-1.5 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-[11px] font-semibold transition"
+            >
+              Aliniază punctele ({checkedNearMisses.length})
+            </button>
+
+            <div className="text-[10px] text-neutral-500 leading-snug">
+              Tip: Nu e nevoie să grupezi manual piesele — îmbinările existente mențin subansamblele rigide automat (DOF). Fixează doar o piesă de bază dacă vrei să rămână imobilă.
+            </div>
           </div>
         )}
       </div>

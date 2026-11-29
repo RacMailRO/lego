@@ -4,12 +4,18 @@ import { getPreviewModeLimits, useStudioStore } from '../../store/useStudioStore
 import { type MechanismAnalysis } from '../../simulation/mechanismGraph';
 import { getAssemblyModes } from '../../simulation/kinematicSolver';
 import { getPartDefinition } from '../../parts/library';
+import { getPartLocalConnectors } from '../../simulation/sceneMates';
+import { isRotaryMotorPart } from '../../simulation/sceneMobility';
 
 interface MechanismMapPanelProps {
   analysis: MechanismAnalysis;
+  expanded?: boolean;
 }
 
-export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }) => {
+export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({
+  analysis,
+  expanded = false,
+}) => {
   const parts = useStudioStore((s) => s.parts);
   const previewSession = useStudioStore((s) => s.previewSession);
   const isolatedAssemblyId = useStudioStore((s) => s.isolatedAssemblyId);
@@ -20,17 +26,21 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
   const motorPlaying = useStudioStore((s) => s.motorPlaying);
   const motorRpm = useStudioStore((s) => s.motorRpm);
   const gearboxSlideX = useStudioStore((s) => s.gearboxSlideX);
+  const gearboxSelectorStates = useStudioStore((s) => s.gearboxSelectorStates);
   const setMotorPlaying = useStudioStore((s) => s.setMotorPlaying);
   const setMotorRpm = useStudioStore((s) => s.setMotorRpm);
   const setGearboxSlideX = useStudioStore((s) => s.setGearboxSlideX);
+  const setGearboxSelectorState = useStudioStore((s) => s.setGearboxSelectorState);
+  const commitGearboxSelectorFromMode = useStudioStore((s) => s.commitGearboxSelectorFromMode);
   const autoResolveOverlaps = useStudioStore((s) => s.autoResolveOverlaps);
   const previewCollisionDebug = useStudioStore((s) => s.previewCollisionDebug);
   const collisionCount = useStudioStore((s) => s.previewCollisionCount);
   const restOverlapCount = previewSession?.collisionContext.restOverlaps.size ?? 0;
 
+  const restParts = previewSession?.restParts ?? parts;
   const collisionDebugNames = useMemo(() => {
     if (!previewCollisionDebug) return null;
-    const partMap = new Map(parts.map((p) => [p.id, p]));
+    const partMap = new Map(restParts.map((p) => [p.id, p]));
     const labelFor = (id: string) => {
       const p = partMap.get(id);
       if (!p) return id;
@@ -39,18 +49,16 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
     const moving = Array.from(new Set(previewCollisionDebug.movingIds.map(labelFor)));
     const obstacle = Array.from(new Set(previewCollisionDebug.obstacleIds.map(labelFor)));
     return { moving, obstacle };
-  }, [previewCollisionDebug, parts]);
+  }, [previewCollisionDebug, restParts]);
 
   const hasMotor = useMemo(
-    () =>
-      parts.some(
-        (p) => getPartDefinition(p.partId)?.category === 'Motors' || p.mechanical?.rpm !== undefined
-      ),
-    [parts]
+    () => restParts.some((p) => isRotaryMotorPart(p, getPartLocalConnectors(p))),
+    [restParts]
   );
   const hasGearboxSlide = Boolean(
     previewSession && Object.keys(previewSession.gearboxBaseX).length > 0
   );
+  const gearboxSelectors = previewSession?.baseGearboxSelectors ?? analysis.gearboxSelectors ?? [];
   const gearboxStageLabel = useMemo(() => {
     const mode = analysis.assemblies
       .flatMap(getAssemblyModes)
@@ -78,8 +86,16 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
     return getPreviewModeLimits(previewSession, activeMode.id);
   }, [previewSession, activeMode]);
 
-  const minDeg = modeLimits?.boundedNeg ? Math.ceil((modeLimits.minRad * 180) / Math.PI) : -180;
-  const maxDeg = modeLimits?.boundedPos ? Math.floor((modeLimits.maxRad * 180) / Math.PI) : 180;
+  const minDeg = modeLimits
+    ? modeLimits.boundedNeg
+      ? Math.ceil((modeLimits.minRad * 180) / Math.PI)
+      : Math.round((modeLimits.minRad * 180) / Math.PI)
+    : -180;
+  const maxDeg = modeLimits
+    ? modeLimits.boundedPos
+      ? Math.floor((modeLimits.maxRad * 180) / Math.PI)
+      : Math.round((modeLimits.maxRad * 180) / Math.PI)
+    : 180;
 
   const valueDeg = activeMode ? Math.round(((modeValues[activeMode.id] ?? 0) * 180) / Math.PI) : 0;
   const anyDisplaced = Object.values(modeValues).some((v) => v !== 0);
@@ -98,12 +114,15 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
     const startTime = performance.now();
     const mid = (lowDeg + highDeg) * 0.5;
     const amp = span * 0.5;
-    const timer = setInterval(() => {
+    let rafId = 0;
+    const tick = () => {
       const elapsedSec = (performance.now() - startTime) / 1000;
       const deg = mid + amp * Math.sin(elapsedSec * 1.6);
       setPreviewModeValue(activeMode.id, (deg * Math.PI) / 180);
-    }, 30);
-    return () => clearInterval(timer);
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
   }, [
     autoOscillating,
     activeMode,
@@ -115,7 +134,11 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
   ]);
 
   return (
-    <div className="border-t border-neutral-800 flex flex-col max-h-[45vh] bg-[#15181d] text-xs text-neutral-200 overflow-hidden shrink-0">
+    <div
+      className={`border-t border-neutral-800 flex flex-col ${
+        expanded ? 'max-h-[58dvh]' : 'max-h-[45vh]'
+      } bg-[#15181d] text-xs text-neutral-200 overflow-hidden shrink-0`}
+    >
       <div className="px-3 py-2 border-b border-neutral-800 flex items-center justify-between bg-[#1b1f26]">
         <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
           <Cog className="w-3.5 h-3.5" />
@@ -182,7 +205,7 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
       )}
 
       {/* Motor & Gearbox Controls */}
-      {(hasMotor || hasGearboxSlide) && (
+      {(hasMotor || hasGearboxSlide || gearboxSelectors.length > 0) && (
         <div className="px-3 py-2 border-b border-amber-500/30 bg-amber-950/20 space-y-2">
           {hasMotor && (
             <div className="space-y-1">
@@ -269,6 +292,63 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
               </div>
             </div>
           )}
+
+          {gearboxSelectors.map((sel) => {
+            const st = gearboxSelectorStates[sel.id] ?? 0;
+            const statusLabel =
+              st === -1 ? (sel.negLabel ?? 'Cuplat (-)') : st === 1 ? (sel.posLabel ?? 'Cuplat (+)') : 'Neutru';
+            const cols = 1 + (sel.negGearPartId ? 1 : 0) + (sel.posGearPartId ? 1 : 0);
+            const gridColsClass = cols === 3 ? 'grid-cols-3' : 'grid-cols-2';
+            return (
+              <div key={sel.id} className="space-y-1 pt-1 border-t border-amber-500/20 first:border-t-0 first:pt-0">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-neutral-300 font-medium">{sel.label}</span>
+                  <span className="text-emerald-300 font-semibold truncate">{statusLabel}</span>
+                </div>
+                <div className={`grid ${gridColsClass} gap-1`}>
+                  {sel.negGearPartId && (
+                    <button
+                      type="button"
+                      onClick={() => setGearboxSelectorState(sel.id, -1)}
+                      className={`py-0.5 px-1 rounded text-[10px] font-medium truncate transition ${
+                        st === -1
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                      }`}
+                      title={sel.negLabel ?? 'Cuplat (-)'}
+                    >
+                      {sel.negLabel ?? 'Cuplat (-)'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setGearboxSelectorState(sel.id, 0)}
+                    className={`py-0.5 px-1 rounded text-[10px] font-medium transition ${
+                      st === 0
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                    }`}
+                  >
+                    Neutru
+                  </button>
+                  {sel.posGearPartId && (
+                    <button
+                      type="button"
+                      onClick={() => setGearboxSelectorState(sel.id, 1)}
+                      className={`py-0.5 px-1 rounded text-[10px] font-medium truncate transition ${
+                        st === 1
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                      }`}
+                      title={sel.posLabel ?? 'Cuplat (+)'}
+                    >
+                      {sel.posLabel ?? 'Cuplat (+)'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -344,6 +424,8 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({ analysis }
               step={1}
               value={Math.max(minDeg, Math.min(maxDeg, valueDeg))}
               onChange={(e) => setPreviewModeValue(activeMode.id, (Number(e.target.value) * Math.PI) / 180)}
+              onPointerUp={() => commitGearboxSelectorFromMode(activeMode.id)}
+              onTouchEnd={() => commitGearboxSelectorFromMode(activeMode.id)}
               className="w-full accent-emerald-400 cursor-pointer"
             />
             <div className="text-[10px] text-neutral-400">

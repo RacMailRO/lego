@@ -25,6 +25,7 @@ const JOINT_KIND_PAIR: Record<string, Record<string, JointType>> = {
   axle_shaft: { pin_hole: 'cylindrical', axle_bore: 'prismatic' },
   ball_stud: { ball_socket: 'spherical' },
   slider: { slider_bore: 'prismatic' },
+  clutch_male: { clutch_female: 'prismatic' },
 };
 
 const PARAMETRIC_KINDS = new Set<string>([
@@ -216,18 +217,35 @@ export interface MisalignedConnector {
   jointKind: JointType;
   /** Positional offset in studs needed to align connectorA into connectorB. */
   distance: number;
+  /** Angular misalignment in degrees (for axial/pin connectors). */
+  angleDeg?: number;
   /** Translation vector to move `partA` so the pair aligns coaxially and engages. */
   deltaA: Vec3;
 }
 
+const MALE_CONNECTOR_KINDS = new Set(['pin_male', 'axle_shaft', 'ball_stud', 'slider', 'clutch_male']);
+const FEMALE_CONNECTOR_KINDS = new Set(['pin_hole', 'axle_bore', 'ball_socket', 'slider_bore', 'clutch_female']);
+
+function sampleConnectorGridPoints(c: WorldConnector): Vec3[] {
+  const half = c.connector.length * 0.5;
+  const steps = Math.max(1, Math.ceil(c.connector.length / 0.5));
+  const pts: Vec3[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const s = -half + (2 * half * i) / steps;
+    pts.push([c.o[0] + c.a[0] * s, c.o[1] + c.a[1] * s, c.o[2] + c.a[2] * s]);
+  }
+  return pts;
+}
+
 /**
  * Finds nearby unmated compatible connectors whose axes are nearly parallel (<= ~20 deg)
- * and whose centers are within `0.04..0.65` studs of aligning, so overlap diagnostics can
- * report exact misaligned connectors and snap parts without brute-force box stepping.
+ * and whose centers are within `maxDistance` studs (default `0.65`) of aligning, so overlap
+ * diagnostics and subassembly alignment can detect exact misaligned connectors in O(N).
  */
 export function findMisalignedConnectors(
   parts: PartInstance[],
-  mates?: Mate[]
+  mates?: Mate[],
+  maxDistance = 0.65
 ): MisalignedConnector[] {
   const activeMates = mates ?? detectSceneMatesCached(parts).mates;
   const matedConnPairs = new Set<string>();
@@ -238,114 +256,150 @@ export function findMisalignedConnectors(
     matedConnPairs.add(`${m.partBId}/${m.connectorBId}|${m.partAId}/${m.connectorAId}`);
   }
 
-  const worldByPart = parts.map((p) => ({
-    part: p,
-    connectors: toWorldConnectors(toMatePart(p)),
-  }));
-  const results: MisalignedConnector[] = [];
-
-  for (let i = 0; i < worldByPart.length; i++) {
-    const aEntry = worldByPart[i];
-    if (aEntry.connectors.length === 0) continue;
-    for (let j = i + 1; j < worldByPart.length; j++) {
-      const bEntry = worldByPart[j];
-      if (bEntry.connectors.length === 0) continue;
-
-      const pairId =
-        aEntry.part.id < bEntry.part.id
-          ? `${aEntry.part.id}|${bEntry.part.id}`
-          : `${bEntry.part.id}|${aEntry.part.id}`;
-      if (matedPartPairs.has(pairId)) continue;
-
-      const dxP = bEntry.part.position[0] - aEntry.part.position[0];
-      const dyP = bEntry.part.position[1] - aEntry.part.position[1];
-      const dzP = bEntry.part.position[2] - aEntry.part.position[2];
-      if (dxP * dxP + dyP * dyP + dzP * dzP > 144) continue; // > 12 studs center separation
-
-      let best: MisalignedConnector | null = null;
-      for (const cA of aEntry.connectors) {
-        for (const cB of bEntry.connectors) {
-          if (matedConnPairs.has(`${aEntry.part.id}/${cA.connector.id}|${bEntry.part.id}/${cB.connector.id}`)) {
-            continue;
-          }
-          const jointAB = JOINT_KIND_PAIR[cA.connector.kind]?.[cB.connector.kind];
-          const jointBA = JOINT_KIND_PAIR[cB.connector.kind]?.[cA.connector.kind];
-          const joint = jointAB ?? jointBA;
-          if (!joint) continue;
-
-          const male = jointAB ? cA : cB;
-          const female = jointAB ? cB : cA;
-          const delta: Vec3 = [
-            cB.o[0] - cA.o[0],
-            cB.o[1] - cA.o[1],
-            cB.o[2] - cA.o[2],
-          ];
-
-          if (joint === 'spherical') {
-            const dist = Math.hypot(delta[0], delta[1], delta[2]);
-            if (dist <= MATE_TOLERANCE.ballDistance || dist > 0.65) continue;
-            if (!best || dist < best.distance) {
-              best = {
-                partAId: aEntry.part.id,
-                partBId: bEntry.part.id,
-                connectorAId: cA.connector.id,
-                connectorBId: cB.connector.id,
-                jointKind: joint,
-                distance: dist,
-                deltaA: delta,
-              };
-            }
-            continue;
-          }
-
-          const cosA = cA.a[0] * cB.a[0] + cA.a[1] * cB.a[1] + cA.a[2] * cB.a[2];
-          if (Math.abs(cosA) < 0.94) continue;
-
-          const w: Vec3 = [male.o[0] - female.o[0], male.o[1] - female.o[1], male.o[2] - female.o[2]];
-          const t = w[0] * female.a[0] + w[1] * female.a[1] + w[2] * female.a[2];
-          const rx = w[0] - female.a[0] * t;
-          const ry = w[1] - female.a[1] * t;
-          const rz = w[2] - female.a[2] * t;
-          const radialDist = Math.hypot(rx, ry, rz);
-
-          const halfM = male.connector.length * 0.5;
-          const halfF = female.connector.length * 0.5;
-          const lo = Math.max(t - halfM, -halfF);
-          const hi = Math.min(t + halfM, halfF);
-          const overlap = hi - lo;
-          const axialNeed = overlap < MATE_TOLERANCE.minOverlap ? MATE_TOLERANCE.minOverlap - overlap : 0;
-          const axialSign = t >= 0 ? -1 : 1;
-
-          // Sign of shift moving male onto female, converted to moving partA toward partB
-          const shiftMale: Vec3 = [
-            -rx + female.a[0] * (axialNeed * axialSign),
-            -ry + female.a[1] * (axialNeed * axialSign),
-            -rz + female.a[2] * (axialNeed * axialSign),
-          ];
-          const deltaA: Vec3 = jointAB
-            ? shiftMale
-            : [-shiftMale[0], -shiftMale[1], -shiftMale[2]];
-          const dist = Math.hypot(deltaA[0], deltaA[1], deltaA[2]);
-          if (radialDist <= MATE_TOLERANCE.axisDistance && axialNeed === 0) continue;
-          if (dist < 0.04 || dist > 0.65) continue;
-
-          if (!best || dist < best.distance) {
-            best = {
-              partAId: aEntry.part.id,
-              partBId: bEntry.part.id,
-              connectorAId: cA.connector.id,
-              connectorBId: cB.connector.id,
-              jointKind: joint,
-              distance: dist,
-              deltaA,
-            };
-          }
-        }
-      }
-      if (best) results.push(best);
+  const males: WorldConnector[] = [];
+  const females: WorldConnector[] = [];
+  for (const p of parts) {
+    for (const wc of toWorldConnectors(toMatePart(p))) {
+      if (MALE_CONNECTOR_KINDS.has(wc.connector.kind)) males.push(wc);
+      else if (FEMALE_CONNECTOR_KINDS.has(wc.connector.kind)) females.push(wc);
     }
   }
 
+  // Spatial grid over female connectors (1-stud cells)
+  const grid = new Map<string, number[]>();
+  females.forEach((f, idx) => {
+    const seen = new Set<string>();
+    for (const pt of sampleConnectorGridPoints(f)) {
+      const key = `${Math.floor(pt[0])},${Math.floor(pt[1])},${Math.floor(pt[2])}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const bucket = grid.get(key);
+      if (bucket) bucket.push(idx);
+      else grid.set(key, [idx]);
+    }
+  });
+
+  const cellRadius = maxDistance <= 0.95 ? 1 : Math.ceil(maxDistance);
+  const bestByPair = new Map<string, MisalignedConnector>();
+
+  for (const male of males) {
+    const candidates = new Set<number>();
+    for (const pt of sampleConnectorGridPoints(male)) {
+      const cx = Math.floor(pt[0]);
+      const cy = Math.floor(pt[1]);
+      const cz = Math.floor(pt[2]);
+      for (let dx = -cellRadius; dx <= cellRadius; dx++) {
+        for (let dy = -cellRadius; dy <= cellRadius; dy++) {
+          for (let dz = -cellRadius; dz <= cellRadius; dz++) {
+            const bucket = grid.get(`${cx + dx},${cy + dy},${cz + dz}`);
+            if (bucket) {
+              for (const idx of bucket) candidates.add(idx);
+            }
+          }
+        }
+      }
+    }
+
+    for (const idx of candidates) {
+      const female = females[idx];
+      if (female.partId === male.partId) continue;
+
+      const pairId =
+        male.partId < female.partId
+          ? `${male.partId}|${female.partId}`
+          : `${female.partId}|${male.partId}`;
+      if (matedPartPairs.has(pairId)) continue;
+      if (
+        matedConnPairs.has(
+          `${male.partId}/${male.connector.id}|${female.partId}/${female.connector.id}`
+        )
+      ) {
+        continue;
+      }
+
+      const joint = JOINT_KIND_PAIR[male.connector.kind]?.[female.connector.kind];
+      if (!joint) continue;
+
+      const delta: Vec3 = [
+        female.o[0] - male.o[0],
+        female.o[1] - male.o[1],
+        female.o[2] - male.o[2],
+      ];
+
+      if (joint === 'spherical') {
+        const dist = Math.hypot(delta[0], delta[1], delta[2]);
+        if (dist <= MATE_TOLERANCE.ballDistance || dist > maxDistance) continue;
+        const prev = bestByPair.get(pairId);
+        if (!prev || dist < prev.distance) {
+          bestByPair.set(pairId, {
+            partAId: male.partId,
+            partBId: female.partId,
+            connectorAId: male.connector.id,
+            connectorBId: female.connector.id,
+            jointKind: joint,
+            distance: dist,
+            deltaA: delta,
+          });
+        }
+        continue;
+      }
+
+      const cosA =
+        male.a[0] * female.a[0] + male.a[1] * female.a[1] + male.a[2] * female.a[2];
+      if (Math.abs(cosA) < 0.94) continue;
+
+      const angleDeg = (Math.acos(Math.min(1, Math.abs(cosA))) * 180) / Math.PI;
+      const angleTooLarge = Math.abs(cosA) < MATE_TOLERANCE.parallelCos;
+
+      const w: Vec3 = [
+        male.o[0] - female.o[0],
+        male.o[1] - female.o[1],
+        male.o[2] - female.o[2],
+      ];
+      const t = w[0] * female.a[0] + w[1] * female.a[1] + w[2] * female.a[2];
+      const rx = w[0] - female.a[0] * t;
+      const ry = w[1] - female.a[1] * t;
+      const rz = w[2] - female.a[2] * t;
+      const radialDist = Math.hypot(rx, ry, rz);
+
+      const halfM = male.connector.length * 0.5;
+      const halfF = female.connector.length * 0.5;
+      const lo = Math.max(t - halfM, -halfF);
+      const hi = Math.min(t + halfM, halfF);
+      const overlap = hi - lo;
+      const axialNeed = overlap < MATE_TOLERANCE.minOverlap ? MATE_TOLERANCE.minOverlap - overlap : 0;
+      const axialSign = t >= 0 ? -1 : 1;
+
+      const deltaA: Vec3 = [
+        -rx + female.a[0] * (axialNeed * axialSign),
+        -ry + female.a[1] * (axialNeed * axialSign),
+        -rz + female.a[2] * (axialNeed * axialSign),
+      ];
+      const dist = Math.hypot(deltaA[0], deltaA[1], deltaA[2]);
+      if (radialDist <= MATE_TOLERANCE.axisDistance && axialNeed === 0 && !angleTooLarge) continue;
+      if ((dist < 0.04 && !angleTooLarge) || dist > maxDistance) continue;
+
+      const prev = bestByPair.get(pairId);
+      if (
+        !prev ||
+        dist < prev.distance ||
+        (Math.abs(dist - prev.distance) < 1e-4 && angleDeg > (prev.angleDeg ?? 0))
+      ) {
+        bestByPair.set(pairId, {
+          partAId: male.partId,
+          partBId: female.partId,
+          connectorAId: male.connector.id,
+          connectorBId: female.connector.id,
+          jointKind: joint,
+          distance: dist,
+          angleDeg,
+          deltaA,
+        });
+      }
+    }
+  }
+
+  const results = Array.from(bestByPair.values());
   results.sort((a, b) => a.distance - b.distance);
   return results;
 }

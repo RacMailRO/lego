@@ -1,6 +1,6 @@
 import type { Connection, PartInstance, Quat, Vec3 } from '../core/types';
 import type { Mate } from './mateDetector';
-import type { MobilityOptions } from './mobility';
+import type { KinematicComponentSpec, MobilityOptions } from './mobility';
 import { analyzeSceneMobility } from './sceneMobility';
 
 export interface AssemblyMember {
@@ -60,6 +60,26 @@ export interface SliderCrank {
   cylinderAxis: Vec3;
 }
 
+export interface GearboxSelectorSpec {
+  id: string;
+  label: string;
+  ringPartId: string;
+  slideAxis: Vec3;
+  shiftDistance: number;
+  negGearPartId?: string;
+  posGearPartId?: string;
+  negLabel?: string;
+  posLabel?: string;
+  catchCluster?: {
+    partIds: string[];
+    pivot: Vec3;
+    axis: Vec3;
+    angleForPosShift: number;
+    modeId?: string;
+    modeAxisSign?: number;
+  };
+}
+
 export interface MechanismAnalysis {
   anchoredIds: Set<string>;
   movableIds: Set<string>;
@@ -69,6 +89,8 @@ export interface MechanismAnalysis {
   mates?: Mate[];
   chainLoops?: ChainLoop[];
   sliderCranks?: SliderCrank[];
+  kinematicComponents?: KinematicComponentSpec[];
+  gearboxSelectors?: GearboxSelectorSpec[];
 }
 
 /** The analysis is a pure function of the parts array, which the store replaces on every change. */

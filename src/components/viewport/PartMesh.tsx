@@ -7,6 +7,11 @@ import { usePartGeometry, usePartPrintedGeometry } from '../../geometry/usePartG
 import { getCleanEdgesGeometry } from '../../geometry/cleanEdgesGeometry';
 import { useStudioStore } from '../../store/useStudioStore';
 
+// Edge outlines are drawn inside the part's mesh, so their hits would bubble to its pointer
+// handlers; three.js lines hit within 1 unit (= 1 stud), which made a selected part grab
+// hover and clicks meant for its neighbours. Outlines are visual only.
+const noRaycast = () => null;
+
 interface PartMeshProps {
   instance: PartInstance;
 }
@@ -68,7 +73,7 @@ export const PartMesh: React.FC<PartMeshProps> = React.memo(({ instance }) => {
   };
 
   return (
-    <group position={instance.position} quaternion={instance.quaternion}>
+    <group position={instance.position} quaternion={instance.quaternion} scale={instance.scale}>
       <mesh
         geometry={geometry}
         castShadow
@@ -101,7 +106,7 @@ export const PartMesh: React.FC<PartMeshProps> = React.memo(({ instance }) => {
           emissiveIntensity={isSelected ? 0.32 : isHovered ? 0.18 : 0}
         />
         {mainEdgesGeometry && (
-          <lineSegments geometry={mainEdgesGeometry}>
+          <lineSegments geometry={mainEdgesGeometry} raycast={noRaycast}>
             <lineBasicMaterial
               color={isSelected ? '#60a5fa' : renderStyle === 'clay' ? '#2c3440' : '#475569'}
               transparent={!isSelected}
@@ -129,7 +134,7 @@ export const PartMesh: React.FC<PartMeshProps> = React.memo(({ instance }) => {
             polygonOffsetUnits={1}
           />
           {printedEdgesGeometry && (
-            <lineSegments geometry={printedEdgesGeometry}>
+            <lineSegments geometry={printedEdgesGeometry} raycast={noRaycast}>
               <lineBasicMaterial color="#60a5fa" />
             </lineSegments>
           )}

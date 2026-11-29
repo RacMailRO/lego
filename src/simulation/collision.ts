@@ -26,6 +26,7 @@ export interface CollisionContext {
   localHalfById: Map<string, THREE.Vector3>;
   localCenterById: Map<string, THREE.Vector3>;
   localSubBoxesById: Map<string, LocalSubBox[]>;
+  localSymmetryAxesById?: Map<string, number>;
   matedPairs: Set<string>;
   restOverlaps: Set<string>;
   restOverlapDepths: Map<string, number>;
@@ -59,6 +60,56 @@ export interface MotionLimits {
 const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
 const geometrySubBoxCache = new WeakMap<THREE.BufferGeometry, LocalSubBox[]>();
+const geometrySymmetryAxesCache = new WeakMap<THREE.BufferGeometry, number>();
+
+/**
+ * Returns a 3-bit mask (bit 0 = local X, bit 1 = local Y, bit 2 = local Z) identifying
+ * geometry axes about which the part has an axisymmetric/circular cross-section.
+ */
+function computeGeometrySymmetryAxes(geom: THREE.BufferGeometry): number {
+  const posAttr = geom.attributes.position;
+  if (!posAttr || posAttr.count === 0) return 0;
+  if (!geom.boundingBox) geom.computeBoundingBox();
+  const bb = geom.boundingBox;
+  if (!bb) return 0;
+
+  const sx = bb.max.x - bb.min.x;
+  const sy = bb.max.y - bb.min.y;
+  const sz = bb.max.z - bb.min.z;
+  const cx = (bb.min.x + bb.max.x) * 0.5;
+  const cy = (bb.min.y + bb.max.y) * 0.5;
+  const cz = (bb.min.z + bb.max.z) * 0.5;
+
+  let maxRxy = 0;
+  let maxRxz = 0;
+  let maxRyz = 0;
+  for (let i = 0; i < posAttr.count; i++) {
+    const dx = posAttr.getX(i) - cx;
+    const dy = posAttr.getY(i) - cy;
+    const dz = posAttr.getZ(i) - cz;
+    const rxy = Math.hypot(dx, dy);
+    const rxz = Math.hypot(dx, dz);
+    const ryz = Math.hypot(dy, dz);
+    if (rxy > maxRxy) maxRxy = rxy;
+    if (rxz > maxRxz) maxRxz = rxz;
+    if (ryz > maxRyz) maxRyz = ryz;
+  }
+
+  let mask = 0;
+  const dYZ = Math.hypot(sy * 0.5, sz * 0.5);
+  if (dYZ > 1e-4 && Math.min(sy, sz) / Math.max(sy, sz) >= 0.9 && maxRyz <= 0.8 * dYZ) {
+    mask |= 1;
+  }
+  const dXZ = Math.hypot(sx * 0.5, sz * 0.5);
+  if (dXZ > 1e-4 && Math.min(sx, sz) / Math.max(sx, sz) >= 0.9 && maxRxz <= 0.8 * dXZ) {
+    mask |= 2;
+  }
+  const dXY = Math.hypot(sx * 0.5, sy * 0.5);
+  if (dXY > 1e-4 && Math.min(sx, sy) / Math.max(sx, sy) >= 0.9 && maxRxy <= 0.8 * dXY) {
+    mask |= 4;
+  }
+  return mask;
+}
 
 /**
  * Decomposes a BufferGeometry into merged occupied voxel boxes in part-local space
@@ -300,6 +351,7 @@ function getPartCollisionShape(part: PartInstance): {
   half: THREE.Vector3;
   center: THREE.Vector3;
   subBoxes: LocalSubBox[];
+  symmetryAxes: number;
 } {
   const def = getPartDefinition(part.partId);
   let sx = def ? def.dimensions[0] : 1;
@@ -307,6 +359,7 @@ function getPartCollisionShape(part: PartInstance): {
   let sz = def ? def.dimensions[2] : 1;
   const center = new THREE.Vector3(0, 0, 0);
   let subBoxes: LocalSubBox[] = [];
+  let symmetryAxes = 0;
 
   if (def?.geometrySpec.kind === 'ldraw') {
     const geom = getCachedLDrawGeometry(def.geometrySpec.ldrawId);
@@ -325,6 +378,27 @@ function getPartCollisionShape(part: PartInstance): {
         geometrySubBoxCache.set(geom, cached);
       }
       subBoxes = cached;
+
+      let cachedSym = geometrySymmetryAxesCache.get(geom);
+      if (cachedSym === undefined) {
+        cachedSym = computeGeometrySymmetryAxes(geom);
+        geometrySymmetryAxesCache.set(geom, cachedSym);
+      }
+      symmetryAxes = cachedSym;
+    }
+  }
+
+  if (part.scale) {
+    const [scx, scy, scz] = part.scale;
+    sx *= scx;
+    sy *= scy;
+    sz *= scz;
+    center.set(center.x * scx, center.y * scy, center.z * scz);
+    if (subBoxes.length > 0) {
+      subBoxes = subBoxes.map((sb) => ({
+        center: [sb.center[0] * scx, sb.center[1] * scy, sb.center[2] * scz],
+        half: [sb.half[0] * scx, sb.half[1] * scy, sb.half[2] * scz],
+      }));
     }
   }
 
@@ -335,7 +409,7 @@ function getPartCollisionShape(part: PartInstance): {
     Math.max(0.06, sy * 0.5 - inset),
     Math.max(0.06, sz * 0.5 - inset)
   );
-  return { half, center, subBoxes };
+  return { half, center, subBoxes, symmetryAxes };
 }
 
 export function createOBB(pos: Vec3, quat: Quat, half: THREE.Vector3, localCenter?: THREE.Vector3): OBB {
@@ -559,10 +633,13 @@ function addTopologyClearancePairs(
   matedPairs: Set<string>,
   restObbs?: Map<string, OBB>
 ): void {
-  // 1. Rod <-> cylinder clearance discovered purely from (cylinder <-freeSlide-> piston <-spherical-> rod)
+  // 1. Rod <-> cylinder clearance discovered purely from (cylinder <-freeSlide-> piston <-spherical-> rod),
+  //    plus internal telescoping actuator clearances between slider/bore and their coaxial bearings/screws.
   const guidesByPiston = new Map<string, string[]>();
+  const freeSlideMates: Mate[] = [];
   for (const m of mates) {
     if (!m.freeSlide || (m.joint !== 'prismatic' && m.joint !== 'cylindrical')) continue;
+    freeSlideMates.push(m);
     (guidesByPiston.get(m.partAId) ?? (guidesByPiston.set(m.partAId, []), guidesByPiston.get(m.partAId)!)).push(
       m.partBId
     );
@@ -577,6 +654,39 @@ function addTopologyClearancePairs(
     }
     for (const cyl of guidesByPiston.get(m.partBId) ?? []) {
       matedPairs.add(pairKey(cyl, m.partAId));
+    }
+  }
+  for (const fs of freeSlideMates) {
+    matedPairs.add(pairKey(fs.partAId, fs.partBId));
+    for (const m of mates) {
+      if (m === fs) continue;
+      if (
+        m.joint !== 'revolute' &&
+        m.joint !== 'cylindrical' &&
+        m.joint !== 'prismatic' &&
+        !(m.joint === 'gear' && m.gear?.kind === 'screw')
+      ) {
+        continue;
+      }
+      const touchesA = m.partAId === fs.partAId || m.partBId === fs.partAId;
+      const touchesB = m.partAId === fs.partBId || m.partBId === fs.partBId;
+      if (!touchesA && !touchesB) continue;
+      const partner = touchesA
+        ? m.partAId === fs.partAId
+          ? m.partBId
+          : m.partAId
+        : m.partAId === fs.partBId
+          ? m.partBId
+          : m.partAId;
+      const d = Math.hypot(
+        m.point[0] - fs.point[0],
+        m.point[1] - fs.point[1],
+        m.point[2] - fs.point[2]
+      );
+      if (d < 8.5) {
+        matedPairs.add(pairKey(fs.partAId, partner));
+        matedPairs.add(pairKey(fs.partBId, partner));
+      }
     }
   }
 
@@ -659,6 +769,85 @@ function addTopologyClearancePairs(
         if (Math.sqrt(radialSq) < 0.25 && Math.abs(axial) < 2.5) {
           matedPairs.add(pairKey(a.partner, b.partner));
         }
+      }
+    }
+  }
+
+  // 1e. Driving-ring dog-clutch clearance: flush adjacent clutch gears and changeover fork in the ring groove.
+  const worldConnsAll = new Map(
+    parts.map((p) => [
+      p.id,
+      toWorldConnectors({
+        id: p.id,
+        position: p.position,
+        quaternion: p.quaternion,
+        connectors: getPartLocalConnectors(p),
+      }),
+    ])
+  );
+  for (const p of parts) {
+    const ringConn = (worldConnsAll.get(p.id) ?? []).find((c) => c.connector.kind === 'clutch_male');
+    if (!ringConn) continue;
+    for (const other of parts) {
+      if (other.id === p.id) continue;
+      const conns = worldConnsAll.get(other.id) ?? [];
+      for (const c of conns) {
+        const dx = c.o[0] - ringConn.o[0];
+        const dy = c.o[1] - ringConn.o[1];
+        const dz = c.o[2] - ringConn.o[2];
+        const axial = dx * ringConn.a[0] + dy * ringConn.a[1] + dz * ringConn.a[2];
+        const radial = Math.hypot(
+          dx - ringConn.a[0] * axial,
+          dy - ringConn.a[1] * axial,
+          dz - ringConn.a[2] * axial
+        );
+        const dotAx = Math.abs(
+          c.a[0] * ringConn.a[0] + c.a[1] * ringConn.a[1] + c.a[2] * ringConn.a[2]
+        );
+        const coaxialAdjacent = dotAx > 0.98 && radial < 0.25 && Math.abs(axial) < 2.3;
+        const perpFork =
+          c.connector.kind === 'axle_bore' &&
+          dotAx < 0.15 &&
+          radial >= 1.0 &&
+          radial <= 3.5 &&
+          Math.abs(axial) < 0.85;
+        if (coaxialAdjacent || perpFork) {
+          matedPairs.add(pairKey(p.id, other.id));
+          break;
+        }
+      }
+    }
+  }
+
+  // 1f. Coaxial gear-hub clearance: a hub/coupler coaxially riding on a spur/bevel gear's shaft
+  //     moves rigidly beside the meshing companion gear without physical teeth contact.
+  const gearAxisOf = (partId: string, connectorId: string): Vec3 | null => {
+    const wc = (worldConnsAll.get(partId) ?? []).find((c) => c.connector.id === connectorId);
+    return wc ? wc.a : null;
+  };
+  for (const gm of mates) {
+    if (gm.joint !== 'gear' || (gm.gear?.kind !== 'parallel' && gm.gear?.kind !== 'perpendicular')) {
+      continue;
+    }
+    const sides: Array<[string, string, string]> = [
+      [gm.partAId, gm.connectorAId, gm.partBId],
+      [gm.partBId, gm.connectorBId, gm.partAId],
+    ];
+    for (const [gearId, connId, otherGearId] of sides) {
+      const gAx = gearAxisOf(gearId, connId);
+      if (!gAx) continue;
+      for (const entry of matesByHost.get(gearId) ?? []) {
+        if (entry.partner === otherGearId) continue;
+        const dAx = Math.abs(
+          entry.axis[0] * gAx[0] + entry.axis[1] * gAx[1] + entry.axis[2] * gAx[2]
+        );
+        if (dAx < 0.98) continue;
+        const d = Math.hypot(
+          entry.point[0] - gm.point[0],
+          entry.point[1] - gm.point[1],
+          entry.point[2] - gm.point[2]
+        );
+        if (d < 2.2) matedPairs.add(pairKey(entry.partner, otherGearId));
       }
     }
   }
@@ -822,6 +1011,7 @@ export function buildCollisionContext(
   const localHalfById = new Map<string, THREE.Vector3>();
   const localCenterById = new Map<string, THREE.Vector3>();
   const localSubBoxesById = new Map<string, LocalSubBox[]>();
+  const localSymmetryAxesById = new Map<string, number>();
   const restObbs = new Map<string, OBB>();
   const restPartById = new Map<string, PartInstance>();
   const spatialGrid = new Map<string, string[]>();
@@ -834,11 +1024,14 @@ export function buildCollisionContext(
   }
 
   for (const p of parts) {
-    const { half, center, subBoxes } = getPartCollisionShape(p);
+    const { half, center, subBoxes, symmetryAxes } = getPartCollisionShape(p);
     localHalfById.set(p.id, half);
     localCenterById.set(p.id, center);
     if (subBoxes.length > 0) {
       localSubBoxesById.set(p.id, subBoxes);
+    }
+    if (symmetryAxes !== 0) {
+      localSymmetryAxesById.set(p.id, symmetryAxes);
     }
     const obb = createOBB(p.position, p.quaternion, half, center);
     restObbs.set(p.id, obb);
@@ -891,6 +1084,7 @@ export function buildCollisionContext(
     localHalfById,
     localCenterById,
     localSubBoxesById,
+    localSymmetryAxesById,
     matedPairs,
     restOverlaps,
     restOverlapDepths,
@@ -906,11 +1100,14 @@ export function detectPoseCollisions(
   allParts: PartInstance[],
   context: CollisionContext,
   anchoredIds?: Set<string>,
-  extraIgnoredPairs?: Set<string>
+  extraIgnoredPairs?: Set<string>,
+  options?: { skipUnchanged?: boolean }
 ): CollisionResult {
   if (updates.length === 0) return { count: 0, collidingPartIds: new Set() };
 
-  const skipUnchanged = Boolean(context.checkedRestOverlaps);
+  const skipUnchanged = options?.skipUnchanged ?? Boolean(context.checkedRestOverlaps);
+  const skipAxisymmetricSpin = options?.skipUnchanged !== false;
+  const movedIds = new Set<string>();
   const movedObbs: Array<{
     id: string;
     position: Vec3;
@@ -937,18 +1134,55 @@ export function detectPoseCollisions(
     }
     const half = context.localHalfById.get(u.id) ?? new THREE.Vector3(0.4, 0.4, 0.4);
     const center = context.localCenterById.get(u.id);
+    const obb = createOBB(u.position, u.quaternion, half, center);
+    movedIds.add(u.id);
+
+    if (skipAxisymmetricSpin) {
+      const symMask = context.localSymmetryAxesById?.get(u.id) ?? 0;
+      const restPart = context.restPartById?.get(u.id);
+      const restObb = context.restObbs.get(u.id);
+      if (symMask !== 0 && restPart && restObb) {
+        const rq = restPart.quaternion;
+        const qx = u.quaternion[0];
+        const qy = u.quaternion[1];
+        const qz = u.quaternion[2];
+        const qw = u.quaternion[3];
+        const rx = qw * -rq[0] + rq[3] * qx + (qy * -rq[2] - qz * -rq[1]);
+        const ry = qw * -rq[1] + rq[3] * qy + (qz * -rq[0] - qx * -rq[2]);
+        const rz = qw * -rq[2] + rq[3] * qz + (qx * -rq[1] - qy * -rq[0]);
+        const vLenSq = rx * rx + ry * ry + rz * rz;
+        if (vLenSq >= 1e-10) {
+          const cx = obb.center.x - restObb.center.x;
+          const cy = obb.center.y - restObb.center.y;
+          const cz = obb.center.z - restObb.center.z;
+          if (cx * cx + cy * cy + cz * cz <= 0.03 * 0.03) {
+            const vLen = Math.sqrt(vLenSq);
+            let spinsOnSymAxis = false;
+            for (let k = 0; k < 3; k++) {
+              if ((symMask & (1 << k)) === 0) continue;
+              const ax = restObb.axes[k];
+              if (Math.abs(rx * ax.x + ry * ax.y + rz * ax.z) >= 0.999 * vLen) {
+                spinsOnSymAxis = true;
+                break;
+              }
+            }
+            if (spinsOnSymAxis) continue;
+          }
+        }
+      }
+    }
+
     movedObbs.push({
       id: u.id,
       position: u.position,
       quaternion: u.quaternion,
-      obb: createOBB(u.position, u.quaternion, half, center),
+      obb,
       subObbs: null,
     });
   }
 
   if (movedObbs.length === 0) return { count: 0, collidingPartIds: new Set() };
 
-  const movedIds = new Set(movedObbs.map((m) => m.id));
   const collidingPartIds = new Set<string>();
   const movingCollidingIds = new Set<string>();
   const obstacleCollidingIds = new Set<string>();
@@ -1047,22 +1281,31 @@ export function findMotionLimits(
   allParts: PartInstance[],
   context: CollisionContext,
   anchoredIds: Set<string>,
-  maxScanRad = Math.PI
+  maxScanRad = Math.PI,
+  isFeasible?: (angleRad: number) => boolean
 ): MotionLimits {
   // Record any pairs for this mode that already overlap at rest (0 rad) so deferred
-  // checkRestOverlaps: false never locks a mechanism at 0°..0°.
-  const baselineRes = detectPoseCollisions(evaluateUpdates(0), allParts, context, anchoredIds) as CollisionResult & {
+  // checkRestOverlaps: false or sibling-DOF checks never lock a mechanism at 0°..0°.
+  const baselineRes = detectPoseCollisions(
+    evaluateUpdates(0),
+    allParts,
+    context,
+    anchoredIds,
+    undefined,
+    { skipUnchanged: false }
+  ) as CollisionResult & {
     collidingPairs?: Set<string>;
   };
   const baselineOverlaps = baselineRes.collidingPairs;
 
   const isFree = (rad: number): boolean => {
     const updates = evaluateUpdates(rad);
+    if (isFeasible && !isFeasible(rad)) return false;
     return detectPoseCollisions(updates, allParts, context, anchoredIds, baselineOverlaps).count === 0;
   };
 
   const scanDirection = (sign: 1 | -1): { limit: number; bounded: boolean } => {
-    const steps = 12;
+    const steps = Math.min(36, Math.max(12, Math.round((maxScanRad / Math.PI) * 12)));
     let lastFree = 0;
     let firstBlocked: number | null = null;
 
@@ -1112,7 +1355,14 @@ export function probeBoundaryCollisions(
   context: CollisionContext,
   anchoredIds: Set<string>
 ): BoundaryCollisionProbe | null {
-  const baselineRes = detectPoseCollisions(evaluateUpdates(0), allParts, context, anchoredIds);
+  const baselineRes = detectPoseCollisions(
+    evaluateUpdates(0),
+    allParts,
+    context,
+    anchoredIds,
+    undefined,
+    { skipUnchanged: false }
+  );
   const baselineOverlaps = baselineRes.collidingPairs;
 
   const offsets = [0.02, 0.05, 0.12];

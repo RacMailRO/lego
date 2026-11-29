@@ -7,15 +7,17 @@ import {
   FileText,
   Loader2,
   MousePointerClick,
+  Link2,
+  ListPlus,
   Plus,
+  Search,
   RefreshCw,
   Sparkles,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
-import { projectFileUrl } from '../../pdf/pdfServiceClient';
+import { partImageUrl, projectFileUrl, type PdfInventoryRow } from '../../pdf/pdfServiceClient';
 import { buildTray, countPlaced, usePdfBuildStore } from '../../pdf/usePdfBuildStore';
 
 const btn =
@@ -31,19 +33,21 @@ const STAGE_LABEL: Record<string, string> = {
   reconstruct: 'Liste piese',
 };
 
+/** "PDF" tab of the left sidebar (PartsSidebar). */
 export const PdfBuildPanel: React.FC = () => {
-  const open = usePdfBuildStore((s) => s.open);
-  const setOpen = usePdfBuildStore((s) => s.setOpen);
   const health = usePdfBuildStore((s) => s.health);
   const healthError = usePdfBuildStore((s) => s.healthError);
   const project = usePdfBuildStore((s) => s.project);
   const error = usePdfBuildStore((s) => s.error);
+  const checkHealth = usePdfBuildStore((s) => s.checkHealth);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (!usePdfBuildStore.getState().health) void checkHealth();
+  }, [checkHealth]);
 
   return (
-    <aside
-      className="absolute top-2 left-2 bottom-2 z-20 w-[min(calc(100%-1rem),380px)] flex flex-col rounded-xl bg-[#15181d]/96 border border-neutral-700/80 shadow-2xl backdrop-blur-md text-xs text-neutral-200 overflow-hidden"
+    <section
+      className="flex-1 min-h-0 flex flex-col text-xs text-neutral-200 overflow-hidden"
       aria-label="Construire din PDF"
     >
       <header className="flex items-center justify-between gap-2 px-3 py-2 border-b border-neutral-800">
@@ -63,14 +67,6 @@ export const PdfBuildPanel: React.FC = () => {
             </span>
           )}
         </div>
-        <button
-          type="button"
-          onClick={() => setOpen(false)}
-          className="p-1 rounded-md text-neutral-400 hover:text-white hover:bg-neutral-800"
-          title="Închide panoul"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
       </header>
 
       {error && (
@@ -82,7 +78,7 @@ export const PdfBuildPanel: React.FC = () => {
       <div className="flex-1 min-h-0 overflow-y-auto">
         {healthError && !health ? <ServiceOffline /> : project ? <ProjectView /> : <ProjectPicker />}
       </div>
-    </aside>
+    </section>
   );
 };
 
@@ -216,13 +212,21 @@ const ProjectView: React.FC = () => {
   const addingKey = usePdfBuildStore((s) => s.addingKey);
   const addManualEntry = usePdfBuildStore((s) => s.addManualEntry);
   const removeManualEntry = usePdfBuildStore((s) => s.removeManualEntry);
+  const rejectAiEntry = usePdfBuildStore((s) => s.rejectAiEntry);
+  const attachSelectedToStep = usePdfBuildStore((s) => s.attachSelectedToStep);
+  const selectedCount = useStudioStore((s) => s.selectedIds.length);
+  const restoreAiEntries = usePdfBuildStore((s) => s.restoreAiEntries);
+  const rejected = usePdfBuildStore((s) => s.rejected);
   const setStepDone = usePdfBuildStore((s) => s.setStepDone);
   const selectStepParts = usePdfBuildStore((s) => s.selectStepParts);
   const exportMpd = usePdfBuildStore((s) => s.exportMpd);
+  const recordStatus = usePdfBuildStore((s) => s.recordStatus);
+  const retryRecord = usePdfBuildStore((s) => s.retryRecord);
   const closeProject = usePdfBuildStore((s) => s.closeProject);
   const sceneParts = useStudioStore((s) => s.parts);
   const [zoom, setZoom] = useState<string | null>(null);
-  const [invRef, setInvRef] = useState('');
+  const [invOpen, setInvOpen] = useState(false);
+  const [invQuery, setInvQuery] = useState('');
 
   const steps = project.steps;
   const step = steps[stepIndex];
@@ -232,8 +236,22 @@ const ProjectView: React.FC = () => {
     for (const r of project.inventory) if (r.ldraw_color !== null && r.rgb) m.set(r.ldraw_color, `#${r.rgb}`);
     return m;
   }, [project.inventory]);
-  const tray = useMemo(() => buildTray(step, step ? manual[step.key] : []), [step, manual]);
+  const tray = useMemo(
+    () => buildTray(step, step ? manual[step.key] : [], step ? rejected[step.key] : []),
+    [step, manual, rejected]
+  );
+  const rejectedCount = step ? (rejected[step.key] ?? []).length : 0;
   const doneCount = steps.filter((s) => done[s.key]).length;
+  const missing = step
+    ? tray
+        .map((entry) => ({ entry, count: entry.required - countPlaced(entry, placed[step.key], colors, sceneParts) }))
+        .filter((m) => m.count > 0)
+    : [];
+  const addMissing = async () => {
+    for (const m of missing) {
+      for (let i = 0; i < m.count; i++) await addTrayPart(m.entry);
+    }
+  };
 
   useEffect(() => {
     if (!zoom) return;
@@ -272,7 +290,7 @@ const ProjectView: React.FC = () => {
           <div className="font-medium truncate">{project.title}</div>
           <div className="text-[10px] text-neutral-400 truncate">
             {project.set_num ? `set ${project.set_num} · ` : ''}
-            {steps.length} pași · {doneCount} terminați
+            {steps.length} pași · {doneCount} terminați · {project.records ?? 0} înregistrați
           </div>
         </div>
         <button type="button" className={btnGhost} onClick={() => void exportMpd()} title="Export LDraw .mpd cu pași">
@@ -323,7 +341,7 @@ const ProjectView: React.FC = () => {
             key={img}
             type="button"
             className="block w-full rounded-md overflow-hidden border border-neutral-800 bg-white"
-            onClick={() => setZoom(img)}
+            onClick={() => setZoom(projectFileUrl(project.id, img))}
             title="Mărește"
           >
             <img src={projectFileUrl(project.id, img)} alt={stepLabel} className="w-full max-h-64 object-contain" />
@@ -355,9 +373,11 @@ const ProjectView: React.FC = () => {
                 complete ? 'border-emerald-700/50 bg-emerald-900/10' : 'border-neutral-800 bg-[#1a1d22]'
               }`}
             >
-              <span
-                className="w-3.5 h-3.5 rounded-sm border border-black/40 shrink-0"
-                style={{ background: (entry.ldrawColor !== null && rgbByColor.get(entry.ldrawColor)) || '#a0a5a9' }}
+              <PartThumb
+                src={entry.ref ? partImageUrl(project.id, entry.ref) : null}
+                color={(entry.ldrawColor !== null && rgbByColor.get(entry.ldrawColor)) || '#a0a5a9'}
+                alt={entry.name || entry.ldrawPart}
+                onZoom={(url) => setZoom(url)}
               />
               <div className="min-w-0 flex-1">
                 <div className="truncate" title={entry.name}>
@@ -386,19 +406,44 @@ const ProjectView: React.FC = () => {
                   <Plus className="w-3.5 h-3.5" />
                 )}
               </button>
-              {entry.source === 'manual' && (
-                <button
-                  type="button"
-                  className="text-neutral-500 hover:text-red-300"
-                  onClick={() => removeManualEntry(entry.key)}
-                  title="Scoate din listă"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
+              <button
+                type="button"
+                className="text-neutral-500 hover:text-red-300"
+                onClick={() => (entry.source === 'manual' ? removeManualEntry(entry.key) : rejectAiEntry(entry.key))}
+                title={
+                  entry.source === 'manual'
+                    ? 'Scoate din listă'
+                    : 'Piesă greșită: scoate sugestia AI din listă (se reține pentru învățare)'
+                }
+                aria-label={`Scoate ${entry.name || entry.ldrawPart} din listă`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
             </div>
           );
         })}
+
+        {rejectedCount > 0 && (
+          <p className="text-[10px] text-neutral-500">
+            {rejectedCount} {rejectedCount === 1 ? 'sugestie AI scoasă' : 'sugestii AI scoase'} ·{' '}
+            <button type="button" className="underline hover:text-neutral-300" onClick={restoreAiEntries}>
+              restabilește
+            </button>
+          </p>
+        )}
+
+        {missing.length > 0 && (
+          <button
+            type="button"
+            className={`${btnPrimary} w-full justify-center`}
+            disabled={addingKey !== null}
+            onClick={() => void addMissing()}
+            title="Adaugă în scenă toate piesele care lipsesc pentru acest pas"
+          >
+            <ListPlus className="w-3.5 h-3.5" /> Adaugă toate piesele pasului (
+            {missing.reduce((n, m) => n + m.count, 0)})
+          </button>
+        )}
 
         <div className="flex flex-wrap gap-1.5 pt-1">
           <button
@@ -421,37 +466,39 @@ const ProjectView: React.FC = () => {
           </button>
         </div>
 
+        <button
+          type="button"
+          className={`${btnGhost} w-full justify-center`}
+          disabled={selectedCount === 0}
+          onClick={() => void attachSelectedToStep()}
+          title="Pentru piese care lipsesc din inventar: adaug-o din tabul Piese (sau Ctrl+K), selecteaz-o și atribuie-o pasului"
+        >
+          <Link2 className="w-3.5 h-3.5" /> Atribuie piesele selectate pasului
+          {selectedCount > 0 ? ` (${selectedCount})` : ''}
+        </button>
+
         {project.inventory.length > 0 ? (
-          <div className="flex items-center gap-1.5 pt-1">
-            <select
-              value={invRef}
-              onChange={(e) => setInvRef(e.target.value)}
-              className="flex-1 min-w-0 bg-[#1e2228] border border-neutral-700 rounded px-2 py-1.5 text-[11px]"
-              aria-label="Piesă din inventarul setului"
-            >
-              <option value="">+ piesă din inventarul setului…</option>
-              {project.inventory
-                .filter((r) => r.ldraw_part)
-                .map((r) => (
-                  <option key={r.ref} value={r.ref}>
-                    {r.ref} · {r.quantity}× {r.name}
-                    {r.color_name ? ` (${r.color_name})` : ''}
-                  </option>
-                ))}
-            </select>
+          <div className="pt-1">
             <button
               type="button"
-              className={btnGhost}
-              disabled={!invRef}
-              aria-label="Adaugă în lista pasului"
-              onClick={() => {
-                const row = project.inventory.find((r) => r.ref === invRef);
-                if (row) addManualEntry(row);
-                setInvRef('');
-              }}
+              className={`${btnGhost} w-full justify-between`}
+              onClick={() => setInvOpen(!invOpen)}
+              aria-expanded={invOpen}
             >
-              <Plus className="w-3.5 h-3.5" />
+              <span className="inline-flex items-center gap-1.5">
+                <Plus className="w-3.5 h-3.5" /> Inventarul setului ({project.inventory.length} tipuri de piese)
+              </span>
+              <ChevronRight className={`w-3.5 h-3.5 transition ${invOpen ? 'rotate-90' : ''}`} />
             </button>
+            {invOpen && (
+              <InventoryGrid
+                projectId={project.id}
+                rows={project.inventory}
+                query={invQuery}
+                onQuery={setInvQuery}
+                onPick={(row) => addManualEntry(row)}
+              />
+            )}
           </div>
         ) : (
           <p className="text-[10px] text-neutral-500">
@@ -466,15 +513,42 @@ const ProjectView: React.FC = () => {
         </button>
         <div className="flex-1" />
         {done[step.key] ? (
-          <button type="button" className={btnGhost} onClick={() => setStepDone(false)}>
-            Redeschide pasul
-          </button>
+          <>
+            <span className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-emerald-600/50 bg-emerald-900/25 text-emerald-200 text-[11px] font-medium">
+              <Check className="w-3.5 h-3.5" /> Pas terminat
+            </span>
+            <button
+              type="button"
+              className={btnGhost}
+              onClick={() => setStepDone(false)}
+              title="Marchează pasul ca neterminat"
+            >
+              Redeschide
+            </button>
+          </>
         ) : (
           <button type="button" className={btnGood} onClick={() => setStepDone(true)}>
             <Check className="w-3.5 h-3.5" /> Pas terminat
           </button>
         )}
       </div>
+
+      {recordStatus && (
+        <p
+          className={`px-3 mt-2 text-[10px] ${recordStatus.ok ? 'text-emerald-300' : 'text-amber-300'}`}
+          role="status"
+        >
+          {recordStatus.message}
+          {recordStatus.retryStepKey && (
+            <>
+              {' '}
+              <button type="button" className="underline hover:text-amber-100" onClick={retryRecord}>
+                Reîncearcă
+              </button>
+            </>
+          )}
+        </p>
+      )}
 
       {zoom && (
         <div
@@ -484,12 +558,110 @@ const ProjectView: React.FC = () => {
           onClick={() => setZoom(null)}
         >
           <img
-            src={projectFileUrl(project.id, zoom)}
+            src={zoom}
             alt={stepLabel}
             className="max-w-full max-h-full object-contain bg-white rounded-lg"
           />
         </div>
       )}
+    </div>
+  );
+};
+
+const PartThumb: React.FC<{
+  src: string | null;
+  color: string;
+  alt: string;
+  size?: 'sm' | 'lg';
+  onZoom?: (url: string) => void;
+}> = ({ src, color, alt, size = 'sm', onZoom }) => {
+  const [failed, setFailed] = useState(false);
+  const box = size === 'lg' ? 'w-full aspect-square' : 'w-10 h-10';
+  if (!src || failed) {
+    return (
+      <span className={`${box} rounded-md border border-neutral-700 shrink-0 flex items-center justify-center bg-[#0f1114]`}>
+        <span className="w-4 h-4 rounded-sm border border-black/40" style={{ background: color }} />
+      </span>
+    );
+  }
+  const img = (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className={`${box} block rounded-md bg-white object-contain p-0.5 border border-neutral-700`}
+    />
+  );
+  if (!onZoom) return img;
+  return (
+    <button type="button" className="shrink-0" onClick={() => onZoom(src)} title="Mărește imaginea piesei">
+      {img}
+    </button>
+  );
+};
+
+const InventoryGrid: React.FC<{
+  projectId: string;
+  rows: PdfInventoryRow[];
+  query: string;
+  onQuery: (q: string) => void;
+  onPick: (row: PdfInventoryRow) => void;
+}> = ({ projectId, rows, query, onQuery, onPick }) => {
+  const q = query.trim().toLowerCase();
+  const visible = rows.filter(
+    (r) =>
+      r.ldraw_part &&
+      (!q ||
+        r.name.toLowerCase().includes(q) ||
+        (r.color_name ?? '').toLowerCase().includes(q) ||
+        r.ref.toLowerCase() === q ||
+        (r.ldraw_part ?? '').toLowerCase().includes(q))
+  );
+  return (
+    <div className="mt-1.5 space-y-1.5">
+      <label className="flex items-center gap-1.5 bg-[#1e2228] border border-neutral-700 rounded px-2 py-1">
+        <Search className="w-3.5 h-3.5 text-neutral-500" />
+        <input
+          value={query}
+          onChange={(e) => onQuery(e.target.value)}
+          placeholder="Caută: axle, gear, red, 3713…"
+          className="flex-1 min-w-0 bg-transparent text-[11px] outline-none"
+          aria-label="Caută în inventarul setului"
+        />
+      </label>
+      <p className="text-[10px] text-neutral-500">
+        Click pe o piesă o adaugă în lista pasului curent; click din nou pentru încă o bucată.
+      </p>
+      <div className="grid grid-cols-3 gap-1.5">
+        {visible.map((r) => (
+          <button
+            key={r.ref}
+            type="button"
+            onClick={() => onPick(r)}
+            className="text-left rounded-md border border-neutral-800 bg-[#1a1d22] hover:border-blue-500/60 p-1"
+            title={`${r.name}${r.color_name ? ` (${r.color_name})` : ''} · ${r.ldraw_part} · ${r.quantity}× în set`}
+          >
+            <PartThumb
+              src={partImageUrl(projectId, r.ref)}
+              color={r.rgb ? `#${r.rgb}` : '#a0a5a9'}
+              alt={r.name}
+              size="lg"
+            />
+            <div className="mt-1 flex items-center gap-1">
+              <span
+                className="w-2.5 h-2.5 rounded-sm border border-black/40 shrink-0"
+                style={{ background: r.rgb ? `#${r.rgb}` : '#a0a5a9' }}
+              />
+              <span className="text-[10px] text-neutral-300 truncate">
+                {r.quantity}× {r.ldraw_part}
+              </span>
+            </div>
+            <div className="text-[9px] text-neutral-500 truncate">{r.name}</div>
+          </button>
+        ))}
+      </div>
+      {visible.length === 0 && <p className="text-[10px] text-neutral-500">Nicio piesă găsită.</p>}
     </div>
   );
 };

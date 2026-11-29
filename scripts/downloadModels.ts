@@ -1,9 +1,10 @@
 /**
  * Downloads all LDraw OMR model files (.mpd) for a given theme search query
- * from https://library.ldraw.org/omr/sets into a target folder (default: modele/).
+ * from https://library.ldraw.org/omr/sets into a target folder (default: public/ldraw/models/omr/,
+ * where they are auto-indexed into the Modele tab by scripts/modelIndex.ts).
  *
- *   npm run download:models                       download all "technic" models into modele/
- *   npm run download:models -- star-wars          download all "star-wars" models into modele/
+ *   npm run download:models                       download all "technic" models into public/ldraw/models/omr/
+ *   npm run download:models -- star-wars          download all "star-wars" models into public/ldraw/models/omr/
  *   npm run download:models -- technic modele_tech download into a custom folder
  *   npm run download:models -- --force            re-download files that already exist on disk
  */
@@ -50,7 +51,7 @@ function parseCliArgs(argv: string[]): CliOptions {
   const force = argv.includes('--force');
   const positional = argv.filter((arg) => arg !== '--force');
   const theme = positional[0]?.trim() || 'technic';
-  const outDirArg = positional[1]?.trim() || 'modele';
+  const outDirArg = positional[1]?.trim() || 'public/ldraw/models/omr';
   const outDir = path.isAbsolute(outDirArg) ? outDirArg : path.resolve(projectRoot, outDirArg);
   return { theme, outDir, force };
 }

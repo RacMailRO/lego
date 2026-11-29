@@ -21,7 +21,13 @@ export type ExtractedConnectorKind =
   | 'gear'
   /** Smooth sliding fit: a piston (slider) in its cylinder (slider_bore). Declared by overrides. */
   | 'slider'
-  | 'slider_bore';
+  | 'slider_bore'
+  /** Coaxial lead screw / nut coupling inside a linear actuator. Declared by overrides. */
+  | 'lead_screw'
+  | 'screw_nut'
+  /** Splined dog-clutch engagement (driving ring <-> clutch gear). Declared by overrides. */
+  | 'clutch_male'
+  | 'clutch_female';
 
 export type GearType = 'spur' | 'bevel' | 'double_bevel' | 'crown' | 'worm' | 'rack';
 
@@ -50,6 +56,12 @@ export interface ExtractedConnector {
   gear?: GearInfo;
   /** Racks only: direction the teeth point. */
   up?: Vec3T;
+  /** True on constant-velocity ball/socket connectors to enforce 1:1 homokinetic spin across the joint. */
+  cv?: boolean;
+  /** Lead-screw linear advance in studs per radian (for `lead_screw`). */
+  leadPitch?: number;
+  /** When true on `slider_bore`, enforces physical retraction/extension limits from slider & bore extents. */
+  boundedStroke?: boolean;
   source: 'primitive' | 'geometry' | 'description' | 'override';
 }
 

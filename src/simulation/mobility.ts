@@ -83,10 +83,56 @@ export interface Mechanism {
   hasGear: boolean;
 }
 
+export interface KinematicBodySpec {
+  id: string;
+  partIds: string[];
+  centre: V3;
+  grounded: boolean;
+}
+
+export interface KinematicJointSpec {
+  type: 'revolute' | 'cylindrical' | 'prismatic' | 'spherical' | 'gear';
+  bodyA: number;
+  bodyB: number;
+  point: V3;
+  axis: V3;
+  slideLimits?: [number, number];
+  cv?: boolean;
+  cvAxisA?: V3;
+  cvAxisB?: V3;
+  gear?: Mate['gear'];
+  carrierBody: number;
+}
+
+export interface KinematicDriverSpec {
+  mechanismId: string;
+  passive: boolean;
+  movingBodyIndices: number[];
+  jointDriver: {
+    kind: 'rotate' | 'slide';
+    bodyA: number;
+    bodyB: number;
+    point: V3;
+    axis: V3;
+    spherical: boolean;
+  } | null;
+  fallbackTwist?: number[];
+}
+
+export interface KinematicComponentSpec {
+  componentId: number;
+  bodies: KinematicBodySpec[];
+  joints: KinematicJointSpec[];
+  drivers: KinematicDriverSpec[];
+  hasClosedLoop: boolean;
+}
+
 export interface MobilityResult {
   /** Rigid bodies: groups of parts that cannot move relative to each other. */
   bodies: string[][];
   mechanisms: Mechanism[];
+  /** Per-component rigid-body graphs and exact joint drivers for finite-displacement continuation. */
+  components: KinematicComponentSpec[];
   /** Number of non-passive degrees of freedom. */
   dof: number;
   passiveDof: number;
@@ -146,6 +192,10 @@ interface Joint {
   partB: string;
   point: V3;
   axis: V3;
+  slideLimits?: [number, number];
+  cv?: boolean;
+  cvAxisA?: V3;
+  cvAxisB?: V3;
   gear?: Mate['gear'];
 }
 
@@ -156,7 +206,7 @@ interface Joint {
  * keeps lever arms short, so singular values reflect the joint geometry and not how far
  * the body is from some global origin.
  */
-function constraintVectors(joint: Joint, c: V3, isBodyA = true): number[][] {
+function constraintVectors(joint: Joint, c: V3): number[][] {
   const p = sub(joint.point, c);
   const pointRow = (n: V3): number[] => [...cross(p, n), ...n];
   const angularRow = (u: V3): number[] => [...u, 0, 0, 0];
@@ -167,8 +217,18 @@ function constraintVectors(joint: Joint, c: V3, isBodyA = true): number[][] {
   switch (joint.type) {
     case 'fixed':
       return [pointRow(X), pointRow(Y), pointRow(Z), angularRow(X), angularRow(Y), angularRow(Z)];
-    case 'spherical':
-      return [pointRow(X), pointRow(Y), pointRow(Z)];
+    case 'spherical': {
+      const rows = [pointRow(X), pointRow(Y), pointRow(Z)];
+      if (joint.cv && joint.cvAxisA && joint.cvAxisB) {
+        const d =
+          joint.cvAxisA[0] * joint.cvAxisB[0] +
+          joint.cvAxisA[1] * joint.cvAxisB[1] +
+          joint.cvAxisA[2] * joint.cvAxisB[2];
+        const h = normalize(add(joint.cvAxisA, scl(joint.cvAxisB, d >= 0 ? 1 : -1)));
+        if (len(h) > 1e-6) rows.push(angularRow(h));
+      }
+      return rows;
+    }
     case 'revolute': {
       const [u, w] = perpendiculars(joint.axis);
       return [pointRow(X), pointRow(Y), pointRow(Z), angularRow(u), angularRow(w)];
@@ -187,14 +247,17 @@ function constraintVectors(joint: Joint, c: V3, isBodyA = true): number[][] {
       // The two pitch surfaces have the same velocity along the tangent at the pitch point
       const row = pointRow(g.tangent);
       if (g.kind === 'worm' && g.wormAxis) {
-        // Right-handed worm helix (4716.dat): rotating +rad about +wormAxis advances the
-        // engaged gear tooth along -wormAxis, applied exclusively to the worm body's twist row.
-        const isWorm = Boolean(g.wormIsA) === isBodyA;
-        if (isWorm) {
-          row[0] -= WORM_ADVANCE_PER_RADIAN * g.wormAxis[0];
-          row[1] -= WORM_ADVANCE_PER_RADIAN * g.wormAxis[1];
-          row[2] -= WORM_ADVANCE_PER_RADIAN * g.wormAxis[2];
-        }
+        // Relative spin (omega_worm - omega_gear) . wormAxis is invariant under any 3D rigid
+        // carrier rotation (since gearAxis ⊥ wormAxis) and matches the right-hand screw law
+        // for both wormIsA=true and wormIsA=false.
+        row[0] -= WORM_ADVANCE_PER_RADIAN * g.wormAxis[0];
+        row[1] -= WORM_ADVANCE_PER_RADIAN * g.wormAxis[1];
+        row[2] -= WORM_ADVANCE_PER_RADIAN * g.wormAxis[2];
+      } else if (g.kind === 'screw') {
+        const pitch = g.leadPitch ?? WORM_ADVANCE_PER_RADIAN;
+        row[0] += pitch * g.tangent[0];
+        row[1] += pitch * g.tangent[1];
+        row[2] += pitch * g.tangent[2];
       }
       return [row];
     }
@@ -207,6 +270,9 @@ interface JointCoordinate {
   kind: 'rotate' | 'slide';
   a: string;
   b: string;
+  axis: V3;
+  point: V3;
+  jointType: EffectiveJoint;
   /** Joints from the base to the nearer of the two bodies. */
   depth: number;
   /** Size of the body the joint carries. */
@@ -254,15 +320,36 @@ export function analyzeMobility(
   }
 
   // --- 1. Joints, with plain pins replaced by direct hinges between the parts they join ---
+  // Also collapse slender non-fixed parts whose active scene mates are strictly coaxial male revolute pins.
+  const matesByPart = new Map<string, Mate[]>();
+  for (const m of mates) {
+    if (!partById.has(m.partAId) || !partById.has(m.partBId)) continue;
+    (matesByPart.get(m.partAId) ?? (matesByPart.set(m.partAId, []), matesByPart.get(m.partAId)!)).push(m);
+    (matesByPart.get(m.partBId) ?? (matesByPart.set(m.partBId, []), matesByPart.get(m.partBId)!)).push(m);
+  }
+  const runtimePlainPins = new Set<string>();
+  for (const p of parts) {
+    if (!p.slender || p.fixed || p.plainPin) continue;
+    const list = matesByPart.get(p.id);
+    if (!list || list.length === 0) continue;
+    const m0 = list[0];
+    const allCoaxialMaleRev = list.every((m) => {
+      if (m.joint !== 'revolute' || m.partAId !== p.id) return false;
+      const dotA = m.axis[0] * m0.axis[0] + m.axis[1] * m0.axis[1] + m.axis[2] * m0.axis[2];
+      if (Math.abs(dotA) < 0.99) return false;
+      const d = sub(m.point, m0.point);
+      const t = d[0] * m0.axis[0] + d[1] * m0.axis[1] + d[2] * m0.axis[2];
+      return len(sub(d, scl(m0.axis, t))) < 0.06;
+    });
+    if (allCoaxialMaleRev) runtimePlainPins.add(p.id);
+  }
+  const isPlainPin = (id: string): boolean => Boolean(partById.get(id)?.plainPin || runtimePlainPins.has(id));
+
   const joints: Joint[] = [];
   const pinMates = new Map<string, Mate[]>();
   for (const m of mates) {
     if (!partById.has(m.partAId) || !partById.has(m.partBId)) continue;
-    const pinId = partById.get(m.partAId)?.plainPin
-      ? m.partAId
-      : partById.get(m.partBId)?.plainPin
-        ? m.partBId
-        : null;
+    const pinId = isPlainPin(m.partAId) ? m.partAId : isPlainPin(m.partBId) ? m.partBId : null;
     if (pinId && m.joint === 'revolute') {
       const list = pinMates.get(pinId) ?? [];
       list.push(m);
@@ -272,7 +359,16 @@ export function analyzeMobility(
     let type: EffectiveJoint = m.joint;
     if (type === 'prismatic' && lockAxles && !m.freeSlide) type = 'fixed';
     if (type === 'cylindrical' && ignoreSliding && !m.freeSlide) type = 'revolute';
-    joints.push({ type, partA: m.partAId, partB: m.partBId, point: m.point, axis: m.axis, gear: m.gear });
+    joints.push({
+      type,
+      partA: m.partAId,
+      partB: m.partBId,
+      point: m.point,
+      axis: m.axis,
+      ...(m.slideLimits ? { slideLimits: m.slideLimits } : {}),
+      ...(m.cv ? { cv: true, cvAxisA: m.cvAxisA, cvAxisB: m.cvAxisB } : {}),
+      ...(m.gear ? { gear: m.gear } : {}),
+    });
   }
   for (const [pinId, list] of pinMates) {
     const hostOf = (m: Mate) => (m.partAId === pinId ? m.partBId : m.partAId);
@@ -413,6 +509,7 @@ export function analyzeMobility(
     collectFrom(neighbours, start, allowed, seen);
 
   const mechanisms: Mechanism[] = [];
+  const components: KinematicComponentSpec[] = [];
   const moving = new Set<string>();
   const seenBodies = new Set<string>();
   let componentId = 0;
@@ -464,8 +561,12 @@ export function analyzeMobility(
     const runNullSpace = (subGroup: string[]) => {
       const nCols = subGroup.length * 6;
       if (nCols > MAX_UNKNOWNS) {
-        return { tooLarge: true as const, nCols, column: new Map<string, number>(), basis: [] as Float64Array[], singularValues: [] as number[], hasGearJoint: false };
+        return { tooLarge: true as const, nCols, column: new Map<string, number>(), basis: [] as Float64Array[], singularValues: [] as number[], hasGearJoint: false, effectiveTol: tolerance };
       }
+      const effectiveTol =
+        options.tolerance !== undefined
+          ? tolerance
+          : Math.max(0.0025, tolerance / Math.sqrt(Math.max(1, subGroup.length / 12)));
       const column = new Map(subGroup.map((b, i) => [b, i * 6]));
       const rows: SparseRow[] = [];
       let hasGearJoint = false;
@@ -479,13 +580,13 @@ export function analyzeMobility(
           ca !== undefined
             ? isChain
               ? [[joint.axis[0] * joint.gear!.teethA, joint.axis[1] * joint.gear!.teethA, joint.axis[2] * joint.gear!.teethA, 0, 0, 0]]
-              : constraintVectors(joint, bodyCentre.get(a)!, true)
+              : constraintVectors(joint, bodyCentre.get(a)!)
             : null;
         const wb =
           cb !== undefined
             ? isChain
               ? [[joint.axis[0] * joint.gear!.teethB, joint.axis[1] * joint.gear!.teethB, joint.axis[2] * joint.gear!.teethB, 0, 0, 0]]
-              : constraintVectors(joint, bodyCentre.get(b)!, false)
+              : constraintVectors(joint, bodyCentre.get(b)!)
             : null;
         const count = (wa ?? wb ?? []).length;
         for (let r = 0; r < count; r++) {
@@ -504,8 +605,8 @@ export function analyzeMobility(
           if (cols.length > 0) rows.push({ cols, vals });
         }
       }
-      const { basis, singularValues } = nullSpace(rows, nCols, tolerance);
-      return { tooLarge: false as const, nCols, column, basis, singularValues, hasGearJoint };
+      const { basis, singularValues } = nullSpace(rows, nCols, effectiveTol);
+      return { tooLarge: false as const, nCols, column, basis, singularValues, hasGearJoint, effectiveTol };
     };
 
     // Bodies that are linked without passing through the base are solved together
@@ -522,9 +623,9 @@ export function analyzeMobility(
         );
         continue;
       }
-      const initialKept = initial.singularValues.find((s) => s >= tolerance);
+      const initialKept = initial.singularValues.find((s) => s >= initial.effectiveTol);
       if (initial.basis.length === 0) {
-        if (initialKept !== undefined && initialKept < tolerance * 4) {
+        if (initialKept !== undefined && initialKept < initial.effectiveTol * 4) {
           spectrumGaps.push({
             bodies: group.length,
             lowest: initial.singularValues.slice(0, 12),
@@ -573,9 +674,9 @@ export function analyzeMobility(
           );
           continue;
         }
-        const { nCols, column, basis, singularValues, hasGearJoint } = solved;
-        const kept = singularValues.find((s) => s >= tolerance);
-        if (basis.length > 0 || (kept !== undefined && kept < tolerance * 4)) {
+        const { nCols, column, basis, singularValues, hasGearJoint, effectiveTol } = solved;
+        const kept = singularValues.find((s) => s >= effectiveTol);
+        if (basis.length > 0 || (kept !== undefined && kept < effectiveTol * 4)) {
           spectrumGaps.push({
             bodies: subGroup.length,
             lowest: singularValues.slice(0, basis.length + 12),
@@ -586,7 +687,14 @@ export function analyzeMobility(
         if (basis.length === 0) continue;
 
         const k = basis.length;
-        const groupModes: Array<{ mechanism: Mechanism; bodies: Set<string> }> = [];
+        type GroupModeEntry = {
+          mechanism: Mechanism;
+          bodies: Set<string>;
+          driver: JointCoordinate | null;
+          modeIndex: number;
+          scale: number;
+        };
+        const groupModes: GroupModeEntry[] = [];
 
         // Twist of a body in a null vector, with the linear velocity taken at point `p`
         const twistAt = (vec: Float64Array, body: string, p: V3): { omega: V3; velocity: V3 } => {
@@ -640,6 +748,9 @@ export function analyzeMobility(
               kind,
               a,
               b,
+              axis,
+              point: joint.point,
+              jointType: joint.type,
               depth: Math.min(da, db),
               weight: bodyWeight(carried),
               priority,
@@ -822,7 +933,7 @@ export function analyzeMobility(
               ),
           };
           mechanisms.push(mechanism);
-          groupModes.push({ mechanism, bodies: movingBodies });
+          groupModes.push({ mechanism, bodies: movingBodies, driver, modeIndex, scale });
           if (!passive) for (const id of partIds) moving.add(id);
         }
 
@@ -834,14 +945,186 @@ export function analyzeMobility(
           for (const body of rest) coupled.union(firstBody, body);
         }
         const componentOf = new Map<string, number>();
-        for (const { mechanism, bodies } of groupModes) {
-          const root = coupled.find(bodies.values().next().value as string);
+        const entriesByComp = new Map<number, GroupModeEntry[]>();
+        for (const entry of groupModes) {
+          const root = coupled.find(entry.bodies.values().next().value as string);
           let id = componentOf.get(root);
           if (id === undefined) {
             id = componentId++;
             componentOf.set(root, id);
           }
-          mechanism.componentId = id;
+          entry.mechanism.componentId = id;
+          const list = entriesByComp.get(id) ?? [];
+          list.push(entry);
+          entriesByComp.set(id, list);
+        }
+
+        const findGearCarrier = (a: string, b: string): string | null => {
+          const bfsDist = (start: string): Map<string, number> => {
+            const d = new Map<string, number>([[start, 0]]);
+            const q = [start];
+            for (let h = 0; h < q.length; h++) {
+              const cur = q[h];
+              const curD = d.get(cur)!;
+              if (curD >= 2) continue;
+              for (const nb of nonGearNeighbours.get(cur) ?? []) {
+                if (!d.has(nb)) {
+                  d.set(nb, curD + 1);
+                  q.push(nb);
+                }
+              }
+            }
+            return d;
+          };
+          const distA = bfsDist(a);
+          const distB = bfsDist(b);
+          let best: string | null = null;
+          let bestMax = Infinity;
+          let bestSum = Infinity;
+          let bestGround = 1;
+          let bestWeight = -Infinity;
+          for (const [c, da] of distA) {
+            if (da === 0) continue;
+            const db = distB.get(c);
+            if (db === undefined || db === 0) continue;
+            const maxD = Math.max(da, db);
+            const sumD = da + db;
+            const g = groundSet.has(c) ? 0 : 1;
+            const w = bodyWeight(c);
+            if (
+              maxD < bestMax ||
+              (maxD === bestMax &&
+                (sumD < bestSum ||
+                  (sumD === bestSum && (g < bestGround || (g === bestGround && w > bestWeight)))))
+            ) {
+              best = c;
+              bestMax = maxD;
+              bestSum = sumD;
+              bestGround = g;
+              bestWeight = w;
+            }
+          }
+          return best;
+        };
+
+        for (const [compId, entries] of entriesByComp) {
+          const compMovingSet = new Set<string>();
+          for (const e of entries) {
+            for (const b of e.bodies) compMovingSet.add(b);
+          }
+
+          const compBodies: KinematicBodySpec[] = [];
+          const bodyIdx = new Map<string, number>();
+          const ensureBody = (bodyId: string, forceGrounded = false): number => {
+            const existing = bodyIdx.get(bodyId);
+            if (existing !== undefined) return existing;
+            const idx = compBodies.length;
+            bodyIdx.set(bodyId, idx);
+            compBodies.push({
+              id: bodyId,
+              partIds: [...(bodyParts.get(bodyId) ?? [])],
+              centre: bodyCentre.get(bodyId)!,
+              grounded: forceGrounded || groundSet.has(bodyId) || !compMovingSet.has(bodyId),
+            });
+            return idx;
+          };
+
+          for (const b of compMovingSet) ensureBody(b, false);
+
+          const compJoints: KinematicJointSpec[] = [];
+          for (const { a, b, joint } of bodyJoints) {
+            if (joint.type === 'fixed') continue;
+            if (!compMovingSet.has(a) && !compMovingSet.has(b)) continue;
+            const idxA = ensureBody(a, !compMovingSet.has(a));
+            const idxB = ensureBody(b, !compMovingSet.has(b));
+            let carrierBody = -1;
+            if (joint.type === 'gear') {
+              const carrier = findGearCarrier(a, b);
+              if (carrier) {
+                carrierBody = ensureBody(carrier, !compMovingSet.has(carrier));
+              }
+            }
+            compJoints.push({
+              type: joint.type,
+              bodyA: idxA,
+              bodyB: idxB,
+              point: joint.point,
+              axis: joint.axis,
+              ...(joint.slideLimits ? { slideLimits: joint.slideLimits } : {}),
+              ...(joint.cv ? { cv: true, cvAxisA: joint.cvAxisA, cvAxisB: joint.cvAxisB } : {}),
+              ...(joint.gear ? { gear: joint.gear } : {}),
+              carrierBody,
+            });
+          }
+
+          for (const e of entries) {
+            if (e.driver) {
+              ensureBody(e.driver.a, !compMovingSet.has(e.driver.a));
+              ensureBody(e.driver.b, !compMovingSet.has(e.driver.b));
+            }
+          }
+
+          const compDrivers: KinematicDriverSpec[] = entries.map((e) => {
+            const movingBodyIndices = Array.from(e.bodies, (b) => bodyIdx.get(b)!);
+            if (e.driver) {
+              return {
+                mechanismId: e.mechanism.id,
+                passive: e.mechanism.passive,
+                movingBodyIndices,
+                jointDriver: {
+                  kind: e.driver.kind,
+                  bodyA: bodyIdx.get(e.driver.a)!,
+                  bodyB: bodyIdx.get(e.driver.b)!,
+                  point: e.driver.point,
+                  axis: e.driver.axis,
+                  spherical: e.driver.jointType === 'spherical',
+                },
+              };
+            }
+            const row = driverRows[e.modeIndex];
+            const fallbackTwist = new Array<number>(compBodies.length * 6).fill(0);
+            for (let bi = 0; bi < compBodies.length; bi++) {
+              if (compBodies[bi].grounded) continue;
+              const col = column.get(compBodies[bi].id);
+              if (col === undefined) continue;
+              for (let d = 0; d < 6; d++) {
+                let val = 0;
+                for (let n = 0; n < k; n++) {
+                  val += row[n] * basis[n][col + d];
+                }
+                fallbackTwist[bi * 6 + d] = val / e.scale;
+              }
+            }
+            return {
+              mechanismId: e.mechanism.id,
+              passive: e.mechanism.passive,
+              movingBodyIndices,
+              jointDriver: null,
+              fallbackTwist,
+            };
+          });
+
+          const loopUf = new UnionFind();
+          const seenLoopEdges = new Set<string>();
+          let hasClosedLoop = false;
+          for (const j of compJoints) {
+            if (j.type === 'gear') continue;
+            const nA = compBodies[j.bodyA].grounded ? 'GND' : String(j.bodyA);
+            const nB = compBodies[j.bodyB].grounded ? 'GND' : String(j.bodyB);
+            if (nA === nB) continue;
+            const eKey = nA < nB ? `${nA}|${nB}` : `${nB}|${nA}`;
+            if (seenLoopEdges.has(eKey)) continue;
+            seenLoopEdges.add(eKey);
+            if (!loopUf.union(nA, nB)) hasClosedLoop = true;
+          }
+
+          components.push({
+            componentId: compId,
+            bodies: compBodies,
+            joints: compJoints,
+            drivers: compDrivers,
+            hasClosedLoop,
+          });
         }
       }
     }
@@ -851,6 +1134,7 @@ export function analyzeMobility(
   return {
     bodies: Array.from(bodyParts.values()),
     mechanisms,
+    components,
     dof: active.length,
     passiveDof: mechanisms.length - active.length,
     anchoredPartIds: parts.filter((p) => !moving.has(p.id)).map((p) => p.id),

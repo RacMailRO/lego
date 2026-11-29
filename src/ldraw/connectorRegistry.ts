@@ -112,6 +112,8 @@ const SNAP_KINDS: Partial<
   ball_socket: { kind: 'ball_socket', type: 'ball', label: 'Cupă bilă' },
 };
 
+const HALF_STEP_KINDS = new Set<ExtractedConnectorKind>(['axle_shaft', 'pin_male', 'axle_bore', 'pin_hole']);
+
 function perpendicular(axis: Vec3): Vec3 {
   const ref: Vec3 = Math.abs(axis[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
   const d = ref[0] * axis[0] + ref[1] * axis[1] + ref[2] * axis[2];
@@ -131,18 +133,47 @@ export function connectorsToConnectionPoints(connectors: ExtractedConnector[]): 
     if (!spec) continue;
     const count = Math.max(1, Math.round(c.length));
     const up = perpendicular(c.axis);
+    const at = (t: number): Vec3 => [
+      c.origin[0] + c.axis[0] * t,
+      c.origin[1] + c.axis[1] * t,
+      c.origin[2] + c.axis[2] * t,
+    ];
+    const wholeOffsets: number[] = [];
     for (let i = 0; i < count; i++) {
       const t = i - (count - 1) / 2;
+      wholeOffsets.push(t);
       points.push({
         id: count > 1 ? `${c.id}@${i}` : c.id,
         label: count > 1 ? `${spec.label} ${i + 1}/${count}` : spec.label,
         kind: spec.kind,
         defaultConnectionType: spec.type,
-        position: [c.origin[0] + c.axis[0] * t, c.origin[1] + c.axis[1] * t, c.origin[2] + c.axis[2] * t],
+        position: at(t),
         axis: c.axis,
         up,
         bidirectional: c.kind !== 'pin_male',
+        segmentLength: c.length,
       });
+    }
+    // Axles, pins and their holes also take ½-length parts (half bushes, thin liftarms,
+    // half pins) at every half stud; these points are only offered to such thin parts.
+    if (HALF_STEP_KINDS.has(c.kind)) {
+      const halves = Math.round(c.length * 2);
+      for (let i = 0; i < halves && halves >= 2; i++) {
+        const t = (i - (halves - 1) / 2) * 0.5;
+        if (wholeOffsets.some((w) => Math.abs(w - t) < 0.05)) continue;
+        points.push({
+          id: `${c.id}@h${i}`,
+          label: `${spec.label} ½ ${i + 1}/${halves}`,
+          kind: spec.kind,
+          defaultConnectionType: spec.type,
+          position: at(t),
+          axis: c.axis,
+          up,
+          bidirectional: c.kind !== 'pin_male',
+          segmentLength: c.length,
+          halfStep: true,
+        });
+      }
     }
   }
   return points;

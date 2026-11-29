@@ -36,8 +36,8 @@ export const StatusBar: React.FC = () => {
 
   return (
     <>
-      <footer className="h-7 shrink-0 bg-[#15181d] border-t border-neutral-800 px-3 flex items-center justify-between text-[11px] text-neutral-400">
-        <div className="flex items-center gap-3">
+      <footer className="h-7 shrink-0 bg-[#15181d] border-t border-neutral-800 px-3 flex items-center justify-between gap-4 overflow-x-auto whitespace-nowrap text-[11px] text-neutral-400">
+        <div className="flex items-center gap-3 shrink-0">
           {editorMode === 'preview' ? (
             <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
               <Play className="w-3 h-3" /> Preview & Simulare
@@ -53,7 +53,7 @@ export const StatusBar: React.FC = () => {
             {isDirty ? ' *' : ''}
           </span>
           {lastSavedAt && (
-            <span className="text-neutral-500">
+            <span className="hidden lg:inline text-neutral-500">
               Salvat: {new Date(lastSavedAt).toLocaleTimeString()}
             </span>
           )}
@@ -72,7 +72,7 @@ export const StatusBar: React.FC = () => {
           </button>
         </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 shrink-0">
         {activeSnapCandidate && (
           <span className="text-cyan-400 font-medium animate-pulse">
             Snap: {activeSnapCandidate.connectionType.toUpperCase()} pregătit (Enter)
@@ -81,9 +81,9 @@ export const StatusBar: React.FC = () => {
         {editorMode === 'edit' && !activeSnapCandidate && (
           <span
             className="hidden xl:inline text-neutral-500"
-            title="Săgeți / PgUp-PgDn: mută (Shift: fin) • Q/E, W/S, A/D sau X/Y/Z: rotește 90° • C: clonează • Hover altă piesă + click punct: snap direct"
+            title="Space: comută Mutare/Rotește • Tab: schimbă gaura la plasare • Q/E: rotește 90° • F: întoarce 180° sau încadrează camera • C: Conectare DOF • L: selectează subansamblul • Ctrl+D: duplică"
           >
-            Săgeți: mută • Q/E/W/S/A/D: rotește • C: clonează • Click punct hover: snap
+            Space: Mută/Rotește • Tab: altă gaură • Q/E: rotește • F: întoarce/cameră • C: Conectare • L: subansamblu • Ctrl+D: duplică
           </span>
         )}
         <span>

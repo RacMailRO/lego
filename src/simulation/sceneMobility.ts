@@ -3,12 +3,19 @@
  * the Mechanism Map and the preview drag already use (MechanismAnalysis).
  */
 import * as THREE from 'three';
-import type { PartInstance, Vec3 } from '../core/types';
+import type { PartInstance, Quat, Vec3 } from '../core/types';
 import type { ExtractedConnector } from '../ldraw/connectorExtractor';
 import { getCachedLDrawGeometry } from '../ldraw/ldrawLoader';
 import { getPartDefinition } from '../parts/library';
 import { type Mate, type MatePart, type MateWarning } from './mateDetector';
-import type { AssemblyMode, ChainLoop, MechanismAnalysis, MechanismAssembly, SliderCrank } from './mechanismGraph';
+import type {
+  AssemblyMode,
+  ChainLoop,
+  GearboxSelectorSpec,
+  MechanismAnalysis,
+  MechanismAssembly,
+  SliderCrank,
+} from './mechanismGraph';
 import { analyzeMobility, type Mechanism, type MobilityOptions, type MobilityPart, type MobilityResult } from './mobility';
 import { detectSceneMatesCached, findClosedLinkLoops } from './sceneMates';
 
@@ -56,7 +63,15 @@ function describePart(part: PartInstance, connectors: ExtractedConnector[]): Mob
   const hasGear = connectors.some((c) => c.kind === 'gear');
   const isNonChassis =
     hasGear ||
-    connectors.some((c) => c.kind === 'ball_stud' || c.kind === 'ball_socket' || c.kind === 'slider') ||
+    connectors.some(
+      (c) =>
+        c.kind === 'ball_stud' ||
+        c.kind === 'ball_socket' ||
+        c.kind === 'slider' ||
+        c.kind === 'lead_screw' ||
+        c.kind === 'screw_nut' ||
+        c.kind === 'clutch_male'
+    ) ||
     connectors.length === 0;
   return {
     id: part.id,
@@ -68,33 +83,190 @@ function describePart(part: PartInstance, connectors: ExtractedConnector[]): Mob
   };
 }
 
-/** Parts that engage nothing are attached to the nearest part sharing (almost) their centre. */
-function proximityLinks(parts: PartInstance[], mates: Mate[]): Array<[string, string]> {
-  const mated = new Set<string>();
+/** Parts that engage nothing are attached iteratively to already-linked neighbours (by centre or touching LDraw bounds). */
+function proximityLinks(
+  parts: PartInstance[],
+  mates: Mate[],
+  excludeIds?: ReadonlySet<string>,
+  matePartById?: Map<string, MatePart>
+): Array<[string, string]> {
+  const linked = new Set<string>();
   for (const m of mates) {
-    mated.add(m.partAId);
-    mated.add(m.partBId);
+    linked.add(m.partAId);
+    linked.add(m.partBId);
   }
+  const unlinked = parts.filter((p) => !linked.has(p.id) && !excludeIds?.has(p.id));
+  if (unlinked.length === 0) return [];
+
+  const isConnectorless = (id: string): boolean => {
+    const conns = matePartById?.get(id)?.connectors;
+    return !conns || !conns.some((c) => c.kind !== 'stud');
+  };
+
+  // Precompute bounding boxes + bounding radii for parts that already belong to the structural graph
+  const boxInfo = new Map<
+    string,
+    { min: THREE.Vector3; max: THREE.Vector3; invQ: THREE.Quaternion; rad: number }
+  >();
+  for (const q of parts) {
+    const def = getPartDefinition(q.partId);
+    const g =
+      def?.geometrySpec.kind === 'ldraw' ? getCachedLDrawGeometry(def.geometrySpec.ldrawId) : null;
+    if (!g) continue;
+    if (!g.boundingBox) g.computeBoundingBox();
+    const bb = g.boundingBox;
+    if (!bb) continue;
+    const min = q.scale
+      ? new THREE.Vector3(bb.min.x * q.scale[0], bb.min.y * q.scale[1], bb.min.z * q.scale[2])
+      : bb.min;
+    const max = q.scale
+      ? new THREE.Vector3(bb.max.x * q.scale[0], bb.max.y * q.scale[1], bb.max.z * q.scale[2])
+      : bb.max;
+    const rad = Math.max(min.length(), max.length());
+    boxInfo.set(q.id, {
+      min,
+      max,
+      invQ: new THREE.Quaternion(...q.quaternion).invert(),
+      rad,
+    });
+  }
+  const tmpLocal = new THREE.Vector3();
+  const pointToPartBox = (pt: Vec3, q: PartInstance, centerDist: number): number => {
+    const info = boxInfo.get(q.id);
+    if (!info || centerDist > info.rad + 0.35) return centerDist;
+    tmpLocal
+      .set(pt[0] - q.position[0], pt[1] - q.position[1], pt[2] - q.position[2])
+      .applyQuaternion(info.invQ);
+    const dx = Math.max(info.min.x - tmpLocal.x, 0, tmpLocal.x - info.max.x);
+    const dy = Math.max(info.min.y - tmpLocal.y, 0, tmpLocal.y - info.max.y);
+    const dz = Math.max(info.min.z - tmpLocal.z, 0, tmpLocal.z - info.max.z);
+    return Math.hypot(dx, dy, dz);
+  };
+
   const links: Array<[string, string]> = [];
-  for (const p of parts) {
-    if (mated.has(p.id)) continue;
-    let best: PartInstance | null = null;
-    let bestDist = PROXIMITY_LINK_DISTANCE;
-    for (const q of parts) {
-      if (q === p || !mated.has(q.id)) continue;
-      const d = Math.hypot(
-        q.position[0] - p.position[0],
-        q.position[1] - p.position[1],
-        q.position[2] - p.position[2]
-      );
-      if (d < bestDist) {
-        bestDist = d;
-        best = q;
+  const attached = new Set<string>();
+  for (let pass = 0; pass < 32; pass++) {
+    let added = false;
+    const newlyLinked: PartInstance[] = [];
+    for (const p of unlinked) {
+      if (attached.has(p.id)) continue;
+      const useBox = isConnectorless(p.id);
+      let best: PartInstance | null = null;
+      let bestScore = Infinity;
+      for (const q of parts) {
+        if (q === p || !linked.has(q.id)) continue;
+        const centerDist = Math.hypot(
+          q.position[0] - p.position[0],
+          q.position[1] - p.position[1],
+          q.position[2] - p.position[2]
+        );
+        if (centerDist < PROXIMITY_LINK_DISTANCE) {
+          const score = centerDist;
+          if (score < bestScore) {
+            bestScore = score;
+            best = q;
+          }
+          continue;
+        }
+        if (useBox) {
+          const boxGap = pointToPartBox(p.position, q, centerDist);
+          if (boxGap < 0.25) {
+            const score = 0.75 + boxGap * 0.5 + centerDist * 0.01;
+            if (score < bestScore) {
+              bestScore = score;
+              best = q;
+            }
+          }
+        }
+      }
+      if (best) {
+        links.push([best.id, p.id]);
+        attached.add(p.id);
+        newlyLinked.push(p);
+        added = true;
       }
     }
-    if (best) links.push([best.id, p.id]);
+    if (!added) break;
+    for (const p of newlyLinked) linked.add(p.id);
   }
   return links;
+}
+
+/**
+ * When a model has no explicit `fixed` part, identifies the lower undercarriage side of any
+ * vertical-axis turntable (hub + ring gear) so the lower chassis anchors and the upper
+ * superstructure revolves above it.
+ */
+function findTurntableGroundPartIds(
+  parts: PartInstance[],
+  matePartById: Map<string, MatePart>,
+  mates: Mate[]
+): Set<string> {
+  if (parts.some((p) => p.mechanical?.fixed)) return new Set();
+  const partById = new Map(parts.map((p) => [p.id, p]));
+  const isTurntableHub = (id: string): boolean => {
+    const conns = matePartById.get(id)?.connectors ?? [];
+    return (
+      conns.some((c) => c.kind === 'pin_male' && c.friction === false && Boolean(c.stops)) &&
+      conns.some((c) => c.kind === 'pin_hole')
+    );
+  };
+  const isTurntableRing = (id: string): boolean => {
+    const conns = matePartById.get(id)?.connectors ?? [];
+    return conns.some((c) => c.kind === 'pin_hole') && conns.some((c) => c.kind === 'gear');
+  };
+
+  const groundIds = new Set<string>();
+  for (const m of mates) {
+    if (m.joint !== 'revolute' || Math.abs(m.axis[1]) <= 0.9) continue;
+    let ringId: string | null = null;
+    if (isTurntableHub(m.partAId) && isTurntableRing(m.partBId)) ringId = m.partBId;
+    else if (isTurntableHub(m.partBId) && isTurntableRing(m.partAId)) ringId = m.partAId;
+    if (!ringId) continue;
+
+    // Build structural graph removing the direct turntable bearing mates and ring gear meshes
+    const adj = new Map<string, string[]>();
+    for (const cm of mates) {
+      const samePair =
+        (cm.partAId === m.partAId && cm.partBId === m.partBId) ||
+        (cm.partAId === m.partBId && cm.partBId === m.partAId);
+      if (samePair) continue;
+      if (cm.joint === 'gear' && (cm.partAId === ringId || cm.partBId === ringId)) continue;
+      (adj.get(cm.partAId) ?? (adj.set(cm.partAId, []), adj.get(cm.partAId)!)).push(cm.partBId);
+      (adj.get(cm.partBId) ?? (adj.set(cm.partBId, []), adj.get(cm.partBId)!)).push(cm.partAId);
+    }
+
+    const bfs = (seed: string): Set<string> => {
+      const seen = new Set<string>([seed]);
+      const q = [seed];
+      for (let i = 0; i < q.length; i++) {
+        for (const nb of adj.get(q[i]) ?? []) {
+          if (!seen.has(nb)) {
+            seen.add(nb);
+            q.push(nb);
+          }
+        }
+      }
+      return seen;
+    };
+
+    const sideA = bfs(m.partAId);
+    if (sideA.has(m.partBId)) continue;
+    const sideB = bfs(m.partBId);
+    if (sideA.size < 4 || sideB.size < 4) continue;
+
+    const meanY = (ids: Set<string>): number => {
+      let sum = 0;
+      for (const id of ids) sum += partById.get(id)?.position[1] ?? 0;
+      return sum / ids.size;
+    };
+    const yA = meanY(sideA);
+    const yB = meanY(sideB);
+    if (Math.abs(yA - yB) > 1.0) {
+      groundIds.add(yA < yB ? m.partAId : m.partBId);
+    }
+  }
+  return groundIds;
 }
 
 export interface SceneMobilityReport {
@@ -330,6 +502,314 @@ function detectChainLoops(
   return results;
 }
 
+function detectGearboxSelectors(
+  parts: PartInstance[],
+  matePartById: Map<string, MatePart>,
+  mates: Mate[]
+): GearboxSelectorSpec[] {
+  const partById = new Map(parts.map((p) => [p.id, p]));
+  const worldConn = (mp: MatePart, c: ExtractedConnector) => {
+    const q = new THREE.Quaternion(...mp.quaternion);
+    const o = new THREE.Vector3(...c.origin).applyQuaternion(q).add(new THREE.Vector3(...mp.position));
+    const a = new THREE.Vector3(...c.axis).applyQuaternion(q).normalize();
+    return { o, a };
+  };
+
+  // Pre-collect parts with both clutch_female and gear connectors (clutch gears like 6542b)
+  const clutchGears: Array<{ partId: string; o: THREE.Vector3; a: THREE.Vector3 }> = [];
+  for (const mp of matePartById.values()) {
+    const cf = mp.connectors.find((c) => c.kind === 'clutch_female');
+    const hasGear = mp.connectors.some((c) => c.kind === 'gear');
+    if (!cf || !hasGear) continue;
+    const { o, a } = worldConn(mp, cf);
+    clutchGears.push({ partId: mp.id, o, a });
+  }
+  if (clutchGears.length === 0) return [];
+
+  // Prismatic adjacency for collecting rigid changeover lever clusters
+  const prismaticAdj = new Map<string, string[]>();
+  const cylOrRevAdj = new Map<string, Mate[]>();
+  const prismMatesByPart = new Map<string, Mate[]>();
+  for (const m of mates) {
+    if (m.joint === 'prismatic' && !m.freeSlide) {
+      (prismaticAdj.get(m.partAId) ?? (prismaticAdj.set(m.partAId, []), prismaticAdj.get(m.partAId)!)).push(m.partBId);
+      (prismaticAdj.get(m.partBId) ?? (prismaticAdj.set(m.partBId, []), prismaticAdj.get(m.partBId)!)).push(m.partAId);
+      (prismMatesByPart.get(m.partAId) ?? (prismMatesByPart.set(m.partAId, []), prismMatesByPart.get(m.partAId)!)).push(m);
+      (prismMatesByPart.get(m.partBId) ?? (prismMatesByPart.set(m.partBId, []), prismMatesByPart.get(m.partBId)!)).push(m);
+    } else if ((m.joint === 'cylindrical' || m.joint === 'revolute') && !m.freeSlide) {
+      (cylOrRevAdj.get(m.partAId) ?? (cylOrRevAdj.set(m.partAId, []), cylOrRevAdj.get(m.partAId)!)).push(m);
+      (cylOrRevAdj.get(m.partBId) ?? (cylOrRevAdj.set(m.partBId, []), cylOrRevAdj.get(m.partBId)!)).push(m);
+    }
+  }
+
+  const rawSelectors: Array<{ spec: GearboxSelectorSpec; sortPos: Vec3 }> = [];
+  for (const p of parts) {
+    const mp = matePartById.get(p.id);
+    if (!mp) continue;
+    const ringConn = mp.connectors.find((c) => c.kind === 'clutch_male');
+    if (!ringConn) continue;
+
+    const { o: ringO, a: ringAx } = worldConn(mp, ringConn);
+    let negGearPartId: string | undefined;
+    let posGearPartId: string | undefined;
+    let negAbsS = Infinity;
+    let posAbsS = Infinity;
+
+    for (const g of clutchGears) {
+      if (g.partId === p.id) continue;
+      if (Math.abs(g.a.dot(ringAx)) < 0.98) continue;
+      const delta = g.o.clone().sub(ringO);
+      const s = delta.dot(ringAx);
+      const radial = delta.addScaledVector(ringAx, -s).length();
+      if (radial > 0.15 || Math.abs(s) < 0.7 || Math.abs(s) > 2.2) continue;
+      if (s < 0 && Math.abs(s) < negAbsS) {
+        negAbsS = Math.abs(s);
+        negGearPartId = g.partId;
+      } else if (s > 0 && Math.abs(s) < posAbsS) {
+        posAbsS = Math.abs(s);
+        posGearPartId = g.partId;
+      }
+    }
+    if (!negGearPartId && !posGearPartId) continue;
+
+    const minAbsS = Math.min(negAbsS, posAbsS);
+    const shiftDistance = Number(Math.min(0.55, Math.max(0.35, minAbsS - 1.0)).toFixed(3));
+
+    // Discover optional pivoted changeover catch lever perpendicular to ringAx
+    let catchCluster: GearboxSelectorSpec['catchCluster'] | undefined;
+    let bestPivotScore = Infinity;
+    for (const cp of parts) {
+      if (cp.id === p.id || cp.mechanical?.fixed) continue;
+      const cmp = matePartById.get(cp.id);
+      if (!cmp) continue;
+      for (const bore of cmp.connectors) {
+        if (bore.kind !== 'axle_bore') continue;
+        const { o: pivot, a: cAx } = worldConn(cmp, bore);
+        if (Math.abs(cAx.dot(ringAx)) > 0.15) continue;
+        const toRing = ringO.clone().sub(pivot);
+        const axialOff = Math.abs(toRing.dot(ringAx));
+        if (axialOff > 0.6) continue;
+        const rPerp = toRing.clone().addScaledVector(cAx, -toRing.dot(cAx));
+        const rLen = rPerp.length();
+        if (rLen < 1.0 || rLen > 3.5) continue;
+        const tang = new THREE.Vector3().crossVectors(cAx, rPerp);
+        const denom = tang.lengthSq();
+        if (denom < 0.25 || Math.abs(tang.dot(ringAx)) < 0.5) continue;
+
+        // Confirm this bore sits on a pivotal axle that rotates relative to something else
+        const prismMatch = (prismMatesByPart.get(cp.id) ?? []).find((pm) => {
+          const otherId = pm.partAId === cp.id ? pm.partBId : pm.partAId;
+          return (
+            Math.abs(pm.axis[0] * cAx.x + pm.axis[1] * cAx.y + pm.axis[2] * cAx.z) > 0.98 &&
+            (cylOrRevAdj.get(otherId)?.length ?? 0) > 0
+          );
+        });
+        if (!prismMatch) continue;
+
+        const score = ringO.distanceTo(pivot);
+        if (score < bestPivotScore) {
+          bestPivotScore = score;
+          const sinA = Math.max(-0.85, Math.min(0.85, (tang.dot(ringAx) * shiftDistance) / denom));
+          const clusterSet = new Set<string>([cp.id]);
+          const queue = [cp.id];
+          while (queue.length > 0 && clusterSet.size < 16) {
+            const cur = queue.shift()!;
+            for (const nb of prismaticAdj.get(cur) ?? []) {
+              if (clusterSet.has(nb)) continue;
+              if (partById.get(nb)?.mechanical?.fixed) continue;
+              clusterSet.add(nb);
+              queue.push(nb);
+            }
+          }
+          catchCluster = {
+            partIds: Array.from(clusterSet),
+            pivot: [pivot.x, pivot.y, pivot.z],
+            axis: [cAx.x, cAx.y, cAx.z],
+            angleForPosShift: Math.asin(sinA),
+          };
+        }
+      }
+    }
+
+    rawSelectors.push({
+      sortPos: p.position,
+      spec: {
+        id: `selector-${p.id}`,
+        label: '',
+        ringPartId: p.id,
+        slideAxis: [ringAx.x, ringAx.y, ringAx.z],
+        shiftDistance,
+        ...(negGearPartId ? { negGearPartId } : {}),
+        ...(posGearPartId ? { posGearPartId } : {}),
+        ...(catchCluster ? { catchCluster } : {}),
+      },
+    });
+  }
+
+  rawSelectors.sort(
+    (a, b) => a.sortPos[2] - b.sortPos[2] || a.sortPos[0] - b.sortPos[0] || a.sortPos[1] - b.sortPos[1]
+  );
+  return rawSelectors.map((entry, idx) => ({
+    ...entry.spec,
+    label: rawSelectors.length > 1 ? `Selector cutii #${idx + 1}` : 'Selector cutie',
+  }));
+}
+
+export function isRotaryMotorPart(
+  part: PartInstance,
+  connectors?: ExtractedConnector[]
+): boolean {
+  if (part.mechanical?.rpm !== undefined) return true;
+  const def = getPartDefinition(part.partId);
+  if (def?.category !== 'Motors') return false;
+  if (/actuator|piston|bracket|holder/i.test(def.name)) return false;
+  if (
+    connectors?.some(
+      (c) => c.kind === 'slider' || c.kind === 'slider_bore' || c.kind === 'lead_screw' || c.kind === 'screw_nut'
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function describeClutchBranch(
+  gearPartId: string,
+  ringPartId: string,
+  allModes: AssemblyMode[],
+  partById: Map<string, PartInstance>,
+  matePartById: Map<string, MatePart>
+): string | undefined {
+  let best: AssemblyMode | null = null;
+  for (const m of allModes) {
+    let hasGear = false;
+    let hasRing = false;
+    for (const mem of m.members) {
+      if (mem.partId === gearPartId) hasGear = true;
+      if (mem.partId === ringPartId) {
+        hasRing = true;
+        break;
+      }
+    }
+    if (!hasGear || hasRing) continue;
+    if (!best || m.members.length < best.members.length) best = m;
+  }
+  if (!best) return undefined;
+
+  let hasActuator = false;
+  let hasMiniActuator = false;
+  let hasClawOrBucket = false;
+  let hasWheelOrTread = false;
+  for (const mem of best.members) {
+    const p = partById.get(mem.partId);
+    const conns = matePartById.get(mem.partId)?.connectors ?? [];
+    if (conns.some((c) => c.kind === 'slider' || c.kind === 'lead_screw' || c.kind === 'screw_nut')) {
+      hasActuator = true;
+      if (p && /mini|4\s*x\s*1/i.test(p.name)) hasMiniActuator = true;
+    }
+    if (p && /claw|grabber|bucket|shovel|scoop|blade|gripper/i.test(p.name)) hasClawOrBucket = true;
+    if (p && /wheel|tire|tyre|tread|sprocket/i.test(p.name)) hasWheelOrTread = true;
+  }
+
+  let roleLabel = 'Mecanism';
+  if (hasClawOrBucket && best.members.length < 100) roleLabel = 'Gheară';
+  else if (hasMiniActuator) roleLabel = 'Mini-Actuator';
+  else if (hasActuator && best.members.length >= 180) roleLabel = 'Braț / Actuator';
+  else if (hasActuator) roleLabel = 'Actuator';
+  else if (hasWheelOrTread) roleLabel = 'Roți / Tracțiune';
+
+  return `${roleLabel} (${best.members.length}p)`;
+}
+
+function enrichGearboxSelectors(
+  selectors: GearboxSelectorSpec[],
+  assemblies: MechanismAssembly[],
+  partById: Map<string, PartInstance>,
+  matePartById: Map<string, MatePart>
+): void {
+  if (selectors.length === 0) return;
+  const allModes = assemblies.flatMap((a) => a.modes ?? []);
+  for (const sel of selectors) {
+    if (sel.catchCluster && sel.catchCluster.partIds.length > 0) {
+      const catchSet = new Set(sel.catchCluster.partIds);
+      const primaryId = sel.catchCluster.partIds[0];
+      let bestCatch: AssemblyMode | null = null;
+      for (const m of allModes) {
+        if (!m.members.some((x) => x.partId === primaryId)) continue;
+        if (!m.members.every((x) => catchSet.has(x.partId))) continue;
+        if (!bestCatch || m.members.length < bestCatch.members.length) bestCatch = m;
+      }
+      if (bestCatch) {
+        const mem = bestCatch.members.find((x) => x.partId === primaryId);
+        const ax = mem?.axis ?? sel.catchCluster.axis;
+        const dot =
+          ax[0] * sel.catchCluster.axis[0] +
+          ax[1] * sel.catchCluster.axis[1] +
+          ax[2] * sel.catchCluster.axis[2];
+        const sign = dot * (mem?.ratio ?? 1);
+        sel.catchCluster.modeId = bestCatch.id;
+        sel.catchCluster.modeAxisSign = Math.abs(sign) > 1e-4 ? sign : 1;
+      }
+    }
+    if (sel.negGearPartId) {
+      const lbl = describeClutchBranch(sel.negGearPartId, sel.ringPartId, allModes, partById, matePartById);
+      if (lbl) sel.negLabel = lbl;
+    }
+    if (sel.posGearPartId) {
+      const lbl = describeClutchBranch(sel.posGearPartId, sel.ringPartId, allModes, partById, matePartById);
+      if (lbl) sel.posLabel = lbl;
+    }
+  }
+}
+
+/**
+ * Applies `-1 | 0 | +1` driving-ring shift positions (and associated changeover catch rotations)
+ * onto an unshifted rest parts snapshot.
+ */
+export function applyGearboxSelectorStates(
+  baseParts: PartInstance[],
+  selectors: GearboxSelectorSpec[],
+  states: Record<string, -1 | 0 | 1>
+): PartInstance[] {
+  let out = baseParts;
+  for (const sel of selectors) {
+    const st = states[sel.id] ?? 0;
+    if (st === 0) continue;
+    const shift = st * sel.shiftDistance;
+    const catchSet = sel.catchCluster ? new Set(sel.catchCluster.partIds) : null;
+    const qRot = sel.catchCluster
+      ? new THREE.Quaternion().setFromAxisAngle(
+          new THREE.Vector3(...sel.catchCluster.axis).normalize(),
+          st * sel.catchCluster.angleForPosShift
+        )
+      : null;
+    const pivot = sel.catchCluster ? new THREE.Vector3(...sel.catchCluster.pivot) : null;
+    out = out.map((p) => {
+      if (p.id === sel.ringPartId) {
+        return {
+          ...p,
+          position: [
+            p.position[0] + sel.slideAxis[0] * shift,
+            p.position[1] + sel.slideAxis[1] * shift,
+            p.position[2] + sel.slideAxis[2] * shift,
+          ] as Vec3,
+        };
+      }
+      if (catchSet?.has(p.id) && qRot && pivot) {
+        const nextPos = new THREE.Vector3(...p.position).sub(pivot).applyQuaternion(qRot).add(pivot);
+        const nextQuat = qRot.clone().multiply(new THREE.Quaternion(...p.quaternion)).normalize();
+        return {
+          ...p,
+          position: [nextPos.x, nextPos.y, nextPos.z] as Vec3,
+          quaternion: [nextQuat.x, nextQuat.y, nextQuat.z, nextQuat.w] as Quat,
+        };
+      }
+      return p;
+    });
+  }
+  return out;
+}
+
 export function analyzeSceneMobility(
   parts: PartInstance[],
   mobilityOptions: MobilityOptions = {}
@@ -337,10 +817,11 @@ export function analyzeSceneMobility(
   const t0 = now();
   const partById = new Map(parts.map((p) => [p.id, p]));
   const { mateParts, mates: rawMates, warnings: mateWarnings } = detectSceneMatesCached(parts);
-  // A motor housing is fixed, but its output axle_bore spins freely around its axis to drive the attached axle.
+  const matePartById = new Map(mateParts.map((mp) => [mp.id, mp]));
+  // Only true rotary motors spin their output axle freely; linear actuators & brackets keep axial locks intact.
   const isMotor = (id: string): boolean => {
     const p = partById.get(id);
-    return Boolean(p && (p.mechanical?.rpm !== undefined || getPartDefinition(p.partId)?.category === 'Motors'));
+    return Boolean(p && isRotaryMotorPart(p, matePartById.get(id)?.connectors));
   };
   const mates = rawMates.map((m) =>
     m.joint === 'prismatic' && (isMotor(m.partAId) || isMotor(m.partBId))
@@ -403,13 +884,21 @@ export function analyzeSceneMobility(
     }
   }
   const rawChainLoops = findClosedLinkLoops(parts, mateParts);
+  const chainLoopPartIds = new Set<string>(rawChainLoops.flatMap((loop) => loop.map((p) => p.id)));
   injectChainCouplingMates(rawChainLoops, mateParts, mates);
   const t1 = now();
 
-  const mobilityParts = parts.map((p, i) => describePart(p, mateParts[i].connectors));
+  const turntableGroundIds = findTurntableGroundPartIds(parts, matePartById, mates);
+  const mobilityParts = parts.map((p, i) => {
+    const mp = describePart(p, mateParts[i].connectors);
+    return turntableGroundIds.has(p.id) ? { ...mp, fixed: true } : mp;
+  });
   const mobility = analyzeMobility(mobilityParts, mates, {
     ...mobilityOptions,
-    rigidLinks: [...(mobilityOptions.rigidLinks ?? []), ...proximityLinks(parts, mates)],
+    rigidLinks: [
+      ...(mobilityOptions.rigidLinks ?? []),
+      ...proximityLinks(parts, mates, chainLoopPartIds, matePartById),
+    ],
   });
   const t2 = now();
   const nameOf = (id: string): string => partById.get(id)?.name ?? id;
@@ -481,7 +970,6 @@ export function analyzeSceneMobility(
 
   const anchoredIds = new Set(mobility.anchoredPartIds);
   const movableIds = new Set(mobility.movingPartIds);
-  const matePartById = new Map(mateParts.map((mp) => [mp.id, mp]));
   const detectedChains = detectChainLoops(rawChainLoops, partById, matePartById, assemblies);
   const chainLoops: ChainLoop[] = [];
   for (const { loop, assembly } of detectedChains) {
@@ -564,6 +1052,9 @@ export function analyzeSceneMobility(
     }
   }
 
+  const gearboxSelectors = detectGearboxSelectors(parts, matePartById, mates);
+  enrichGearboxSelectors(gearboxSelectors, assemblies, partById, matePartById);
+
   return {
     analysis: {
       anchoredIds,
@@ -574,6 +1065,8 @@ export function analyzeSceneMobility(
       mates,
       chainLoops: chainLoops.length > 0 ? chainLoops : undefined,
       sliderCranks: sliderCranks.length > 0 ? sliderCranks : undefined,
+      kinematicComponents: mobility.components.length > 0 ? mobility.components : undefined,
+      gearboxSelectors: gearboxSelectors.length > 0 ? gearboxSelectors : undefined,
     },
     mobility,
     mates,

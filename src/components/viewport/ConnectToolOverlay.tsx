@@ -58,6 +58,8 @@ export const ConnectToolOverlay: React.FC = () => {
   const selectedIds = useStudioStore((s) => s.selectedIds);
   const hoveredId = useStudioStore((s) => s.hoveredId);
   const alignPinnedIds = useStudioStore((s) => s.alignPinnedIds);
+  const connectJointTolerance = useStudioStore((s) => s.connectJointTolerance);
+  const setConnectFeedback = useStudioStore((s) => s.setConnectFeedback);
   const applySolvedConnectTransforms = useStudioStore((s) => s.applySolvedConnectTransforms);
 
   const extraAnchoredSet = useMemo(() => new Set(alignPinnedIds), [alignPinnedIds]);
@@ -83,11 +85,13 @@ export const ConnectToolOverlay: React.FC = () => {
     if (!activeSource) return undefined;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         setSourceAnchor(null);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [activeSource]);
 
   const movingIdSet = useMemo(() => {
@@ -176,14 +180,15 @@ export const ConnectToolOverlay: React.FC = () => {
       split.targetPart,
       split.targetPoint,
       activeSource.movingPartIds,
-      extraAnchoredSet
+      extraAnchoredSet,
+      connectJointTolerance
     );
     if (!solved) return null;
     return { ...solved, splitParts: split.parts };
-  }, [activeSource, hoveredPoint, parts, extraAnchoredSet]);
+  }, [activeSource, hoveredPoint, parts, extraAnchoredSet, connectJointTolerance]);
 
   const ghostMovingTransforms = useMemo(() => {
-    if (!alignmentPreview) return [];
+    if (!alignmentPreview || alignmentPreview.ok === false) return [];
     const list: Array<{
       part: PartInstance;
       position: Vec3;
@@ -249,6 +254,7 @@ export const ConnectToolOverlay: React.FC = () => {
           pointId: hit.point.id,
           movingPartIds,
         });
+        setConnectFeedback(null);
         setHoveredPointId(null);
         setPinnedPartId(null);
         return;
@@ -276,10 +282,20 @@ export const ConnectToolOverlay: React.FC = () => {
         split.targetPart,
         split.targetPoint,
         activeSource.movingPartIds,
-        extraAnchoredSet
+        extraAnchoredSet,
+        connectJointTolerance
       );
       if (!solved) {
         console.warn('[DOF-Connect] solveConnectWithDOF returned null');
+        return;
+      }
+      if (solved.ok === false) {
+        setConnectFeedback({
+          ok: false,
+          message:
+            solved.reason ??
+            'Alinierea nu poate fi realizată fără a deforma îmbinările curente.',
+        });
         return;
       }
       applySolvedConnectTransforms(
@@ -295,6 +311,13 @@ export const ConnectToolOverlay: React.FC = () => {
           : undefined,
         split.replacements.size > 0 ? split.replacements : undefined
       );
+      const movedCount = solved.movedPartCount ?? solved.transforms.size;
+      setConnectFeedback({
+        ok: true,
+        message: solved.usedTolerance
+          ? `Aliniat cu toleranță ±${connectJointTolerance.toFixed(2)} M (${movedCount} piese, deviație max. ${(solved.mateResidual ?? 0).toFixed(3)} M).`
+          : `Aliniat exact (${movedCount} piese ajustate).`,
+      });
       setSourceAnchor(null);
       setHoveredPointId(null);
       setPinnedPartId(null);
@@ -316,6 +339,8 @@ export const ConnectToolOverlay: React.FC = () => {
     parts,
     selectedIds,
     extraAnchoredSet,
+    connectJointTolerance,
+    setConnectFeedback,
     applySolvedConnectTransforms,
   ]);
 
@@ -367,18 +392,33 @@ export const ConnectToolOverlay: React.FC = () => {
       })}
 
       {activeSource && hoveredPoint && (
-        <Line
-          points={[
-            [activeSource.point.worldPos.x, activeSource.point.worldPos.y, activeSource.point.worldPos.z],
-            [hoveredPoint.worldPos.x, hoveredPoint.worldPos.y, hoveredPoint.worldPos.z],
-          ]}
-          color="#facc15"
-          lineWidth={2}
-          dashed
-          dashSize={0.25}
-          gapSize={0.15}
-          depthTest={false}
-        />
+        <>
+          <Line
+            points={[
+              [activeSource.point.worldPos.x, activeSource.point.worldPos.y, activeSource.point.worldPos.z],
+              [hoveredPoint.worldPos.x, hoveredPoint.worldPos.y, hoveredPoint.worldPos.z],
+            ]}
+            color={alignmentPreview?.ok === false ? '#f87171' : '#facc15'}
+            lineWidth={2}
+            dashed
+            dashSize={0.25}
+            gapSize={0.15}
+            depthTest={false}
+          />
+          {alignmentPreview?.ok === false && (
+            <Html
+              position={hoveredPoint.worldPos}
+              center
+              distanceFactor={8}
+              zIndexRange={[10, 0]}
+              style={{ pointerEvents: 'none' }}
+            >
+              <div className="px-2 py-0.5 rounded bg-red-900/95 border border-red-500/60 text-red-100 text-[10px] font-medium shadow max-w-[220px] text-center translate-y-4">
+                Blocat (eroare {(alignmentPreview.goalResidual ?? 0).toFixed(2)} M) — ajustează toleranța
+              </div>
+            </Html>
+          )}
+        </>
       )}
 
       {ghostMovingTransforms.map(({ part, position, quaternion }) => (

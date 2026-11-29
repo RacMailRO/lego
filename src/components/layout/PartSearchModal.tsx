@@ -76,11 +76,13 @@ export const PartSearchModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 backdrop-blur-xs pt-12 px-4"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 backdrop-blur-xs pt-3 sm:pt-12 px-2.5 sm:px-4"
       onClick={() => setOpen(false)}
     >
       <div
-        className="w-full max-w-5xl max-h-[82vh] bg-[#1e2228] border border-neutral-700/80 rounded-xl shadow-2xl flex flex-col overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        className="w-full max-w-5xl max-h-[90dvh] sm:max-h-[82vh] bg-[#1e2228] border border-neutral-700/80 rounded-xl shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
@@ -174,7 +176,7 @@ export const PartSearchModal: React.FC = () => {
                         className={`absolute top-2 right-2 z-10 p-1 rounded transition ${
                           isFav
                             ? 'text-amber-400'
-                            : 'text-neutral-600 opacity-0 group-hover:opacity-100 hover:text-neutral-300'
+                            : 'text-neutral-600 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 hover:text-neutral-300'
                         }`}
                         title="Favorite"
                       >

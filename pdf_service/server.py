@@ -8,6 +8,7 @@ See docs/PDF_ASSISTED_BUILD.md for the data contract.
 """
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -234,6 +235,7 @@ def project_view(project_id: str) -> dict:
         },
         "inventory": _inventory_rows(layout),
         "steps": steps,
+        "records": _count_records(project_id),
         "job": job.to_dict() if job else None,
     }
 
@@ -357,6 +359,73 @@ def get_job(project_id: str) -> dict:
     if not job:
         return {"status": "idle"}
     return job.to_dict()
+
+
+# --------------------------------------------------------------------------- training records (M4)
+
+MAX_RECORD_BYTES = 5_000_000
+
+
+def _records_path(project_id: str) -> Path:
+    return _layout(project_id).root / "training" / "step_records.jsonl"
+
+
+def _count_records(project_id: str) -> int:
+    path = _records_path(project_id)
+    if not path.exists():
+        return 0
+    with path.open("r", encoding="utf-8") as f:
+        return sum(1 for line in f if line.strip())
+
+
+@app.post("/projects/{project_id}/records")
+async def add_step_record(project_id: str, request: Request) -> dict:
+    """Append one confirmed step (user placements + context) as a JSON line.
+
+    These are the labelled examples for learning placement from the instruction images;
+    format: docs/PDF_ASSISTED_BUILD.md, section "Training records".
+    """
+    layout = _layout(project_id)
+    if not layout.root.exists():
+        raise HTTPException(404, "project not found")
+    body = await request.body()
+    if len(body) > MAX_RECORD_BYTES:
+        raise HTTPException(413, "record too large")
+    try:
+        record = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, f"invalid JSON: {exc}") from exc
+    step = record.get("step") if isinstance(record, dict) else None
+    step_key = (step.get("key") if isinstance(step, dict) else None) or (
+        record.get("step_key") if isinstance(record, dict) else None
+    )
+    if not step_key:
+        raise HTTPException(400, "record must be an object with step.key")
+    record["server_received_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    path = _records_path(project_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _jobs_lock, path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+    return {"ok": True, "records": _count_records(project_id)}
+
+
+@app.get("/projects/{project_id}/part-image/{ref}")
+def get_part_image(project_id: str, ref: str) -> FileResponse:
+    """Reference photo of an inventory row (Rebrickable), cached under workspace/_cache."""
+    from lego_mpd.set_inventory import InventoryRow
+    layout = _layout(project_id)
+    inv = read_json(layout.set_inventory) or {}
+    row = next((r for r in inv.get("rows", []) if r.get("ref") == ref), None)
+    if not row or not row.get("img_url"):
+        raise HTTPException(404, "no image for this part")
+    url = row["img_url"]
+    path = layout.rebrickable_cache / "img" / (re.sub(r"[^\w.-]", "_", url.rsplit("/", 1)[-1]) or ref)
+    if not path.exists():
+        # part_image() downloads into the cache; it returns None when offline
+        from lego_mpd.set_inventory import part_image
+        if part_image(InventoryRow.model_validate(row), layout.rebrickable_cache) is None or not path.exists():
+            raise HTTPException(404, "image unavailable")
+    return FileResponse(path, headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/projects/{project_id}/files/{file_path:path}")

@@ -55,6 +55,7 @@ export const MarqueeSelectionController: React.FC<MarqueeSelectionControllerProp
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
       if (e.button !== 0) return;
       const state = useStudioStore.getState();
       if (state.editorMode !== 'edit' || state.activeTool === 'measure') return;

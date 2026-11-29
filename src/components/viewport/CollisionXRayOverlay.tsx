@@ -4,6 +4,7 @@ import { Edges } from '@react-three/drei';
 import type { PartInstance, Quat, Vec3 } from '../../core/types';
 import { getPartDefinition } from '../../parts/library';
 import { usePartGeometry } from '../../geometry/usePartGeometry';
+import { getLivePreviewPose } from '../../simulation/livePreviewBridge';
 import { useStudioStore } from '../../store/useStudioStore';
 
 interface XRayPartMeshProps {
@@ -23,7 +24,7 @@ const XRayPartMesh: React.FC<XRayPartMeshProps> = React.memo(({ part, position, 
   const edgeColor = isMoving ? '#fde047' : '#fca5a5';
 
   return (
-    <group position={position} quaternion={quaternion}>
+    <group position={position} quaternion={quaternion} scale={part.scale}>
       <mesh geometry={geometry} renderOrder={isMoving ? 999 : 998}>
         <meshBasicMaterial
           color={fillColor}
@@ -58,12 +59,13 @@ export const CollisionXRayOverlay: React.FC = () => {
       {obstacleIds.map((id) => {
         const part = partMap.get(id);
         if (!part) return null;
+        const live = editorMode === 'preview' ? getLivePreviewPose(id) : undefined;
         return (
           <XRayPartMesh
             key={`obs-${id}`}
             part={part}
-            position={part.position}
-            quaternion={part.quaternion}
+            position={live ? live.position : part.position}
+            quaternion={live ? live.quaternion : part.quaternion}
             role="obstacle"
           />
         );
@@ -72,12 +74,13 @@ export const CollisionXRayOverlay: React.FC = () => {
         const part = partMap.get(id);
         if (!part) return null;
         const ghost = ghostMap.get(id);
+        const live = !ghost && editorMode === 'preview' ? getLivePreviewPose(id) : undefined;
         return (
           <XRayPartMesh
             key={`mov-${id}`}
             part={part}
-            position={ghost ? ghost.position : part.position}
-            quaternion={ghost ? ghost.quaternion : part.quaternion}
+            position={ghost ? ghost.position : (live ? live.position : part.position)}
+            quaternion={ghost ? ghost.quaternion : (live ? live.quaternion : part.quaternion)}
             role="moving"
           />
         );

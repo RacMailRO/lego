@@ -6,6 +6,7 @@ import { CLASSIC_507_MECHANISMS } from '../simulation/movements507Demo';
 import { detectSceneMatesCached } from '../simulation/sceneMates';
 import { buildAnsambluRoataProject, buildAnsambluRoataReferenceProject } from './ansambluRoata';
 import { EXTRACTED_TECHNICAL_SOLUTIONS } from './extractedSolutions';
+import omrCatalog from './omrCatalog.generated.json';
 
 export type ModelCategory = 'Mecanisme' | 'Vehicule' | 'Personalizate';
 
@@ -27,6 +28,15 @@ export interface ModelLibraryEntry {
   project?: ProjectData;
   projectFactory?: () => ProjectData;
   mpdUrl?: string;
+  /** Metadate extrase automat din fișierele OMR (scripts/modelIndex.ts) */
+  omr?: {
+    setNumber: string | null;
+    theme: string;
+    modelType: string;
+    year: number | null;
+    author: string | null;
+    alternate: string | null;
+  };
 }
 
 export interface SaveModelOptions {
@@ -209,6 +219,91 @@ const BUILT_IN_MODELS: ModelLibraryEntry[] = [
     mpdUrl: '/ldraw/models/42049-1.mpd',
   },
 ];
+
+// ---------------------------------------------------------------------------
+// Modele OMR indexate automat din public/ldraw/models/** (vezi scripts/modelIndex.ts)
+// ---------------------------------------------------------------------------
+
+interface OmrCatalogModel {
+  file: string;
+  setNumber: string | null;
+  name: string;
+  alternate: string | null;
+  theme: string;
+  modelType: string;
+  year: number | null;
+  author: string | null;
+  keywords: string[];
+  partCount: number;
+}
+
+export const OMR_FOLDER_PREFIX = 'OMR · ';
+
+function omrEra(year: number | null): string {
+  if (!year) return 'An necunoscut';
+  const decade = Math.floor(year / 10) * 10;
+  return `${decade}–${decade + 9}`;
+}
+
+function buildOmrEntries(curated: ModelLibraryEntry[]): ModelLibraryEntry[] {
+  const fileName = (url: string) => url.split('/').pop()!.toLowerCase();
+  const curatedFiles = new Set(curated.filter((m) => m.mpdUrl).map((m) => fileName(m.mpdUrl!)));
+  const seen = new Set<string>();
+  const out: ModelLibraryEntry[] = [];
+  for (const m of (omrCatalog as { models: OmrCatalogModel[] }).models) {
+    const base = fileName(m.file);
+    // Modelele curate manual (Vehicule Technic) au prioritate; dublurile din subfoldere sunt ignorate
+    if (curatedFiles.has(base) || seen.has(base)) continue;
+    seen.add(base);
+    const setLabel = m.setNumber ? m.setNumber.replace(/-1$/, '') : null;
+    const name = m.alternate
+      ? `${m.alternate} (${setLabel ?? m.name} · alternativ)`
+      : setLabel
+        ? `${m.name} (${setLabel})`
+        : m.name;
+    const themeTop = m.theme.split(' / ')[0] || 'Necunoscută';
+    const description = [
+      m.alternate ? `Model alternativ al setului ${m.name}.` : null,
+      `LEGO ${m.theme}${m.setNumber ? ` ${m.setNumber}` : ''}${m.year ? ` (${m.year})` : ''}`,
+      m.modelType,
+      m.author ? `autor OMR: ${m.author}` : null,
+      m.keywords.length ? m.keywords.join(', ') : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    out.push({
+      id: `omr-${base.replace(/\.(mpd|ldr)$/, '')}`,
+      name,
+      category: 'Vehicule',
+      folder: `${OMR_FOLDER_PREFIX}${m.modelType}`,
+      subfolder: `${themeTop} · ${omrEra(m.year)}`,
+      description,
+      partCount: m.partCount,
+      builtIn: true,
+      validatedClean: false,
+      overlapCount: 0,
+      updatedAt: BUILTIN_DATE,
+      mpdUrl: `/ldraw/models/${m.file.split('/').map(encodeURIComponent).join('/')}`,
+      omr: {
+        setNumber: m.setNumber,
+        theme: m.theme,
+        modelType: m.modelType,
+        year: m.year,
+        author: m.author,
+        alternate: m.alternate,
+      },
+    });
+  }
+  // Ordine stabilă: tip → an → nume
+  return out.sort(
+    (a, b) =>
+      a.folder.localeCompare(b.folder, 'ro') ||
+      (a.omr?.year ?? 0) - (b.omr?.year ?? 0) ||
+      a.name.localeCompare(b.name, 'ro', { numeric: true })
+  );
+}
+
+BUILT_IN_MODELS.push(...buildOmrEntries(BUILT_IN_MODELS));
 
 function readCustomModels(): ModelLibraryEntry[] {
   if (typeof localStorage === 'undefined') return [];

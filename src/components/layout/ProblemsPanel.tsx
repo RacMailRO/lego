@@ -1,5 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Eye, EyeOff, RefreshCw, Sparkles, X, Unlink, Layers, Wrench } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  RefreshCw,
+  Sparkles,
+  X,
+  Unlink,
+  Layers,
+  Wrench,
+} from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { structuralValidator } from '../../simulation/simulationInterface';
 import {
@@ -18,6 +29,8 @@ export const ProblemsPanel: React.FC = () => {
   const selectPart = useStudioStore((s) => s.selectPart);
   const autoResolveOverlaps = useStudioStore((s) => s.autoResolveOverlaps);
   const alignMisalignedConnector = useStudioStore((s) => s.alignMisalignedConnector);
+  const connectFeedback = useStudioStore((s) => s.connectFeedback);
+  const setConnectFeedback = useStudioStore((s) => s.setConnectFeedback);
   const setProblemsPanelOpen = useStudioStore((s) => s.setProblemsPanelOpen);
 
   const [tab, setTab] = useState<'overlaps' | 'unconnected'>('overlaps');
@@ -133,6 +146,32 @@ export const ProblemsPanel: React.FC = () => {
       <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
         {tab === 'overlaps' ? (
           <>
+            {connectFeedback && (
+              <div
+                className={`p-1.5 rounded border text-[10px] flex items-start justify-between gap-1 ${
+                  connectFeedback.ok
+                    ? 'bg-emerald-950/50 border-emerald-700/50 text-emerald-200'
+                    : 'bg-amber-950/50 border-amber-700/50 text-amber-200'
+                }`}
+              >
+                <div className="flex items-start gap-1 min-w-0">
+                  {connectFeedback.ok ? (
+                    <CheckCircle2 className="w-3 h-3 shrink-0 text-emerald-400 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-3 h-3 shrink-0 text-amber-400 mt-0.5" />
+                  )}
+                  <span className="leading-snug">{connectFeedback.message}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConnectFeedback(null)}
+                  className="text-neutral-400 hover:text-white shrink-0"
+                  title="Ascunde"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
             {overlapPairs.length > 0 && (
               <div className="flex items-center justify-between gap-2 pb-1 border-b border-neutral-800/70">
                 <span className="text-[10px] text-neutral-400">
@@ -216,6 +255,9 @@ export const ProblemsPanel: React.FC = () => {
                               </div>
                               <div className="text-[9px] text-amber-400/90">
                                 {item.jointKind} • decalaj {item.distance.toFixed(2)} stud
+                                {item.angleDeg && item.angleDeg > 0.5
+                                  ? ` • ${item.angleDeg.toFixed(1)}°`
+                                  : ''}
                               </div>
                             </div>
                             <Eye className="w-3.5 h-3.5 shrink-0 mt-0.5 text-neutral-400" />
@@ -223,12 +265,12 @@ export const ProblemsPanel: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
-                              alignMisalignedConnector(item.partAId, item.deltaA);
+                              alignMisalignedConnector(item.partAId, item.deltaA, item);
                               setInspectedIssue(null);
                               setScanTick((t) => t + 1);
                             }}
                             className="w-full inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded bg-sky-700/80 hover:bg-sky-600 text-white text-[10px] font-medium transition"
-                            title="Mută piesa A exact pe conectorul corespunzător al piesei B"
+                            title="Aliniază conectorul împreună cu subansamblul său (păstrând îmbinările)"
                           >
                             <Wrench className="w-2.5 h-2.5" /> Aliniază conector
                           </button>

@@ -12,15 +12,17 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({ open, onClose })
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-3"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-[#1e2228] border border-neutral-700 rounded-lg shadow-2xl overflow-hidden text-neutral-200"
+        role="dialog"
+        aria-modal="true"
+        className="w-full max-w-xl max-h-[90dvh] flex flex-col bg-[#1e2228] border border-neutral-700 rounded-lg shadow-2xl overflow-hidden text-neutral-200"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-800 bg-[#181c22]">
-          <div className="flex items-center gap-2.5">
+        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-800 bg-[#181c22] shrink-0">
+          <div className="flex items-center flex-wrap gap-2">
             <Tag className="w-4 h-4 text-emerald-400" />
             <span className="text-sm font-semibold text-neutral-100">
               Istoric Versiuni &amp; Changelog
@@ -40,7 +42,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({ open, onClose })
           </button>
         </div>
 
-        <div className="p-4 max-h-[65vh] overflow-y-auto space-y-3">
+        <div className="p-4 flex-1 min-h-0 max-h-[65dvh] overflow-y-auto space-y-3">
           {CHANGELOG_ENTRIES.map((entry, idx) => (
             <div
               key={`${entry.version}-${entry.date}-${idx}`}

@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import type { Quat, Vec3 } from '../core/types';
-import type { AssemblyMode, MechanismAnalysis, MechanismAssembly } from './mechanismGraph';
+import type { AssemblyMode, GearboxSelectorSpec, MechanismAnalysis, MechanismAssembly } from './mechanismGraph';
 import { solveClosedLoopPoses } from './positionSolver';
+import {
+  findRigidCarrierDriverIds,
+  needsNonlinearSolve,
+  solveKinematicComponent,
+} from './rigidBodySolver';
 
 export interface RestPose {
   position: Vec3;
@@ -12,6 +17,12 @@ export interface PoseUpdate {
   id: string;
   position: Vec3;
   quaternion: Quat;
+}
+
+export interface ComposePreviewResult {
+  updates: PoseUpdate[];
+  feasible: boolean;
+  activePartIds: Set<string>;
 }
 
 /** The independent motions of an assembly (older analyses expose a single implicit one). */
@@ -64,15 +75,16 @@ function orderedModes(analysis: MechanismAnalysis): AssemblyMode[] {
  * Poses of all movable parts for the given motion values, always computed from the rest pose
  * so that nothing drifts and every value can be undone exactly.
  *
- * Motions are applied from the most local to the widest: a wheel is first spun about its rest
- * axis and only then carried along by the steering and by the axle swing. For joints in series
- * this is exact; closed loops remain a first-order approximation at large values.
+ * Closed-loop rigid-body components are solved with exact finite-displacement continuation
+ * on SE(3)^N; open chains and single-body motions use local-to-wide twist composition, and
+ * chain loops / slider-cranks are placed analytically in Stages 5-6.
  */
-export function composePreviewPoses(
+export function composePreviewPosesWithMeta(
   analysis: MechanismAnalysis,
   rest: Map<string, RestPose>,
-  values: Record<string, number>
-): PoseUpdate[] {
+  values: Record<string, number>,
+  selectorStates?: Record<string, -1 | 0 | 1>
+): ComposePreviewResult {
   const poses = new Map<string, { position: THREE.Vector3; quaternion: THREE.Quaternion }>();
   const poseOf = (partId: string) => {
     let pose = poses.get(partId);
@@ -88,19 +100,92 @@ export function composePreviewPoses(
     return pose;
   };
 
+  const solvedExactly = new Set<string>();
+  for (const sc of analysis.sliderCranks ?? []) {
+    solvedExactly.add(sc.rodPartId);
+    solvedExactly.add(sc.pistonPartId);
+  }
+
+  const selByCatchModeId = new Map<string, GearboxSelectorSpec>();
+  for (const sel of analysis.gearboxSelectors ?? []) {
+    if (sel.catchCluster?.modeId) selByCatchModeId.set(sel.catchCluster.modeId, sel);
+  }
+
+  // Ensure every movable mode part starts with a rest pose entry so resetting a mode back
+  // to 0 always restores its parts, without marking inactive modes as active in Stage 4.
+  const modes = orderedModes(analysis);
+  for (const mode of modes) {
+    for (const member of mode.members) {
+      poseOf(member.partId);
+    }
+  }
+  for (const sel of selByCatchModeId.values()) {
+    poseOf(sel.ringPartId);
+  }
+
+  const rigidCarrierModeIds = new Set<string>();
+  for (const comp of analysis.kinematicComponents ?? []) {
+    for (const id of findRigidCarrierDriverIds(comp, values, solvedExactly)) {
+      rigidCarrierModeIds.add(id);
+    }
+  }
+  const innerValues: Record<string, number> =
+    rigidCarrierModeIds.size > 0 ? { ...values } : values;
+  if (rigidCarrierModeIds.size > 0) {
+    for (const id of rigidCarrierModeIds) innerValues[id] = 0;
+  }
+
+  let feasible = true;
+  const nonlinearSolvedPartIds = new Set<string>();
+  const rigidCarrierSolvedPartIds = new Set<string>();
+  const activePartIds = new Set<string>();
+
+  for (const comp of analysis.kinematicComponents ?? []) {
+    if (!needsNonlinearSolve(comp, innerValues, solvedExactly)) continue;
+    const solved = solveKinematicComponent(comp, rest, innerValues, solvedExactly);
+    if (!solved) continue;
+    if (!solved.feasible) feasible = false;
+    for (const [partId, pose] of solved.partPoses) {
+      poses.set(partId, pose);
+      nonlinearSolvedPartIds.add(partId);
+      activePartIds.add(partId);
+    }
+  }
+
   const delta = new THREE.Quaternion();
   const axis = new THREE.Vector3();
   const pivot = new THREE.Vector3();
   const drivenPartIds = new Set<string>();
+  const selectorDrivenRingIds = new Set<string>();
 
-  for (const mode of orderedModes(analysis)) {
+  if (selectorStates) {
+    for (const sel of analysis.gearboxSelectors ?? []) {
+      if (sel.catchCluster?.modeId) continue;
+      const st = selectorStates[sel.id] ?? 0;
+      if (st === 0) continue;
+      const ringPose = poseOf(sel.ringPartId);
+      if (ringPose) {
+        axis.set(...sel.slideAxis).normalize();
+        ringPose.position.addScaledVector(axis, st * sel.shiftDistance);
+        activePartIds.add(sel.ringPartId);
+        selectorDrivenRingIds.add(sel.ringPartId);
+      }
+    }
+  }
+
+  for (const mode of modes) {
     const value = values[mode.id] ?? 0;
-    if (value !== 0 && mode.driverPartId) {
+    if (value === 0) continue;
+    const isRigidCarrier = rigidCarrierModeIds.has(mode.id);
+    if (mode.driverPartId && !isRigidCarrier) {
       drivenPartIds.add(mode.driverPartId);
     }
     for (const member of mode.members) {
+      if (!isRigidCarrier && nonlinearSolvedPartIds.has(member.partId)) continue;
       const pose = poseOf(member.partId);
-      if (!pose || value === 0) continue;
+      if (!pose) continue;
+      activePartIds.add(member.partId);
+      if (isRigidCarrier) rigidCarrierSolvedPartIds.add(member.partId);
 
       let amount = value * member.ratio;
       if (member.minVal !== undefined) amount = Math.max(member.minVal, amount);
@@ -116,18 +201,39 @@ export function composePreviewPoses(
         pose.quaternion.premultiply(delta).normalize();
       }
     }
+
+    const sel = selByCatchModeId.get(mode.id);
+    if (sel?.catchCluster && Math.abs(sel.catchCluster.angleForPosShift) > 1e-6) {
+      const leverAngle = value * (sel.catchCluster.modeAxisSign ?? 1);
+      const shiftFrac = Math.max(-2, Math.min(2, leverAngle / sel.catchCluster.angleForPosShift));
+      const ringPose = poseOf(sel.ringPartId);
+      if (ringPose) {
+        axis.set(...sel.slideAxis).normalize();
+        ringPose.position.addScaledVector(axis, shiftFrac * sel.shiftDistance);
+        activePartIds.add(sel.ringPartId);
+        selectorDrivenRingIds.add(sel.ringPartId);
+      }
+    }
   }
 
-  // Stage 4: refine closed kinematic loops (4-bar linkages, steering tie-rods) at large angles
-  if (analysis.mates && analysis.mates.length > 0 && poses.size > 0) {
-    // Slider-crank rods and pistons are placed exactly in Stage 6; keeping them out of the
-    // iterative solver stops their first-order error from dragging the crank off its axis
-    const solvedExactly = new Set<string>();
-    for (const sc of analysis.sliderCranks ?? []) {
-      solvedExactly.add(sc.rodPartId);
-      solvedExactly.add(sc.pistonPartId);
+  // Stage 4 fallback: refine closed loops for synthetic analyses or oversized (>48-body) components
+  let hasUncoveredActive = false;
+  for (const id of activePartIds) {
+    if (!nonlinearSolvedPartIds.has(id) && !rigidCarrierSolvedPartIds.has(id) && !solvedExactly.has(id)) {
+      hasUncoveredActive = true;
+      break;
     }
-    solveClosedLoopPoses(poses, analysis.mates, analysis.anchoredIds, rest, drivenPartIds, 14, solvedExactly);
+  }
+  if (hasUncoveredActive && analysis.mates && analysis.mates.length > 0 && poses.size > 0) {
+    const fallbackExcluded = new Set<string>(solvedExactly);
+    for (const id of nonlinearSolvedPartIds) fallbackExcluded.add(id);
+    for (const id of rigidCarrierSolvedPartIds) fallbackExcluded.add(id);
+    for (const id of selectorDrivenRingIds) fallbackExcluded.add(id);
+    const effectiveAnchored = new Set<string>(analysis.anchoredIds);
+    for (const id of poses.keys()) {
+      if (!activePartIds.has(id)) effectiveAnchored.add(id);
+    }
+    solveClosedLoopPoses(poses, analysis.mates, effectiveAnchored, rest, drivenPartIds, 14, fallbackExcluded);
   }
 
   // Stage 5: advance chain/tread loops along their closed polyline driven by coupled sprockets
@@ -147,7 +253,10 @@ export function composePreviewPoses(
       for (const d of drivers) {
         totalAngle += (values[d.modeId] ?? 0) * d.ratio;
       }
-      if (Math.abs(totalAngle) < 1e-9) continue;
+      if (Math.abs(totalAngle) < 1e-9) {
+        for (let i = 0; i < n; i++) poseOf(loop.links[i].partId);
+        continue;
+      }
       const travel = totalAngle * loop.pitchRadius * loop.directionSign;
 
       for (let i = 0; i < n; i++) {
@@ -169,6 +278,7 @@ export function composePreviewPoses(
         const linkB = loop.links[nextIdx];
         const pose = poseOf(loop.links[i].partId);
         if (!pose) continue;
+        activePartIds.add(loop.links[i].partId);
 
         posA.set(...linkA.position);
         posB.set(...linkB.position);
@@ -262,12 +372,30 @@ export function composePreviewPoses(
       rodPose.quaternion.copy(rodRestQuat).premultiply(qAlign).normalize();
       pinOffsetCur.copy(pinOffsetLocal).applyQuaternion(rodPose.quaternion);
       rodPose.position.copy(pinNow).sub(pinOffsetCur);
+
+      if ((sc.crankPartId && activePartIds.has(sc.crankPartId)) || (!sc.crankPartId && activePartIds.has(sc.rodPartId))) {
+        activePartIds.add(sc.rodPartId);
+        activePartIds.add(sc.pistonPartId);
+      }
     }
   }
 
-  return Array.from(poses, ([id, pose]) => ({
-    id,
-    position: [pose.position.x, pose.position.y, pose.position.z] as Vec3,
-    quaternion: [pose.quaternion.x, pose.quaternion.y, pose.quaternion.z, pose.quaternion.w] as Quat,
-  }));
+  return {
+    updates: Array.from(poses, ([id, pose]) => ({
+      id,
+      position: [pose.position.x, pose.position.y, pose.position.z] as Vec3,
+      quaternion: [pose.quaternion.x, pose.quaternion.y, pose.quaternion.z, pose.quaternion.w] as Quat,
+    })),
+    feasible,
+    activePartIds,
+  };
+}
+
+export function composePreviewPoses(
+  analysis: MechanismAnalysis,
+  rest: Map<string, RestPose>,
+  values: Record<string, number>,
+  selectorStates?: Record<string, -1 | 0 | 1>
+): PoseUpdate[] {
+  return composePreviewPosesWithMeta(analysis, rest, values, selectorStates).updates;
 }

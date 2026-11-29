@@ -10,7 +10,7 @@ import {
 } from './connectorRegistry';
 import hires48 from './hires48.json';
 import { getCachedLDrawGeometry, setCachedLDrawGeometry } from './ldrawLoader';
-import { finalizeMPDPlacements, parseMPDText } from './mpdImporter';
+import { extractPartScale, finalizeMPDPlacements, parseMPDText } from './mpdImporter';
 import pFiles from './pFiles.json';
 
 const LDU_TO_STUD = 0.05;
@@ -320,6 +320,7 @@ export async function importMPDNode(
     colorCode: string;
     pos: THREE.Vector3;
     quat: THREE.Quaternion;
+    scale?: [number, number, number];
   }> = [];
 
   for (const pl of placements) {
@@ -339,8 +340,15 @@ export async function importMPDNode(
     properMat.decompose(pos, quat, scale);
     quat.normalize();
     pos.multiplyScalar(LDU_TO_STUD);
+    const partScale = extractPartScale(scale);
 
-    resolvedPlacements.push({ ldrawId: effectiveId, colorCode: pl.colorCode, pos, quat });
+    resolvedPlacements.push({
+      ldrawId: effectiveId,
+      colorCode: pl.colorCode,
+      pos,
+      quat,
+      ...(partScale ? { scale: partScale } : {}),
+    });
   }
 
   return finalizeMPDPlacements(resolvedPlacements, title || fallbackName);

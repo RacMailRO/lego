@@ -16,6 +16,9 @@ import {
   Folder,
   FolderOpen,
   RotateCcw,
+  PanelLeftClose,
+  X,
+  FileText,
 } from 'lucide-react';
 import { PART_CATEGORIES, type PartCategory } from '../../core/constants';
 import type { PartDefinition } from '../../core/types';
@@ -33,7 +36,9 @@ import {
   saveModelToLibrary,
   type ModelLibraryEntry,
 } from '../../models/modelLibrary';
+import { useViewportMode } from '../../hooks/useViewportMode';
 import { useStudioStore } from '../../store/useStudioStore';
+import { PdfBuildPanel } from '../pdf/PdfBuildPanel';
 
 interface PartVariantGroup {
   base: PartDefinition;
@@ -104,6 +109,8 @@ function enqueueModelThumbnailTask(task: () => Promise<void>): void {
 }
 
 const ModelThumbnailImg: React.FC<{ entry: ModelLibraryEntry }> = React.memo(({ entry }) => {
+  const placeholderRef = React.useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
   const [src, setSrc] = useState<string | null>(() => {
     if (entry.thumbnail) return entry.thumbnail;
     try {
@@ -132,6 +139,8 @@ const ModelThumbnailImg: React.FC<{ entry: ModelLibraryEntry }> = React.memo(({ 
     } catch {
       // Ignore storage errors
     }
+    // Randare leneșă: miniatura (fetch MPD + import + render) se generează doar când cardul e vizibil
+    if (!visible) return;
     let cancelled = false;
     enqueueModelThumbnailTask(async () => {
       if (cancelled) return;
@@ -161,11 +170,34 @@ const ModelThumbnailImg: React.FC<{ entry: ModelLibraryEntry }> = React.memo(({ 
     return () => {
       cancelled = true;
     };
-  }, [entry]);
+  }, [entry, visible]);
+
+  useEffect(() => {
+    if (src || visible) return;
+    const el = placeholderRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (records) => {
+        if (records.some((r) => r.isIntersecting)) {
+          setVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '200px' }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [src, visible]);
 
   if (!src) {
     return (
-      <div className="w-20 h-20 rounded bg-[#181b20] border border-neutral-800 flex items-center justify-center text-amber-400/80 shrink-0">
+      <div
+        ref={placeholderRef}
+        className="w-20 h-20 rounded bg-[#181b20] border border-neutral-800 flex items-center justify-center text-amber-400/80 shrink-0"
+      >
         {entry.category === 'Vehicule' ? <Car className="w-8 h-8" /> : <Boxes className="w-8 h-8" />}
       </div>
     );
@@ -182,11 +214,160 @@ const ModelThumbnailImg: React.FC<{ entry: ModelLibraryEntry }> = React.memo(({ 
 
 const PAGE_SIZE = 30;
 
-export const PartsSidebar: React.FC = () => {
+interface EditableDropdownProps {
+  value: string;
+  onChange: (val: string) => void;
+  onSelectOption?: (val: string) => void;
+  options: string[];
+  placeholder: string;
+  ariaLabel: string;
+  menuAlign?: 'left' | 'right';
+}
+
+const EditableDropdown: React.FC<EditableDropdownProps> = ({
+  value,
+  onChange,
+  onSelectOption,
+  options,
+  placeholder,
+  ariaLabel,
+  menuAlign = 'left',
+}) => {
+  const [open, setOpen] = useState(false);
+  const [isTyping, setIsTyping] = useState(false);
+  const containerRef = React.useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const handleOutsideMouseDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+        setIsTyping(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideMouseDown);
+    return () => document.removeEventListener('mousedown', handleOutsideMouseDown);
+  }, [open]);
+
+  const trimmed = value.trim();
+  const exactMatch = options.some((o) => o.toLowerCase() === trimmed.toLowerCase());
+  const displayedOptions =
+    !isTyping || !trimmed || exactMatch
+      ? options
+      : options.filter((o) => o.toLowerCase().includes(trimmed.toLowerCase()));
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setOpen(false);
+          setIsTyping(false);
+        }
+      }}
+    >
+      <input
+        type="text"
+        aria-label={ariaLabel}
+        value={value}
+        onFocus={() => {
+          setOpen(true);
+          setIsTyping(false);
+        }}
+        onClick={() => {
+          setOpen(true);
+          setIsTyping(false);
+        }}
+        onChange={(e) => {
+          setIsTyping(true);
+          setOpen(true);
+          onChange(e.target.value);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' || e.key === 'Enter') {
+            setOpen(false);
+            setIsTyping(false);
+          }
+        }}
+        placeholder={placeholder}
+        className="w-full bg-[#1e2228] border border-neutral-700/70 rounded pl-1.5 pr-6 py-1 text-[11px] text-neutral-200 focus:outline-none focus:border-purple-500"
+      />
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={`Deschide lista ${ariaLabel}`}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          setIsTyping(false);
+          setOpen((v) => !v);
+        }}
+        className="absolute right-0.5 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-neutral-200"
+      >
+        <ChevronDown className={`w-3 h-3 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+
+      {open && (
+        <div
+          className={`absolute ${
+            menuAlign === 'right' ? 'right-0' : 'left-0'
+          } min-w-full w-max max-w-[230px] top-full mt-0.5 z-50 max-h-48 overflow-y-auto rounded border border-neutral-700 bg-[#181b20] shadow-xl py-0.5`}
+        >
+          {displayedOptions.map((opt) => {
+            const isSelected = opt.toLowerCase() === trimmed.toLowerCase();
+            return (
+              <button
+                key={opt}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onChange(opt);
+                  onSelectOption?.(opt);
+                  setOpen(false);
+                  setIsTyping(false);
+                }}
+                className={`w-full text-left px-2 py-1 text-[11px] truncate transition ${
+                  isSelected
+                    ? 'bg-purple-600/25 text-purple-200 font-medium'
+                    : 'text-neutral-200 hover:bg-[#242933]'
+                }`}
+              >
+                {opt}
+              </button>
+            );
+          })}
+          {trimmed && !exactMatch && (
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                onChange(trimmed);
+                onSelectOption?.(trimmed);
+                setOpen(false);
+                setIsTyping(false);
+              }}
+              className="w-full text-left px-2 py-1 text-[11px] text-purple-300 hover:bg-[#242933] border-t border-neutral-800 truncate"
+            >
+              + Creează „{trimmed}”
+            </button>
+          )}
+          {displayedOptions.length === 0 && !trimmed && (
+            <div className="px-2 py-1 text-[10px] text-neutral-500">Nicio opțiune</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const PartsSidebar: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = false }) => {
+  const { isMobile, isCoarsePointer } = useViewportMode();
   const [search, setSearch] = useState('');
   const [lengthFilter, setLengthFilter] = useState<string>('ALL');
   const [holesFilter, setHolesFilter] = useState<string>('ALL');
-  const [tab, setTab] = useState<'all' | 'favorites' | 'scene' | 'models'>('all');
+  const tab = useStudioStore((s) => s.leftSidebarTab);
+  const setTab = useStudioStore((s) => s.setLeftSidebarTab);
+  const setLeftSidebarOpen = useStudioStore((s) => s.setLeftSidebarOpen);
   const [models, setModels] = useState<ModelLibraryEntry[]>(() => getModelLibraryEntries());
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [loadingModelId, setLoadingModelId] = useState<string | null>(null);
@@ -195,7 +376,9 @@ export const PartsSidebar: React.FC = () => {
   const [expandedVariantId, setExpandedVariantId] = useState<string | null>(null);
   const [targetFolder, setTargetFolder] = useState('Proiectele Mele');
   const [targetSubfolder, setTargetSubfolder] = useState('Generale');
-  const [collapsedModelFolders, setCollapsedModelFolders] = useState<Set<string>>(() => new Set());
+  const [expandedModelFolders, setExpandedModelFolders] = useState<Set<string>>(
+    () => new Set(['Proiectele Mele'])
+  );
   const [collapsedModelSubfolders, setCollapsedModelSubfolders] = useState<Set<string>>(() => new Set());
   const [hoverPreview, setHoverPreview] = useState<{
     part: PartDefinition;
@@ -269,9 +452,9 @@ export const PartsSidebar: React.FC = () => {
       useStudioStore.setState({ projectId: savedProject.id });
     }
     markSaved();
-    setCollapsedModelFolders((prev) => {
+    setExpandedModelFolders((prev) => {
       const next = new Set(prev);
-      next.delete(entry.folder);
+      next.add(entry.folder);
       return next;
     });
     if (entry.subfolder) {
@@ -300,6 +483,9 @@ export const PartsSidebar: React.FC = () => {
     if (loadingModelId) return;
     setLoadingModelId(entry.id);
     setModelLoadingProgress({ name: entry.name, loaded: 0, total: 1 });
+    if (isDrawer) {
+      setLeftSidebarOpen(false);
+    }
     await new Promise((r) => setTimeout(r, 16));
     try {
       const project = await resolveModelProject(entry);
@@ -329,6 +515,9 @@ export const PartsSidebar: React.FC = () => {
 
   const modelFoldersTree = useMemo(() => {
     const folders = new Map<string, Map<string, ModelLibraryEntry[]>>();
+    if (!search.trim()) {
+      folders.set('Proiectele Mele', new Map<string, ModelLibraryEntry[]>());
+    }
     for (const m of filteredModels) {
       const folderName = m.folder || 'Proiectele Mele';
       const subName = m.subfolder || 'Generale';
@@ -341,29 +530,36 @@ export const PartsSidebar: React.FC = () => {
       if (list) list.push(m);
       else subMap.set(subName, [m]);
     }
-    return Array.from(folders.entries()).map(([folder, subMap]) => ({
+    const entries = Array.from(folders.entries());
+    entries.sort(([a], [b]) => {
+      if (a === 'Proiectele Mele' && b !== 'Proiectele Mele') return -1;
+      if (b === 'Proiectele Mele' && a !== 'Proiectele Mele') return 1;
+      return 0;
+    });
+    return entries.map(([folder, subMap]) => ({
       folder,
-      subfolders: Array.from(subMap.entries()).map(([subfolder, entries]) => ({
+      subfolders: Array.from(subMap.entries()).map(([subfolder, list]) => ({
         subfolder,
-        entries,
+        entries: list,
       })),
       totalCount: Array.from(subMap.values()).reduce((sum, list) => sum + list.length, 0),
     }));
-  }, [filteredModels]);
+  }, [filteredModels, search]);
 
   const availableModelFolders = useMemo(
     () => Array.from(new Set(['Proiectele Mele', ...models.map((m) => m.folder).filter(Boolean)])),
     [models]
   );
-  const availableModelSubfolders = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          ['Generale', ...models.filter((m) => m.folder === targetFolder).map((m) => m.subfolder || 'Generale')]
-        )
-      ),
-    [models, targetFolder]
-  );
+  const availableModelSubfolders = useMemo(() => {
+    const folderSubs = models
+      .filter((m) => m.folder === targetFolder)
+      .map((m) => m.subfolder || 'Generale');
+    if (targetFolder === 'Proiectele Mele') {
+      return Array.from(new Set(['Generale', ...folderSubs]));
+    }
+    const base = Array.from(new Set(folderSubs));
+    return base.includes('Generale') ? base : [...base, 'Generale'];
+  }, [models, targetFolder]);
 
   const isFiltering =
     search.trim().length > 0 || lengthFilter !== 'ALL' || holesFilter !== 'ALL' || tab !== 'all';
@@ -458,14 +654,18 @@ export const PartsSidebar: React.FC = () => {
   };
 
   return (
-    <aside className="w-76 shrink-0 bg-[#1e2228] border-r border-neutral-800 flex flex-col h-full">
+    <aside
+      className={`${
+        isDrawer ? 'w-full' : 'w-76 shrink-0'
+      } bg-[#1e2228] border-r border-neutral-800 flex flex-col h-full`}
+    >
       <div className="px-3 py-2.5 border-b border-neutral-800">
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-xs font-semibold uppercase tracking-wider text-neutral-300">
-            Bibliotecă Piese
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <span className="text-xs font-semibold uppercase tracking-wider text-neutral-300 truncate">
+            {tab === 'pdf' ? 'Construire din PDF' : 'Bibliotecă Piese'}
           </span>
-          <div className="flex items-center gap-2">
-            {tab !== 'models' && !isFiltering && (
+          <div className="flex items-center gap-2 shrink-0">
+            {tab !== 'models' && tab !== 'pdf' && !isFiltering && (
               <button
                 type="button"
                 onClick={() =>
@@ -479,12 +679,21 @@ export const PartsSidebar: React.FC = () => {
                 {expandedCats.size > 0 ? 'Restrânge' : 'Extinde'}
               </button>
             )}
-            <span className="text-[11px] text-neutral-500">{filteredParts.length} piese</span>
+            {tab !== 'pdf' && <span className="text-[11px] text-neutral-500">{filteredParts.length} piese</span>}
+            <button
+              type="button"
+              onClick={() => setLeftSidebarOpen(false)}
+              className="p-1 -mr-1 rounded text-neutral-400 hover:text-white hover:bg-neutral-800 transition"
+              title="Ascunde panoul"
+              data-testid="close-parts-sidebar-btn"
+            >
+              {isDrawer ? <X className="w-4 h-4" /> : <PanelLeftClose className="w-3.5 h-3.5" />}
+            </button>
           </div>
         </div>
 
         {/* Search + Ctrl+K Quick Modal Trigger */}
-        <div className="flex items-center gap-1.5">
+        <div className={`flex items-center gap-1.5 ${tab === 'pdf' ? 'hidden' : ''}`}>
           <div className="relative flex-1">
             <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
@@ -501,12 +710,12 @@ export const PartsSidebar: React.FC = () => {
             className="shrink-0 px-2 py-1.5 rounded bg-[#15181d] hover:bg-neutral-800 border border-neutral-700/70 text-[10px] font-mono text-neutral-300 hover:text-white transition"
             title="Căutare vizuală mare (Ctrl+K)"
           >
-            Ctrl+K
+            {isMobile ? <Search className="w-3.5 h-3.5" /> : 'Ctrl+K'}
           </button>
         </div>
 
         {/* Tabs */}
-        <div className="grid grid-cols-4 gap-1 mt-2">
+        <div className="grid grid-cols-5 gap-1 mt-2">
           <button
             onClick={() => setTab('all')}
             className={`flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium transition ${
@@ -551,10 +760,21 @@ export const PartsSidebar: React.FC = () => {
           >
             <Boxes className="w-3 h-3" /> Modele
           </button>
+          <button
+            onClick={() => setTab('pdf')}
+            className={`flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium transition ${
+              tab === 'pdf'
+                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                : 'bg-[#15181d] text-neutral-400 hover:text-neutral-200'
+            }`}
+            title="Construire din manual PDF (asistat)"
+          >
+            <FileText className="w-3 h-3" /> PDF
+          </button>
         </div>
 
         {/* Numeric Filters (parts tabs only) */}
-        {tab !== 'models' && (
+        {tab !== 'models' && tab !== 'pdf' && (
           <div className="grid grid-cols-2 gap-1.5 mt-2">
           <select
             value={lengthFilter}
@@ -585,7 +805,9 @@ export const PartsSidebar: React.FC = () => {
         )}
       </div>
 
-      {tab === 'models' ? (
+      {tab === 'pdf' ? (
+        <PdfBuildPanel />
+      ) : tab === 'models' ? (
         <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
           {/* Save & folder placement controls */}
           <div className="rounded-lg bg-[#15181d] border border-neutral-800 p-2 space-y-1.5">
@@ -594,37 +816,40 @@ export const PartsSidebar: React.FC = () => {
                 <label className="block text-[9px] uppercase tracking-wider text-neutral-500 mb-0.5">
                   Folder
                 </label>
-                <input
-                  type="text"
-                  list="model-folders-list"
+                <EditableDropdown
+                  ariaLabel="Folder"
                   value={targetFolder}
-                  onChange={(e) => setTargetFolder(e.target.value)}
+                  onChange={setTargetFolder}
+                  onSelectOption={(folder) => {
+                    const subs = Array.from(
+                      new Set(
+                        models
+                          .filter((m) => m.folder === folder)
+                          .map((m) => m.subfolder || 'Generale')
+                      )
+                    );
+                    if (subs.length > 0 && !subs.includes(targetSubfolder)) {
+                      setTargetSubfolder(subs[0]);
+                    } else if (subs.length === 0) {
+                      setTargetSubfolder('Generale');
+                    }
+                  }}
+                  options={availableModelFolders}
                   placeholder="Proiectele Mele"
-                  className="w-full bg-[#1e2228] border border-neutral-700/70 rounded px-1.5 py-1 text-[11px] text-neutral-200 focus:outline-none focus:border-purple-500"
                 />
-                <datalist id="model-folders-list">
-                  {availableModelFolders.map((f) => (
-                    <option key={f} value={f} />
-                  ))}
-                </datalist>
               </div>
               <div>
                 <label className="block text-[9px] uppercase tracking-wider text-neutral-500 mb-0.5">
                   Subfolder
                 </label>
-                <input
-                  type="text"
-                  list="model-subfolders-list"
+                <EditableDropdown
+                  ariaLabel="Subfolder"
                   value={targetSubfolder}
-                  onChange={(e) => setTargetSubfolder(e.target.value)}
+                  onChange={setTargetSubfolder}
+                  options={availableModelSubfolders}
                   placeholder="Generale"
-                  className="w-full bg-[#1e2228] border border-neutral-700/70 rounded px-1.5 py-1 text-[11px] text-neutral-200 focus:outline-none focus:border-purple-500"
+                  menuAlign="right"
                 />
-                <datalist id="model-subfolders-list">
-                  {availableModelSubfolders.map((sf) => (
-                    <option key={sf} value={sf} />
-                  ))}
-                </datalist>
               </div>
             </div>
 
@@ -673,7 +898,7 @@ export const PartsSidebar: React.FC = () => {
             <div className="space-y-2">
               {modelFoldersTree.map(({ folder, subfolders, totalCount }) => {
                 const isSearching = search.trim().length > 0;
-                const folderOpen = isSearching || !collapsedModelFolders.has(folder);
+                const folderOpen = isSearching || expandedModelFolders.has(folder);
                 return (
                   <div
                     key={folder}
@@ -682,7 +907,7 @@ export const PartsSidebar: React.FC = () => {
                     <button
                       type="button"
                       onClick={() =>
-                        setCollapsedModelFolders((prev) => {
+                        setExpandedModelFolders((prev) => {
                           const next = new Set(prev);
                           if (next.has(folder)) next.delete(folder);
                           else next.add(folder);
@@ -692,6 +917,11 @@ export const PartsSidebar: React.FC = () => {
                       className="w-full px-2.5 py-1.5 flex items-center justify-between bg-[#1b1f26] hover:bg-[#222730] transition text-left"
                     >
                       <span className="flex items-center gap-1.5 min-w-0">
+                        {folderOpen ? (
+                          <ChevronDown className="w-3 h-3 text-neutral-500 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-3 h-3 text-neutral-500 shrink-0" />
+                        )}
                         {folderOpen ? (
                           <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                         ) : (
@@ -708,7 +938,12 @@ export const PartsSidebar: React.FC = () => {
 
                     {folderOpen && (
                       <div className="p-1.5 space-y-1.5">
-                        {subfolders.map(({ subfolder, entries }) => {
+                        {subfolders.length === 0 ? (
+                          <div className="text-[10px] text-neutral-500 px-2 py-1.5">
+                            Niciun model salvat încă.
+                          </div>
+                        ) : (
+                          subfolders.map(({ subfolder, entries }) => {
                           const subKey = `${folder}::${subfolder}`;
                           const subOpen = isSearching || !collapsedModelSubfolders.has(subKey);
                           return (
@@ -808,6 +1043,13 @@ export const PartsSidebar: React.FC = () => {
                                               <span className="inline-flex items-center gap-0.5 text-emerald-400">
                                                 <CheckCircle2 className="w-3 h-3" /> Validat
                                               </span>
+                                            ) : entry.omr && entry.overlapCount === 0 ? (
+                                              <span
+                                                className="inline-flex items-center gap-0.5 text-sky-300/80"
+                                                title={`${entry.omr.theme} · ${entry.omr.modelType}`}
+                                              >
+                                                OMR{entry.omr.year ? ` · ${entry.omr.year}` : ''}
+                                              </span>
                                             ) : (
                                               <span className="inline-flex items-center gap-0.5 text-amber-400">
                                                 <AlertTriangle className="w-3 h-3" /> {entry.overlapCount} suprap.
@@ -822,7 +1064,8 @@ export const PartsSidebar: React.FC = () => {
                               )}
                             </div>
                           );
-                        })}
+                        })
+                        )}
                       </div>
                     )}
                   </div>
@@ -879,6 +1122,7 @@ export const PartsSidebar: React.FC = () => {
                           <div
                             onClick={() => addPart(part.id)}
                             onMouseEnter={(e) => {
+                              if (isCoarsePointer || isDrawer) return;
                               cancelHidePreview();
                               const rect = e.currentTarget.getBoundingClientRect();
                               setHoverPreview({
@@ -900,7 +1144,7 @@ export const PartsSidebar: React.FC = () => {
                               className={`absolute top-1.5 right-1.5 z-10 p-1 rounded transition ${
                                 isFav
                                   ? 'text-amber-400'
-                                  : 'text-neutral-600 opacity-0 group-hover:opacity-100 hover:text-neutral-300'
+                                  : 'text-neutral-600 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 hover:text-neutral-300'
                               }`}
                               title="Favorite"
                             >
@@ -1021,7 +1265,7 @@ export const PartsSidebar: React.FC = () => {
       )}
 
       {/* Large Hover Preview Popover */}
-      {hoverPreview && (
+      {!isCoarsePointer && !isDrawer && hoverPreview && (
         <div
           style={{ top: Math.max(56, hoverPreview.top) }}
           onMouseEnter={cancelHidePreview}

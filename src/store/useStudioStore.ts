@@ -5,6 +5,7 @@ import type {
   Connection,
   EditorMode,
   GroupInstance,
+  LeftSidebarTab,
   MirrorAxis,
   PartInstance,
   ProjectData,
@@ -20,8 +21,23 @@ import { mirrorPartQuaternion, pickLocalMirrorAxis } from '../parts/mirrorAxis';
 import { getPartWorldBounds } from '../parts/partBounds';
 import { getCachedLDrawGeometry, loadLDrawPartGeometry } from '../ldraw/ldrawLoader';
 import { splitShockAbsorbersInScene } from '../snap/universalJointSplit';
-import { composePreviewPoses, getAssemblyModes, type RestPose } from '../simulation/kinematicSolver';
-import { analyzeMechanisms, type MechanismAnalysis } from '../simulation/mechanismGraph';
+import {
+  composePreviewPoses,
+  composePreviewPosesWithMeta,
+  getAssemblyModes,
+  type RestPose,
+} from '../simulation/kinematicSolver';
+import {
+  analyzeMechanisms,
+  type GearboxSelectorSpec,
+  type MechanismAnalysis,
+} from '../simulation/mechanismGraph';
+import {
+  buildGearboxCouplingTable,
+  computeModeStrokeRate,
+  resolveEngagedGearboxCouplings,
+  type GearboxCouplingTable,
+} from '../simulation/gearboxCoupling';
 import {
   autoAlignGearPhases,
   autoResolvePartOverlaps,
@@ -34,9 +50,35 @@ import {
   type MotionLimits,
 } from '../simulation/collision';
 import { GEARBOX_SLIDING_PART_IDS } from '../simulation/gearboxDemo';
+import {
+  applyLivePreviewPoses,
+  applyLiveVehicleTransform,
+  clearLivePreviewPoses,
+  getLivePreviewMovedIds,
+  hasLivePreviewSlots,
+  resetLiveVehicleTransform,
+} from '../simulation/livePreviewBridge';
+import {
+  computeTerrainContactPose,
+  computeVehicleFootprint,
+  computeVehicleGroupTransform,
+  integrateVehicleMotion,
+  ZERO_VEHICLE_POSE,
+  type PreviewEnvironmentConfig,
+  type PreviewScenePreset,
+  type VehicleFootprint,
+  type VehiclePose,
+} from '../simulation/previewEnvironment';
+import { discoverRemoteControls, type RemoteControlLayout } from '../simulation/remoteControl';
+import { detectSceneMatesCached, type MisalignedConnector } from '../simulation/sceneMates';
+import { solveSubassemblyAlignment } from '../snap/dofConnectSolver';
 import { pruneBrokenConnections } from '../snap/snapEngine';
 
 const MAX_HISTORY = 60;
+
+function isCompactWindow(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth < 1024;
+}
 
 function cloneSnapshot(snap: SceneSnapshot): SceneSnapshot {
   return {
@@ -105,9 +147,18 @@ export interface StudioState {
   inspectedIssue: { movingIds: string[]; obstacleIds: string[] } | null;
   problemsPanelOpen: boolean;
   partSearchOpen: boolean;
+  tutorialOpen: boolean;
+  leftSidebarOpen: boolean;
+  rightSidebarOpen: boolean;
+  viewportMaximized: boolean;
+  leftSidebarTab: LeftSidebarTab;
+  _preMaximizeSidebars: { left: boolean; right: boolean } | null;
+  viewportToast: { text: string; seq: number } | null;
   motorPlaying: boolean;
   motorRpm: number;
   gearboxSlideX: number;
+  gearboxSelectorStates: Record<string, -1 | 0 | 1>;
+  previewEnvironment: PreviewEnvironmentConfig;
   modelLoadingProgress: { name: string; loaded: number; total: number; stage?: string } | null;
   activeTool: ToolMode;
   snapEnabled: boolean;
@@ -123,6 +174,10 @@ export interface StudioState {
   alignPinnedIds: string[];
   /** Optional 3D gizmo mode inside Connect & Align tool for constrained dragging */
   connectGizmoMode: 'off' | 'move' | 'rotate';
+  /** Deadband tolerance (studs) used when strict DOF alignment is over-constrained */
+  connectJointTolerance: number;
+  /** Feedback banner for Connect/Align and Subassembly alignment actions */
+  connectFeedback: { ok: boolean; message: string } | null;
   viewportTheme: 'dark' | 'light';
   renderStyle: 'matte' | 'clay' | 'glossy';
   buildStepsOpen: boolean;
@@ -144,16 +199,36 @@ export interface StudioState {
   /** Rebuilds the preview snapshot if the scene changed while in preview */
   syncPreviewSession: () => void;
   setPreviewModeValue: (modeId: string, value: number) => void;
+  setPreviewModesBatch: (
+    nextValues: Record<string, number>,
+    options?: { skipLimits?: boolean; checkCollisions?: boolean }
+  ) => { feasible: boolean; clampedValues: Record<string, number> };
+  commitGearboxSelectorFromMode: (modeId: string) => void;
   resetPreviewPose: () => void;
   setMotorPlaying: (playing: boolean) => void;
   setMotorRpm: (rpm: number) => void;
   stepMotors: (dtSec: number) => void;
   setGearboxSlideX: (slideX: number) => void;
+  setGearboxSelectorState: (selectorId: string, pos: -1 | 0 | 1) => void;
+  setPreviewEnvironment: (patch: Partial<PreviewEnvironmentConfig>) => void;
+  resetVehiclePose: () => void;
   autoResolveOverlaps: () => void;
-  alignMisalignedConnector: (partAId: string, delta: Vec3) => void;
+  alignMisalignedConnector: (partAId: string, delta: Vec3, item?: MisalignedConnector) => void;
+  setConnectJointTolerance: (tol: number) => void;
+  setConnectFeedback: (fb: { ok: boolean; message: string } | null) => void;
   setInspectedIssue: (issue: { movingIds: string[]; obstacleIds: string[] } | null) => void;
   setProblemsPanelOpen: (open: boolean) => void;
   setPartSearchOpen: (open: boolean) => void;
+  setTutorialOpen: (open: boolean) => void;
+  setLeftSidebarOpen: (open: boolean, overlayExclusive?: boolean) => void;
+  setRightSidebarOpen: (open: boolean, overlayExclusive?: boolean) => void;
+  toggleLeftSidebar: (overlayExclusive?: boolean) => void;
+  toggleRightSidebar: (overlayExclusive?: boolean) => void;
+  setLeftSidebarTab: (tab: LeftSidebarTab) => void;
+  openLeftSidebarWithTab: (tab: LeftSidebarTab, overlayExclusive?: boolean) => void;
+  setViewportMaximized: (maximized: boolean, isOverlay?: boolean) => void;
+  toggleViewportMaximized: (isOverlay?: boolean) => void;
+  showViewportToast: (text: string) => void;
   setIsolatedAssemblyId: (id: string | null) => void;
   setActiveTool: (tool: ToolMode) => void;
   setConnectGizmoMode: (mode: 'off' | 'move' | 'rotate') => void;
@@ -252,6 +327,9 @@ export interface StudioState {
 export interface PreviewSession {
   rest: Map<string, RestPose>;
   restParts: PartInstance[];
+  unshiftedRestParts: PartInstance[];
+  baseGearboxSelectors: GearboxSelectorSpec[];
+  activeSelectorStates: Record<string, -1 | 0 | 1>;
   analysis: MechanismAnalysis;
   collisionContext: CollisionContext;
   modeLimits: Map<string, MotionLimits>;
@@ -259,17 +337,114 @@ export interface PreviewSession {
   boundaryProbeCache: Map<string, BoundaryCollisionProbe | null>;
   partCount: number;
   gearboxBaseX: Record<string, number>;
+  gearboxCoupling: GearboxCouplingTable;
+  remoteLayout: RemoteControlLayout | null;
+  vehicleFootprint: VehicleFootprint | null;
+  vehiclePose: VehiclePose;
+}
+
+function getModePartIds(analysis: MechanismAnalysis, modeId: string): Set<string> {
+  const ids = new Set<string>();
+  const mode = analysis.assemblies.flatMap(getAssemblyModes).find((m) => m.id === modeId);
+  for (const member of mode?.members ?? []) ids.add(member.partId);
+
+  for (const loop of analysis.chainLoops ?? []) {
+    const matches =
+      loop.modeId === modeId || (loop.drivers ?? []).some((d) => d.modeId === modeId);
+    if (!matches) continue;
+    for (const link of loop.links) ids.add(link.partId);
+  }
+
+  for (const sc of analysis.sliderCranks ?? []) {
+    if ((sc.crankPartId && ids.has(sc.crankPartId)) || ids.has(sc.rodPartId)) {
+      ids.add(sc.rodPartId);
+      ids.add(sc.pistonPartId);
+    }
+  }
+  return ids;
+}
+
+function getModeMaxScanRad(
+  analysis: MechanismAnalysis,
+  modeId: string,
+  restParts: PartInstance[]
+): number {
+  let ownerAsm = null;
+  let targetMode = null;
+  for (const asm of analysis.assemblies) {
+    const found = getAssemblyModes(asm).find((m) => m.id === modeId);
+    if (found) {
+      ownerAsm = asm;
+      targetMode = found;
+      break;
+    }
+  }
+  if (!targetMode) return Math.PI;
+  const mechId = modeId.replace(/^mode-/, '');
+  const comp = (analysis.kinematicComponents ?? []).find((c) =>
+    c.drivers.some((d) => d.mechanismId === mechId)
+  );
+  if (comp?.joints.some((j) => j.gear?.kind === 'screw')) {
+    const partById = new Map(restParts.map((p) => [p.id, p]));
+    const strokeRate = computeModeStrokeRate(targetMode, partById);
+    if (strokeRate > 1e-4) {
+      return Math.min(Math.PI * 24, Math.max(Math.PI * 0.5, 6.0 / strokeRate));
+    }
+    return Math.PI * 16;
+  }
+  if (
+    comp?.hasClosedLoop &&
+    (ownerAsm?.kind === 'geartrain' || targetMode.members.some((m) => Math.abs(m.ratio) < 0.6))
+  ) {
+    return Math.PI * 2;
+  }
+  return Math.PI;
 }
 
 export function getPreviewModeLimits(session: PreviewSession, modeId: string): MotionLimits {
   let cached = session.modeLimits.get(modeId);
   if (!cached) {
+    const catchSel = (session.analysis.gearboxSelectors ?? []).find(
+      (sel) => sel.catchCluster?.modeId === modeId
+    );
+    if (catchSel?.catchCluster && Math.abs(catchSel.catchCluster.angleForPosShift) > 1e-6) {
+      const minAbs = catchSel.negGearPartId ? -1 : 0;
+      const maxAbs = catchSel.posGearPartId ? 1 : 0;
+      const stepRad =
+        catchSel.catchCluster.angleForPosShift / (catchSel.catchCluster.modeAxisSign ?? 1);
+      const a1 = minAbs * stepRad;
+      const a2 = maxAbs * stepRad;
+      cached = {
+        minRad: Math.min(a1, a2),
+        maxRad: Math.max(a1, a2),
+        boundedNeg: true,
+        boundedPos: true,
+      };
+      session.modeLimits.set(modeId, cached);
+      return cached;
+    }
+
+    const modeMovedIds = getModePartIds(session.analysis, modeId);
+    const stationaryIds = new Set(
+      session.restParts.filter((p) => !modeMovedIds.has(p.id)).map((p) => p.id)
+    );
+    const maxScanRad = getModeMaxScanRad(session.analysis, modeId, session.restParts);
+    let lastFeasible = true;
     cached = findMotionLimits(
-      (angleRad) => composePreviewPoses(session.analysis, session.rest, { [modeId]: angleRad }),
+      (angleRad) => {
+        const res = composePreviewPosesWithMeta(session.analysis, session.rest, {
+          [modeId]: angleRad,
+        });
+        lastFeasible = res.feasible;
+        return modeMovedIds.size > 0
+          ? res.updates.filter((u) => modeMovedIds.has(u.id))
+          : res.updates;
+      },
       session.restParts,
       session.collisionContext,
-      session.analysis.anchoredIds,
-      Math.PI
+      stationaryIds,
+      maxScanRad,
+      () => lastFeasible
     );
     session.modeLimits.set(modeId, cached);
   }
@@ -283,9 +458,23 @@ function buildPreviewSession(parts: PartInstance[], connections: Connection[]): 
     const p = parts.find((part) => part.id === id);
     if (p) gearboxBaseX[id] = p.position[0];
   }
+  const baseGearboxSelectors = analysis.gearboxSelectors ?? [];
+  const hasGearboxSlide = Object.keys(gearboxBaseX).length > 0;
+  const gearboxCoupling = buildGearboxCouplingTable(analysis);
+  const remoteLayout = discoverRemoteControls(
+    analysis,
+    parts,
+    baseGearboxSelectors,
+    {},
+    hasGearboxSlide
+  );
+  const vehicleFootprint = computeVehicleFootprint(parts, remoteLayout, analysis);
   return {
     rest: new Map(parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }])),
     restParts: parts,
+    unshiftedRestParts: parts,
+    baseGearboxSelectors,
+    activeSelectorStates: {},
     analysis,
     collisionContext: buildCollisionContext(parts, analysis.mates ?? [], { checkRestOverlaps: false }),
     modeLimits: new Map(),
@@ -293,7 +482,121 @@ function buildPreviewSession(parts: PartInstance[], connections: Connection[]): 
     boundaryProbeCache: new Map(),
     partCount: parts.length,
     gearboxBaseX,
+    gearboxCoupling,
+    remoteLayout,
+    vehicleFootprint,
+    vehiclePose: { ...ZERO_VEHICLE_POSE },
   };
+}
+
+function expandGearboxCoupledValues(
+  session: PreviewSession,
+  selectorStates: Record<string, -1 | 0 | 1>,
+  prevValues: Record<string, number>,
+  clampedPatch: Record<string, number>,
+  skipLimits: boolean
+): Record<string, number> {
+  const engagedByDrive = resolveEngagedGearboxCouplings(session.gearboxCoupling, selectorStates);
+  const merged: Record<string, number> = { ...prevValues, ...clampedPatch };
+
+  for (const [modeId, targetVal] of Object.entries(clampedPatch)) {
+    const coupling = engagedByDrive.get(modeId);
+    if (coupling) {
+      const prevDrive = prevValues[modeId] ?? 0;
+      if (coupling.locked) {
+        merged[modeId] = prevDrive;
+        continue;
+      }
+      if (coupling.targets.length > 0) {
+        let deltaDrive = targetVal - prevDrive;
+        if (!skipLimits) {
+          let minDelta = -Infinity;
+          let maxDelta = Infinity;
+          for (const t of coupling.targets) {
+            if (Math.abs(t.ratioToBranch) < 1e-6) continue;
+            const lim = getPreviewModeLimits(session, t.branchModeId);
+            const curBranch = prevValues[t.branchModeId] ?? 0;
+            if (t.ratioToBranch > 0) {
+              if (lim.boundedNeg) minDelta = Math.max(minDelta, (lim.minRad - curBranch) / t.ratioToBranch);
+              if (lim.boundedPos) maxDelta = Math.min(maxDelta, (lim.maxRad - curBranch) / t.ratioToBranch);
+            } else {
+              if (lim.boundedNeg) maxDelta = Math.min(maxDelta, (lim.minRad - curBranch) / t.ratioToBranch);
+              if (lim.boundedPos) minDelta = Math.max(minDelta, (lim.maxRad - curBranch) / t.ratioToBranch);
+            }
+          }
+          if (minDelta > maxDelta) {
+            deltaDrive = 0;
+          } else {
+            deltaDrive = Math.max(minDelta, Math.min(maxDelta, deltaDrive));
+          }
+        }
+        merged[modeId] = prevDrive + deltaDrive;
+        for (const t of coupling.targets) {
+          merged[t.branchModeId] = (prevValues[t.branchModeId] ?? 0) + deltaDrive * t.ratioToBranch;
+        }
+      }
+      continue;
+    }
+
+    const branchLinks = session.gearboxCoupling.byBranchMode.get(modeId);
+    if (branchLinks && branchLinks.length > 0) {
+      const activeLink = branchLinks.find(
+        (link) =>
+          (selectorStates[link.selectorId] ?? 0) === link.side &&
+          clampedPatch[link.driveModeId] === undefined &&
+          !engagedByDrive.get(link.driveModeId)?.locked
+      );
+      if (activeLink && Math.abs(activeLink.ratioToBranch) > 1e-6) {
+        const deltaBranch = targetVal - (prevValues[modeId] ?? 0);
+        merged[activeLink.driveModeId] =
+          (merged[activeLink.driveModeId] ?? 0) + deltaBranch / activeLink.ratioToBranch;
+      }
+    }
+  }
+
+  return merged;
+}
+
+function stepLiveVehicleFromModes(
+  session: PreviewSession,
+  prevValues: Record<string, number>,
+  nextValues: Record<string, number>,
+  preset: PreviewScenePreset
+): void {
+  if (!session.remoteLayout || !session.vehicleFootprint) return;
+  const nextPose = integrateVehicleMotion(
+    session.vehiclePose,
+    prevValues,
+    nextValues,
+    session.remoteLayout,
+    session.analysis,
+    session.vehicleFootprint,
+    preset
+  );
+  if (!nextPose) return;
+  const prevPose = session.vehiclePose;
+  session.vehiclePose = nextPose;
+  const tf = computeVehicleGroupTransform(nextPose, session.vehicleFootprint);
+  applyLiveVehicleTransform(tf.position, tf.quaternion, [
+    nextPose.x - prevPose.x,
+    nextPose.y - prevPose.y,
+    nextPose.z - prevPose.z,
+  ]);
+}
+
+function applyPoseUpdates(
+  parts: PartInstance[],
+  updates: Array<{ id: string; position: Vec3; quaternion: Quat }>
+): PartInstance[] | null {
+  if (hasLivePreviewSlots()) {
+    applyLivePreviewPoses(updates);
+    return null;
+  }
+  const map = new Map(updates.map((u) => [u.id, u]));
+  return parts.map((p) => {
+    const u = map.get(p.id);
+    return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
+  });
 }
 
 function applyRestPartsState(
@@ -301,9 +604,10 @@ function applyRestPartsState(
   resolved: PartInstance[]
 ): Partial<StudioState> {
   if (s.previewSession) {
+    clearLivePreviewPoses();
     const nextSession = buildPreviewSession(resolved, s.connections);
     const updates = new Map(
-      composePreviewPoses(nextSession.analysis, nextSession.rest, s.previewModeValues).map((u) => [u.id, u])
+      composePreviewPoses(nextSession.analysis, nextSession.rest, s.previewModeValues, s.gearboxSelectorStates).map((u) => [u.id, u])
     );
     return {
       previewSession: nextSession,
@@ -345,9 +649,24 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   inspectedIssue: null,
   problemsPanelOpen: false,
   partSearchOpen: false,
+  tutorialOpen: false,
+  leftSidebarOpen: !isCompactWindow(),
+  rightSidebarOpen: !isCompactWindow(),
+  viewportMaximized: false,
+  leftSidebarTab: isCompactWindow() ? 'models' : 'all',
+  _preMaximizeSidebars: null,
+  viewportToast: null,
   motorPlaying: true,
   motorRpm: 60,
   gearboxSlideX: 0,
+  gearboxSelectorStates: {},
+  previewEnvironment: {
+    preset: 'studio',
+    surfaceType: 'sand',
+    groundColor: '#cbb086',
+    cameraFollow: true,
+    atmosphere: 'day',
+  },
   modelLoadingProgress: null,
   activeTool: 'move',
   snapEnabled: true,
@@ -360,6 +679,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   showConnectors: false,
   alignPinnedIds: [],
   connectGizmoMode: 'off',
+  connectJointTolerance: 0.05,
+  connectFeedback: null,
   viewportTheme: 'dark',
   renderStyle: 'matte',
   buildStepsOpen: false,
@@ -374,14 +695,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
   setEditorMode: (mode) =>
     set((s) => {
-      // Leaving preview: restore the rest pose, the simulation must not edit the model
+      clearLivePreviewPoses();
+      resetLiveVehicleTransform();
+      // Leaving preview: restore the unshifted rest pose, the simulation must not edit the model
       const session = s.previewSession;
       const parts =
         mode === 'edit' && session
-          ? s.parts.map((p) => {
-              const rest = session.rest.get(p.id);
-              return rest ? { ...p, position: rest.position, quaternion: rest.quaternion } : p;
-            })
+          ? session.unshiftedRestParts
           : s.parts;
       const firstMotor = parts.find((p) => p.partId === 'motor-m' || p.mechanical?.rpm !== undefined);
       return {
@@ -393,6 +713,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         previewCollisionCount: 0,
         motorRpm: firstMotor?.mechanical?.rpm ?? s.motorRpm,
         gearboxSlideX: 0,
+        gearboxSelectorStates: {},
         isolatedAssemblyId: mode === 'edit' ? null : s.isolatedAssemblyId,
         selectedIds: mode === 'preview' ? [] : s.selectedIds,
         hoveredId: null,
@@ -403,6 +724,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((s) => {
       if (s.editorMode !== 'preview') return s;
       if (s.previewSession && s.previewSession.partCount === s.parts.length) return s;
+      clearLivePreviewPoses();
+      resetLiveVehicleTransform();
       const firstMotor = s.parts.find((p) => p.partId === 'motor-m' || p.mechanical?.rpm !== undefined);
       // The scene was replaced or edited: its current pose becomes the new rest pose
       return {
@@ -412,6 +735,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         previewCollisionCount: 0,
         motorRpm: firstMotor?.mechanical?.rpm ?? s.motorRpm,
         gearboxSlideX: 0,
+        gearboxSelectorStates: {},
         isolatedAssemblyId: null,
       };
     }),
@@ -433,9 +757,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         if (!atNeg && !atPos && s.previewCollisionDebug === null) return s;
       }
 
-      const previewModeValues = { ...s.previewModeValues, [modeId]: clamped };
-      const composed = composePreviewPoses(session.analysis, session.rest, previewModeValues);
-      const updates = new Map(composed.map((u) => [u.id, u]));
+      const previewModeValues = expandGearboxCoupledValues(
+        session,
+        s.gearboxSelectorStates,
+        s.previewModeValues,
+        { [modeId]: clamped },
+        false
+      );
+      const composed = composePreviewPoses(
+        session.analysis,
+        session.rest,
+        previewModeValues,
+        s.gearboxSelectorStates
+      );
 
       let previewCollisionDebug: BoundaryCollisionProbe | null = null;
       let previewCollisionCount = 0;
@@ -444,7 +778,18 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         ([k, v]) => k !== modeId && Math.abs(v) > 1e-4
       );
       const evaluateMode = (angleRad: number) =>
-        composePreviewPoses(session.analysis, session.rest, { ...s.previewModeValues, [modeId]: angleRad });
+        composePreviewPoses(
+          session.analysis,
+          session.rest,
+          expandGearboxCoupledValues(
+            session,
+            s.gearboxSelectorStates,
+            s.previewModeValues,
+            { [modeId]: angleRad },
+            true
+          ),
+          s.gearboxSelectorStates
+        );
 
       if (hasOtherActiveModes) {
         if (!session.modeBaselineOverlaps.has(modeId)) {
@@ -452,7 +797,9 @@ export const useStudioStore = create<StudioState>((set, get) => ({
             evaluateMode(0),
             session.restParts,
             session.collisionContext,
-            session.analysis.anchoredIds
+            session.analysis.anchoredIds,
+            undefined,
+            { skipUnchanged: false }
           );
           session.modeBaselineOverlaps.set(modeId, baselineRes.collidingPairs);
         }
@@ -478,39 +825,180 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         const boundaryRad = atNeg ? limits.minRad : limits.maxRad;
         const cacheKey = `${modeId}:${dir}`;
         if (!session.boundaryProbeCache.has(cacheKey)) {
+          let evalProbe = evaluateMode;
+          let probeStaticIds = session.analysis.anchoredIds;
+          if (!hasOtherActiveModes) {
+            const modeMovedIds = getModePartIds(session.analysis, modeId);
+            probeStaticIds = new Set(
+              session.restParts.filter((p) => !modeMovedIds.has(p.id)).map((p) => p.id)
+            );
+            evalProbe = (angleRad: number) => {
+              const res = evaluateMode(angleRad);
+              return modeMovedIds.size > 0 ? res.filter((u) => modeMovedIds.has(u.id)) : res;
+            };
+          }
           session.boundaryProbeCache.set(
             cacheKey,
             probeBoundaryCollisions(
-              evaluateMode,
+              evalProbe,
               boundaryRad,
               dir,
               session.restParts,
               session.collisionContext,
-              session.analysis.anchoredIds
+              probeStaticIds
             )
           );
         }
         previewCollisionDebug = session.boundaryProbeCache.get(cacheKey) ?? null;
       }
 
+      const nextParts = applyPoseUpdates(s.parts, composed);
+      stepLiveVehicleFromModes(
+        session,
+        s.previewModeValues,
+        previewModeValues,
+        s.previewEnvironment.preset
+      );
       return {
         previewModeValues,
         previewCollisionDebug,
         previewCollisionCount,
-        parts: s.parts.map((p) => {
-          const u = updates.get(p.id);
-          return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
-        }),
+        ...(nextParts ? { parts: nextParts } : {}),
       };
     }),
+  setPreviewModesBatch: (nextValues, options) => {
+    const s = get();
+    const session = s.previewSession;
+    if (!session) return { feasible: false, clampedValues: {} };
+
+    const clamped: Record<string, number> = {};
+    for (const [modeId, raw] of Object.entries(nextValues)) {
+      let val = raw;
+      if (!options?.skipLimits) {
+        const limits = getPreviewModeLimits(session, modeId);
+        if (limits.boundedNeg && val < limits.minRad) val = limits.minRad;
+        if (limits.boundedPos && val > limits.maxRad) val = limits.maxRad;
+      }
+      clamped[modeId] = val;
+    }
+
+    const previewModeValues = expandGearboxCoupledValues(
+      session,
+      s.gearboxSelectorStates,
+      s.previewModeValues,
+      clamped,
+      Boolean(options?.skipLimits)
+    );
+    const res = composePreviewPosesWithMeta(
+      session.analysis,
+      session.rest,
+      previewModeValues,
+      s.gearboxSelectorStates
+    );
+    if (!res.feasible) {
+      return { feasible: false, clampedValues: {} };
+    }
+    const nextParts = applyPoseUpdates(s.parts, res.updates);
+    stepLiveVehicleFromModes(
+      session,
+      s.previewModeValues,
+      previewModeValues,
+      s.previewEnvironment.preset
+    );
+
+    let previewCollisionDebug: BoundaryCollisionProbe | null = null;
+    let previewCollisionCount = 0;
+    if (options?.checkCollisions) {
+      const colRes = detectPoseCollisions(
+        res.updates,
+        session.restParts,
+        session.collisionContext,
+        session.analysis.anchoredIds
+      );
+      previewCollisionCount = colRes.count;
+      if (colRes.count > 0 && colRes.movingCollidingIds && colRes.obstacleCollidingIds) {
+        previewCollisionDebug = {
+          movingIds: Array.from(colRes.movingCollidingIds),
+          obstacleIds: Array.from(colRes.obstacleCollidingIds),
+          ghostUpdates: [],
+        };
+      }
+    }
+
+    set({
+      previewModeValues,
+      previewCollisionDebug,
+      previewCollisionCount,
+      ...(nextParts ? { parts: nextParts } : {}),
+    });
+    return { feasible: res.feasible, clampedValues: clamped };
+  },
+  commitGearboxSelectorFromMode: (modeId) => {
+    const s = get();
+    const session = s.previewSession;
+    if (!session) return;
+    const sel = (session.analysis.gearboxSelectors ?? []).find(
+      (entry) => entry.catchCluster?.modeId === modeId
+    );
+    if (!sel?.catchCluster || Math.abs(sel.catchCluster.angleForPosShift) < 1e-6) return;
+
+    const stepRad =
+      sel.catchCluster.angleForPosShift / (sel.catchCluster.modeAxisSign ?? 1);
+    const v = s.previewModeValues[modeId] ?? 0;
+    const minAbs = sel.negGearPartId ? -1 : 0;
+    const maxAbs = sel.posGearPartId ? 1 : 0;
+    const target = Math.max(
+      minAbs,
+      Math.min(maxAbs, Math.round(v / stepRad))
+    ) as -1 | 0 | 1;
+
+    get().setGearboxSelectorState(sel.id, target);
+  },
   resetPreviewPose: () =>
     set((s) => {
       const session = s.previewSession;
       if (!session) return s;
+      const prevPose = session.vehiclePose;
+      session.vehiclePose = { ...ZERO_VEHICLE_POSE };
+      const resetStates: Record<string, -1 | 0 | 1> = {};
+      const nextLayout = discoverRemoteControls(
+        session.analysis,
+        session.restParts,
+        session.baseGearboxSelectors,
+        resetStates,
+        Object.keys(session.gearboxBaseX).length > 0
+      );
+      const nextSession: PreviewSession = {
+        ...session,
+        activeSelectorStates: resetStates,
+        remoteLayout: nextLayout,
+      };
+      applyLiveVehicleTransform([0, 0, 0], [0, 0, 0, 1], [-prevPose.x, -prevPose.y, -prevPose.z]);
+      resetLiveVehicleTransform();
+      if (hasLivePreviewSlots()) {
+        const moved = getLivePreviewMovedIds();
+        const resetUpdates: Array<{ id: string; position: Vec3; quaternion: Quat }> = [];
+        for (const id of moved) {
+          const r = session.rest.get(id);
+          if (r) resetUpdates.push({ id, position: r.position, quaternion: r.quaternion });
+        }
+        if (resetUpdates.length > 0) applyLivePreviewPoses(resetUpdates);
+        clearLivePreviewPoses();
+        return {
+          gearboxSelectorStates: resetStates,
+          previewModeValues: {},
+          previewCollisionDebug: null,
+          previewCollisionCount: 0,
+          previewSession: nextSession,
+        };
+      }
+      clearLivePreviewPoses();
       return {
+        gearboxSelectorStates: resetStates,
         previewModeValues: {},
         previewCollisionDebug: null,
         previewCollisionCount: 0,
+        previewSession: nextSession,
         parts: s.parts.map((p) => {
           const rest = session.rest.get(p.id);
           return rest ? { ...p, position: rest.position, quaternion: rest.quaternion } : p;
@@ -530,7 +1018,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       if (motors.length === 0) return s;
 
       const allModes = session.analysis.assemblies.flatMap(getAssemblyModes);
-      const nextValues = { ...s.previewModeValues };
+      const motorPatch: Record<string, number> = {};
       let changed = false;
       for (const motor of motors) {
         const mate = (session.analysis.mates ?? []).find(
@@ -546,20 +1034,32 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         if (Math.abs(drivenRatio) < 1e-6) continue;
         const dir = motor.mechanical?.direction ?? 1;
         const dMotor = ((s.motorRpm * dir * 2 * Math.PI) / 60) * dtSec;
-        nextValues[mode.id] = (nextValues[mode.id] ?? 0) + dMotor / drivenRatio;
+        motorPatch[mode.id] =
+          (motorPatch[mode.id] ?? s.previewModeValues[mode.id] ?? 0) + dMotor / drivenRatio;
         changed = true;
       }
       if (!changed) return s;
 
-      const updates = new Map(
-        composePreviewPoses(session.analysis, session.rest, nextValues).map((u) => [u.id, u])
+      const nextValues = expandGearboxCoupledValues(
+        session,
+        s.gearboxSelectorStates,
+        s.previewModeValues,
+        motorPatch,
+        false
+      );
+      const nextParts = applyPoseUpdates(
+        s.parts,
+        composePreviewPoses(session.analysis, session.rest, nextValues, s.gearboxSelectorStates)
+      );
+      stepLiveVehicleFromModes(
+        session,
+        s.previewModeValues,
+        nextValues,
+        s.previewEnvironment.preset
       );
       return {
         previewModeValues: nextValues,
-        parts: s.parts.map((p) => {
-          const u = updates.get(p.id);
-          return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
-        }),
+        ...(nextParts ? { parts: nextParts } : {}),
       };
     }),
   setGearboxSlideX: (slideX) =>
@@ -605,12 +1105,23 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         };
       }
 
+      clearLivePreviewPoses();
       const nextSession = buildPreviewSession(shiftedRestParts, s.connections);
-      // Preserve the original rest X positions so subsequent slides remain absolute
+      // Preserve the original unshifted positions so subsequent slides remain absolute
       nextSession.gearboxBaseX = session.gearboxBaseX;
+      nextSession.unshiftedRestParts = session.unshiftedRestParts;
+      nextSession.baseGearboxSelectors = session.baseGearboxSelectors;
+      nextSession.activeSelectorStates = session.activeSelectorStates;
+      nextSession.vehiclePose = session.vehiclePose;
+      if (session.vehicleFootprint) nextSession.vehicleFootprint = session.vehicleFootprint;
 
       const updates = new Map(
-        composePreviewPoses(nextSession.analysis, nextSession.rest, s.previewModeValues).map((u) => [u.id, u])
+        composePreviewPoses(
+          nextSession.analysis,
+          nextSession.rest,
+          s.previewModeValues,
+          s.gearboxSelectorStates
+        ).map((u) => [u.id, u])
       );
       return {
         gearboxSlideX: clamped,
@@ -622,6 +1133,81 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         }),
       };
     }),
+  setGearboxSelectorState: (selectorId, pos) =>
+    set((s) => {
+      const session = s.previewSession;
+      if (!session) return s;
+      const nextStates: Record<string, -1 | 0 | 1> = {
+        ...s.gearboxSelectorStates,
+        [selectorId]: pos,
+      };
+      const nextLayout = discoverRemoteControls(
+        session.analysis,
+        session.restParts,
+        session.baseGearboxSelectors,
+        nextStates,
+        Object.keys(session.gearboxBaseX).length > 0
+      );
+      const nextModeValues = { ...s.previewModeValues };
+      const catchInfo = session.gearboxCoupling.catchBySelectorId.get(selectorId);
+      if (catchInfo) {
+        nextModeValues[catchInfo.modeId] = pos * catchInfo.stepRad;
+      }
+      const nextSession: PreviewSession = {
+        ...session,
+        activeSelectorStates: nextStates,
+        remoteLayout: nextLayout,
+      };
+      const res = composePreviewPosesWithMeta(
+        nextSession.analysis,
+        nextSession.rest,
+        nextModeValues,
+        nextStates
+      );
+      const nextParts = applyPoseUpdates(s.parts, res.updates);
+      return {
+        gearboxSelectorStates: nextStates,
+        previewModeValues: nextModeValues,
+        previewCollisionDebug: null,
+        previewCollisionCount: 0,
+        previewSession: nextSession,
+        ...(nextParts ? { parts: nextParts } : {}),
+      };
+    }),
+  setPreviewEnvironment: (patch) =>
+    set((s) => {
+      const nextEnv = { ...s.previewEnvironment, ...patch };
+      const session = s.previewSession;
+      if (session && session.vehicleFootprint && patch.preset !== undefined) {
+        const prev = session.vehiclePose;
+        const nextPose = computeTerrainContactPose(
+          nextEnv.preset,
+          prev.x,
+          prev.z,
+          prev.yaw,
+          session.vehicleFootprint
+        );
+        session.vehiclePose = nextPose;
+        const tf = computeVehicleGroupTransform(nextPose, session.vehicleFootprint);
+        applyLiveVehicleTransform(tf.position, tf.quaternion, [
+          nextPose.x - prev.x,
+          nextPose.y - prev.y,
+          nextPose.z - prev.z,
+        ]);
+      }
+      return { previewEnvironment: nextEnv };
+    }),
+  resetVehiclePose: () => {
+    const session = get().previewSession;
+    if (!session) {
+      resetLiveVehicleTransform();
+      return;
+    }
+    const prev = session.vehiclePose;
+    session.vehiclePose = { ...ZERO_VEHICLE_POSE };
+    applyLiveVehicleTransform([0, 0, 0], [0, 0, 0, 1], [-prev.x, -prev.y, -prev.z]);
+    resetLiveVehicleTransform();
+  },
   autoResolveOverlaps: () =>
     set((s) => {
       const session = s.previewSession;
@@ -631,10 +1217,62 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       if (resolvedCount === 0) return s;
       return applyRestPartsState(s, resolved);
     }),
-  alignMisalignedConnector: (partAId, delta) =>
+  alignMisalignedConnector: (partAId, delta, item) =>
     set((s) => {
       const session = s.previewSession;
       const sourceParts = session ? session.restParts : s.parts;
+      if (item) {
+        const { mates } = detectSceneMatesCached(sourceParts);
+        const hasMates = mates.some(
+          (m) => m.joint !== 'gear' && (m.partAId === item.partAId || m.partBId === item.partAId)
+        );
+        if (hasMates) {
+          const res = solveSubassemblyAlignment({
+            parts: sourceParts,
+            misalignedItems: [item],
+            extraAnchoredIds: new Set(s.alignPinnedIds),
+            jointTolerance: s.connectJointTolerance,
+          });
+          if (!res.ok || res.transforms.size === 0) {
+            return {
+              connectFeedback: {
+                ok: false,
+                message: res.reason ?? 'Alinierea conectorului a eșuat.',
+              },
+            };
+          }
+          const updated = sourceParts.map((p) => {
+            const t = res.transforms.get(p.id);
+            return t ? { ...p, position: t.position, quaternion: t.quaternion } : p;
+          });
+          const aligned = autoAlignGearPhases(updated).parts;
+          const past = session
+            ? s.past
+            : [
+                ...s.past,
+                cloneSnapshot({
+                  parts: s.parts,
+                  groups: s.groups,
+                  connections: s.connections,
+                }),
+              ].slice(-MAX_HISTORY);
+          const restPatch = applyRestPartsState(s, aligned);
+          return {
+            ...restPatch,
+            connections: pruneBrokenConnections(aligned, s.connections),
+            past,
+            ...(session ? {} : { future: [] }),
+            isDirty: true,
+            connectFeedback: {
+              ok: true,
+              message: res.usedTolerance
+                ? `Aliniat cu toleranță ±${s.connectJointTolerance.toFixed(2)} M (${res.movedPartCount} piese, deviație max. ${res.mateResidual.toFixed(3)} M).`
+                : `Aliniat exact (${res.movedPartCount} piese ajustate).`,
+            },
+          };
+        }
+      }
+
       let changed = false;
       const resolved = sourceParts.map((p) => {
         if (p.id !== partAId) return p;
@@ -649,12 +1287,103 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         };
       });
       if (!changed) return s;
-      return applyRestPartsState(s, resolved);
+      return {
+        ...applyRestPartsState(s, resolved),
+        isDirty: true,
+        connectFeedback: { ok: true, message: 'Conector izolat aliniat.' },
+      };
     }),
+  setConnectJointTolerance: (tol) =>
+    set({ connectJointTolerance: Math.max(0, Math.min(0.5, tol)) }),
+  setConnectFeedback: (fb) => set({ connectFeedback: fb }),
   setIsolatedAssemblyId: (id) => set({ isolatedAssemblyId: id }),
   setInspectedIssue: (issue) => set({ inspectedIssue: issue }),
-  setProblemsPanelOpen: (open) => set({ problemsPanelOpen: open }),
+  setProblemsPanelOpen: (open) =>
+    set(() =>
+      open
+        ? {
+            problemsPanelOpen: true,
+            rightSidebarOpen: true,
+            viewportMaximized: false,
+            _preMaximizeSidebars: null,
+            ...(isCompactWindow() ? { leftSidebarOpen: false } : {}),
+          }
+        : { problemsPanelOpen: false }
+    ),
   setPartSearchOpen: (open) => set({ partSearchOpen: open }),
+  setTutorialOpen: (open) => set({ tutorialOpen: open }),
+  setLeftSidebarOpen: (open, overlayExclusive) =>
+    set(() => {
+      if (!open) return { leftSidebarOpen: false };
+      const exclusive = overlayExclusive ?? isCompactWindow();
+      return {
+        leftSidebarOpen: true,
+        viewportMaximized: false,
+        _preMaximizeSidebars: null,
+        ...(exclusive ? { rightSidebarOpen: false } : {}),
+      };
+    }),
+  setRightSidebarOpen: (open, overlayExclusive) =>
+    set(() => {
+      if (!open) return { rightSidebarOpen: false };
+      const exclusive = overlayExclusive ?? isCompactWindow();
+      return {
+        rightSidebarOpen: true,
+        viewportMaximized: false,
+        _preMaximizeSidebars: null,
+        ...(exclusive ? { leftSidebarOpen: false } : {}),
+      };
+    }),
+  toggleLeftSidebar: (overlayExclusive) =>
+    get().setLeftSidebarOpen(!get().leftSidebarOpen, overlayExclusive),
+  toggleRightSidebar: (overlayExclusive) =>
+    get().setRightSidebarOpen(!get().rightSidebarOpen, overlayExclusive),
+  setLeftSidebarTab: (tab) => set({ leftSidebarTab: tab }),
+  openLeftSidebarWithTab: (tab, overlayExclusive) =>
+    set(() => {
+      const exclusive = overlayExclusive ?? isCompactWindow();
+      return {
+        leftSidebarTab: tab,
+        leftSidebarOpen: true,
+        viewportMaximized: false,
+        _preMaximizeSidebars: null,
+        ...(exclusive ? { rightSidebarOpen: false } : {}),
+      };
+    }),
+  setViewportMaximized: (maximized, isOverlay) =>
+    set((s) => {
+      if (maximized) {
+        return {
+          _preMaximizeSidebars: s.viewportMaximized
+            ? s._preMaximizeSidebars
+            : { left: s.leftSidebarOpen, right: s.rightSidebarOpen },
+          viewportMaximized: true,
+          leftSidebarOpen: false,
+          rightSidebarOpen: false,
+        };
+      }
+      const overlay = isOverlay ?? isCompactWindow();
+      if (overlay) {
+        return {
+          viewportMaximized: false,
+          leftSidebarOpen: false,
+          rightSidebarOpen: false,
+          _preMaximizeSidebars: null,
+        };
+      }
+      return {
+        viewportMaximized: false,
+        leftSidebarOpen: s._preMaximizeSidebars?.left ?? true,
+        rightSidebarOpen: s._preMaximizeSidebars?.right ?? true,
+        _preMaximizeSidebars: null,
+      };
+    }),
+  toggleViewportMaximized: (isOverlay) =>
+    get().setViewportMaximized(!get().viewportMaximized, isOverlay),
+  showViewportToast: (text) =>
+    set((s) => ({
+      viewportToast: { text, seq: (s.viewportToast?.seq ?? 0) + 1 },
+    })),
   setActiveTool: (tool) =>
     set((s) => {
       const split =
@@ -802,11 +1531,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       if (s.selectedIds.length === 0) return s;
       const hiddenSet = new Set(s.hiddenPartIds);
       const adj = new Map<string, string[]>();
+      const link = (a: string, b: string) => {
+        if (!adj.has(a)) adj.set(a, []);
+        if (!adj.has(b)) adj.set(b, []);
+        adj.get(a)!.push(b);
+        adj.get(b)!.push(a);
+      };
       for (const c of s.connections) {
-        if (!adj.has(c.partAId)) adj.set(c.partAId, []);
-        if (!adj.has(c.partBId)) adj.set(c.partBId, []);
-        adj.get(c.partAId)!.push(c.partBId);
-        adj.get(c.partBId)!.push(c.partAId);
+        link(c.partAId, c.partBId);
+      }
+      const { mates } = detectSceneMatesCached(s.parts);
+      for (const m of mates) {
+        if (m.joint === 'gear') continue;
+        link(m.partAId, m.partBId);
       }
       const visited = new Set<string>(s.selectedIds);
       const queue = [...s.selectedIds];
@@ -987,10 +1724,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     };
 
     const recent = [def.id, ...state.recentPartIds.filter((r) => r !== def.id)].slice(0, 8);
+    const shouldSwitchToMove =
+      state.activeTool === 'select' || state.activeTool === 'measure';
     set({
       parts: [...state.parts, instance],
       selectedIds: [id],
       recentPartIds: recent,
+      ...(shouldSwitchToMove ? { activeTool: 'move' } : {}),
       isDirty: true,
     });
     return id;
@@ -1847,6 +2587,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       hiddenPartIds: [],
       activeSnapCandidate: null,
       measurePoints: [],
+      connectFeedback: null,
     });
   },
 
@@ -1933,6 +2674,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       hiddenPartIds: [],
       activeSnapCandidate: null,
       measurePoints: [],
+      connectFeedback: null,
     });
   },
 

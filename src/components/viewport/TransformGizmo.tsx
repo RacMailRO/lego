@@ -7,6 +7,7 @@ import { findBestSnapCandidate } from '../../snap/snapEngine';
 import { getRotationPivotForSelection } from '../../snap/pivotSolver';
 import { solveRelativeConstraint } from '../../simulation/relativeConstraintSolver';
 import type { PartInstance, Quat, Vec3 } from '../../core/types';
+import { ViewRotateGizmo } from './ViewRotateGizmo';
 
 interface TransformGizmoProps {
   orbitRef: React.RefObject<OrbitControlsImpl | null>;
@@ -275,6 +276,8 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
   if (!showGizmo) return null;
 
   const isJointPivot = activeTool === 'rotate' && Boolean(pivotInfo?.activeConnection);
+  // Rotate tool: view-relative gizmo with fixed world axes (see ViewRotateGizmo).
+  const useViewRotate = !isConnectGizmo && mode === 'rotate';
 
   return (
     <>
@@ -308,7 +311,16 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
         </group>
       )}
 
-      {pivotObj && (
+      {useViewRotate && pivotInfo && (
+        <ViewRotateGizmo
+          pivot={pivotInfo.position}
+          jointAxis={pivotInfo.activeConnection ? pivotInfo.axis : null}
+          orbitRef={orbitRef}
+          isGizmoDraggingRef={isGizmoDraggingRef}
+        />
+      )}
+
+      {pivotObj && !useViewRotate && (
         <TransformControls
           object={pivotObj}
           mode={mode}
