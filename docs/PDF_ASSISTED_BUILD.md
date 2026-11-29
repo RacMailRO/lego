@@ -148,6 +148,18 @@ the user edit them.
   grounding (bounding box / point of the new part in the step image).
 - Estimate camera (reuse `pdf2mpd/lego_mpd/v2/camera_align.py` logic) and keep only candidates
   whose attachment point projects inside the new-part region → attacks the hole-3-vs-hole-4 issue.
+- **Status: picture ranking v1 implemented (no new model needed).** The service returns per step
+  (`GET /projects/{id}/steps/{key}/layout`, cached in `layout_hint.json`) the outlined new-part
+  boxes (the existing lime/red outline detector, no AI) and the model's box in the picture
+  (ignoring the step number, callout frames and filled sub-assembly panels).
+  `src/pdf/imageRanking.ts` projects each M2 candidate from the **current 3D view** and adds up
+  to +12 (≈ one extra connection) when its position relative to the model matches a new-part
+  box. Instead of estimating the manual's camera, the user turns the model roughly like the
+  picture and presses "↻ Reordonează după vederea curentă"; matching suggestions show 🖼.
+  The training record notes `image_ranked`.
+- Still open: parts drawn *in flight* with an arrow (the box marks where the part is drawn, not
+  where the arrow ends), automatic camera estimate, and a stronger VLM for grounding/part ID
+  (needs downloading Qwen2.5-VL / Qwen3-VL in Ollama, ~5–9 GB — the user decides).
 
 ### M4 — Learn from the user
 - **Recording: implemented.** Every "Pas terminat" stores the confirmed step as a training record

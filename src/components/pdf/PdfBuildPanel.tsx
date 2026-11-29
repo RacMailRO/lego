@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { partImageUrl, projectFileUrl, type PdfInventoryRow } from '../../pdf/pdfServiceClient';
-import { buildTray, countPlaced, recentStepPartIds, usePdfBuildStore } from '../../pdf/usePdfBuildStore';
+import { buildTray, countPlaced, suggestForCurrentStep, usePdfBuildStore } from '../../pdf/usePdfBuildStore';
 import { usePlacementSuggestions } from '../../pdf/usePlacementSuggestions';
 
 const btn =
@@ -474,9 +474,8 @@ const ProjectView: React.FC = () => {
           className={`${btnGhost} w-full justify-center`}
           disabled={selectedCount !== 1}
           onClick={() => {
-            const st = usePdfBuildStore.getState();
             const id = useStudioStore.getState().selectedIds[0];
-            if (id) void usePlacementSuggestions.getState().suggestFor(id, recentStepPartIds(st, st.stepIndex));
+            if (id) void suggestForCurrentStep(id);
           }}
           title="Calculează pozițiile posibile pentru piesa selectată (fără coliziuni, cu conexiuni reale)"
         >
@@ -692,6 +691,8 @@ const SuggestionsBox: React.FC = () => {
   const setActive = usePlacementSuggestions((s) => s.setActive);
   const accept = usePlacementSuggestions((s) => s.accept);
   const dismiss = usePlacementSuggestions((s) => s.dismiss);
+  const rerank = usePlacementSuggestions((s) => s.rerank);
+  const hasHint = usePlacementSuggestions((s) => Boolean(s.hint && s.hint.regions.length > 0));
   const partName = useStudioStore((s) => (partId ? s.parts.find((p) => p.id === partId)?.name : undefined));
 
   if (!partId) return null;
@@ -730,15 +731,32 @@ const SuggestionsBox: React.FC = () => {
                     ? 'border-emerald-400 bg-emerald-600/30 text-white'
                     : 'border-neutral-700 bg-[#1e2228] text-neutral-300 hover:border-emerald-500/60'
                 }`}
-                title={`${s.mates} ${s.mates === 1 ? 'conexiune' : 'conexiuni'} — click pentru a plasa`}
+                title={`${s.mates} ${s.mates === 1 ? 'conexiune' : 'conexiuni'}${
+                  s.imageScore >= 4 ? ', se potrivește cu locul din imaginea pasului' : ''
+                } — click pentru a plasa`}
               >
-                {i + 1} · {s.mates}⚭
+                {i + 1} · {s.mates}⚭{s.imageScore >= 4 ? ' 🖼' : ''}
               </button>
             ))}
           </div>
+          {hasHint && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                className="px-2 py-1 rounded border border-neutral-700 bg-[#1e2228] text-[10px] text-neutral-200 hover:border-emerald-500/60"
+                onClick={rerank}
+                title="Rotește vederea 3D ca în imaginea pasului, apoi reordonează"
+              >
+                ↻ Reordonează după vederea curentă
+              </button>
+            </div>
+          )}
           <p className="text-[10px] text-neutral-500">
-            Verde = selectată. Tastele 1–{suggestions.length} plasează, Tab schimbă, Enter acceptă. Dacă
-            niciuna nu e corectă, plaseaz-o manual.
+            Verde = selectată. Tastele 1–{suggestions.length} plasează, Tab schimbă, Enter acceptă.
+            {hasHint
+              ? ' 🖼 = în același loc ca piesa conturată în imaginea pasului (rotește modelul ca în manual pentru o potrivire mai bună).'
+              : ''}{' '}
+            Dacă niciuna nu e corectă, plaseaz-o manual.
           </p>
         </>
       )}

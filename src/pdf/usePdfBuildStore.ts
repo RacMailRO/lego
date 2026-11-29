@@ -5,11 +5,13 @@ import { useStudioStore } from '../store/useStudioStore';
 import { exportPartsToSteppedMPD } from './mpdExport';
 import { buildStepRecord } from './stepRecord';
 import { usePlacementSuggestions } from './usePlacementSuggestions';
+import type { StepLayoutHint } from './imageRanking';
 import { getViewportCamera } from '../components/viewport/Viewport3D';
 import {
   getHealth,
   getJob,
   getProject,
+  getStepLayout,
   listProjects,
   postStepRecord,
   runStages,
@@ -152,6 +154,27 @@ interface PdfBuildState extends PersistedBuild {
 }
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+const layoutHints = new Map<string, Promise<StepLayoutHint | null>>();
+
+/** Step-picture hint for placement ranking (M3), fetched once per step; null when unavailable. */
+export function stepLayoutHint(projectId: string, stepKey: string): Promise<StepLayoutHint | null> {
+  const key = `${projectId}/${stepKey}`;
+  let p = layoutHints.get(key);
+  if (!p) {
+    p = getStepLayout(projectId, stepKey).catch(() => null);
+    layoutHints.set(key, p);
+  }
+  return p;
+}
+
+/** Suggests placements for a scene part in the context of the current PDF step. */
+export async function suggestForCurrentStep(partId: string): Promise<void> {
+  const s = usePdfBuildStore.getState();
+  const step = s.project?.steps[s.stepIndex];
+  const hint = s.project && step ? await stepLayoutHint(s.project.id, step.key) : null;
+  await usePlacementSuggestions.getState().suggestFor(partId, recentStepPartIds(s, s.stepIndex), hint);
+}
 
 /** Part ids placed in the given step and the one before it (preferred suggestion targets). */
 export function recentStepPartIds(
@@ -394,7 +417,7 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
           colors: entry.ldrawColor !== null ? { ...s.colors, [id]: entry.ldrawColor } : s.colors,
         });
         // M2: propose where the new part goes, favouring this step's and the previous step's parts
-        void usePlacementSuggestions.getState().suggestFor(id, recentStepPartIds(get(), stepIndex));
+        void suggestForCurrentStep(id);
       } catch (err) {
         set({ error: String((err as Error).message ?? err) });
       } finally {

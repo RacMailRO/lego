@@ -361,6 +361,104 @@ def get_job(project_id: str) -> dict:
     return job.to_dict()
 
 
+# --------------------------------------------------------------------------- step layout hint (M3)
+
+def _model_bbox(image_path: Path, number_box: tuple[float, float, float, float] | None = None
+                ) -> tuple[list[int] | None, list[int]]:
+    """Bounding box of the drawn model in a step picture: pixels that differ from the panel
+    background and are not white margin, minus small specks and the step number."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+    from lego_mpd.step_detector import background_color
+
+    img = np.asarray(Image.open(image_path).convert("RGB"))
+    h, w = img.shape[:2]
+    bg = background_color(img)
+    diff = np.abs(img.astype(int) - np.asarray(bg, dtype=int)).sum(axis=2)
+    near_white = img.min(axis=2) > 225
+    mask = ((diff > 45) & ~near_white).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    min_area = 0.002 * w * h
+    comps = [(i, *(int(v) for v in stats[i])) for i in range(1, n) if stats[i][4] >= min_area]
+
+    def flat_panel(i: int, x: int, y: int, bw: int, bh: int, area: int) -> bool:
+        """A filled callout panel: large, fills its box and is mostly one colour."""
+        if bw < 0.3 * w or area < 0.6 * bw * bh:
+            return False
+        px = img[y:y + bh, x:x + bw][labels[y:y + bh, x:x + bw] == i].astype(int)
+        med = np.median(px, axis=0)
+        return float((np.abs(px - med).sum(axis=1) < 30).mean()) > 0.55
+
+    # callout / sub-step frames (thin outlines) and filled panels: they and everything inside
+    # them are not the model being built
+    frames = [(x, y, x + bw, y + bh) for i, x, y, bw, bh, area in comps
+              if (bw > 0.35 * w and area < 0.08 * bw * bh) or flat_panel(i, x, y, bw, bh, area)]
+
+    def inside_frame(x0: int, y0: int, x1: int, y1: int) -> bool:
+        return any(fx0 <= x0 and fy0 <= y0 and x1 <= fx1 and y1 <= fy1 and (x0, y0, x1, y1) != (fx0, fy0, fx1, fy1)
+                   for fx0, fy0, fx1, fy1 in frames)
+
+    boxes = []
+    for _i, x, y, bw, bh, area in comps:
+        box = (x, y, x + bw, y + bh)
+        if box in frames or inside_frame(*box):
+            continue
+        # the step number (its position is known from the PDF), else small glyphs top-left
+        if number_box is not None:
+            nx0, ny0, nx1, ny1 = number_box
+            if x < nx1 and x + bw > nx0 and y < ny1 and y + bh > ny0 and area < 0.03 * w * h:
+                continue
+        elif x + bw < 0.35 * w and y + bh < 0.4 * h and area < 0.03 * w * h:
+            continue
+        boxes.append(box)
+    if not boxes:
+        return None, [w, h]
+    return [int(min(b[0] for b in boxes)), int(min(b[1] for b in boxes)),
+            int(max(b[2] for b in boxes)), int(max(b[3] for b in boxes))], [w, h]
+
+
+@app.get("/projects/{project_id}/steps/{step_key}/layout")
+def get_step_layout(project_id: str, step_key: str) -> dict:
+    """Where the new parts are drawn in a step picture, relative to the model (cached).
+
+    `regions` are the boxes of the parts outlined as new (lime/red outline), `model_bbox` the box
+    of everything drawn; both in diagram pixels. Used to rank placement suggestions by where the
+    part appears from the current 3D view (docs/PDF_ASSISTED_BUILD.md, M3).
+    """
+    layout = _layout(project_id)
+    if not re.match(r"^[A-Za-z0-9_]{1,64}$", step_key):
+        raise HTTPException(400, "invalid step key")
+    records = read_json(layout.steps_index) or []
+    record = next((r for r in records if r["key"] == step_key), None)
+    if not record or not record.get("image"):
+        raise HTTPException(404, "step not found")
+    step_dir = layout.step_dir(step_key)
+    cache = step_dir / "layout_hint.json"
+    cached = read_json(cache)
+    if cached and cached.get("version") == 2:
+        return cached
+    report = read_json(layout.ingest_report, {}) or {}
+    try:
+        pipeline._new_part_zooms(record, layout, _cfg(), report)
+    except Exception as exc:  # noqa: BLE001 - regions are an optional hint
+        print(f"new-part regions failed for {step_key}: {exc}")
+    regions = (read_json(step_dir / "new_parts.json") or {}).get("regions") or []
+    number_box = None
+    anchor = record.get("anchor_pdf_bbox")
+    if anchor and record.get("crop_pixels"):
+        k = float(_cfg()["pdf"]["dpi"]) / 72.0
+        cx0, cy0 = record["crop_pixels"][:2]
+        pad = 6
+        number_box = (anchor[0] * k - cx0 - pad, anchor[1] * k - cy0 - pad,
+                      anchor[2] * k - cx0 + pad, anchor[3] * k - cy0 + pad)
+    bbox, size = _model_bbox(layout.abs(record["image"]), number_box)
+    result = {"version": 2, "step_key": step_key, "diagram_size": size, "model_bbox": bbox,
+              "regions": regions}
+    write_json(cache, result)
+    return result
+
+
 # --------------------------------------------------------------------------- training records (M4)
 
 MAX_RECORD_BYTES = 5_000_000

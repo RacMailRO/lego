@@ -6,11 +6,23 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.10.0';
+export const APP_VERSION = '0.11.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.11.0',
+    date: '2026-11-30',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Construire din PDF: ordonarea sugestiilor după imaginea pasului (M3)',
+    changes: [
+      'Serviciul PDF întoarce pentru fiecare pas unde sunt desenate piesele noi (contururile verzi/roșii) față de model, fără AI și fără să includă numărul pasului, ramele sau panourile de subansamblu (GET /projects/{id}/steps/{key}/layout).',
+      'Sugestiile de plasare primesc un bonus când, din vederea 3D curentă, poziția lor față de model se potrivește cu piesa conturată în imagine (src/pdf/imageRanking.ts); sunt marcate cu 🖼.',
+      'Buton „↻ Reordonează după vederea curentă”: rotești modelul ca în manual și sugestiile se reordonează.',
+      'Înregistrarea pasului notează dacă ordonarea a folosit imaginea (image_ranked), ca să putem compara precizia cu și fără.',
+    ],
+  },
   {
     version: '0.10.0',
     date: '2026-11-29',

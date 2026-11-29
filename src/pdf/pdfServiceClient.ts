@@ -3,6 +3,8 @@
  * Vite dev proxy `/__pdf` → http://127.0.0.1:4790. See docs/PDF_ASSISTED_BUILD.md §5.
  */
 
+import type { StepLayoutHint } from './imageRanking';
+
 export const PDF_SERVICE_BASE = '/__pdf';
 
 export interface PdfServiceHealth {
@@ -155,5 +157,14 @@ export async function postStepRecord(id: string, record: unknown): Promise<{ ok:
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(record),
     })
+  );
+}
+
+/** Where the step picture draws the new parts relative to the model (M3 ranking hint). */
+export async function getStepLayout(id: string, stepKey: string): Promise<StepLayoutHint> {
+  return json(
+    await fetch(
+      `${PDF_SERVICE_BASE}/projects/${encodeURIComponent(id)}/steps/${encodeURIComponent(stepKey)}/layout`
+    )
   );
 }

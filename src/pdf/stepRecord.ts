@@ -57,7 +57,13 @@ export interface StepRecord {
   /** Every other part in the scene at confirmation time */
   model_before: StepRecordPart[];
   /** M2 metric: suggestions offered per added part and the rank the user accepted (null = placed by hand) */
-  suggestion_log: { instance_id: string; ldraw_part: string; offered: number; accepted_rank: number | null }[];
+  suggestion_log: {
+    instance_id: string;
+    ldraw_part: string;
+    offered: number;
+    accepted_rank: number | null;
+    image_ranked?: boolean;
+  }[];
   /** Connections that involve at least one added part */
   connections: {
     type: string;
@@ -77,7 +83,13 @@ export interface BuildStepRecordInput {
   /** AI suggestions the user removed as wrong */
   rejected?: { ldrawPart: string; ldrawColor: number | null; required: number; ref: string | null; source: string }[];
   placedIds: string[];
-  suggestionLog?: { instance_id: string; ldraw_part: string; offered: number; accepted_rank: number | null }[];
+  suggestionLog?: {
+    instance_id: string;
+    ldraw_part: string;
+    offered: number;
+    accepted_rank: number | null;
+    image_ranked?: boolean;
+  }[];
   parts: PartInstance[];
   connections: Connection[];
   colorCodes: Record<string, number>;
