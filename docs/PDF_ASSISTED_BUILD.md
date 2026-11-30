@@ -1,6 +1,6 @@
 # PDF Assisted Build — scope, architecture and plan
 
-Branch: `feat/pdf-assisted-build` · Status: M1 done, M2 v1 done (placement suggestions), M4 recording done; M3 next · Owner: Technic Studio 3D
+Branch: `feat/pdf-assisted-build` · Status: M1 done; M2 done (learned ranking); M3 picture ranking + automatic view done, stronger VLM still open; M4 recording + ranker trained on reference models done; §7 benchmark in place · Owner: Technic Studio 3D
 
 ## 1. Goal
 
@@ -140,8 +140,11 @@ the user edit them.
   "Sugerează plasarea piesei selectate"); ghosts in the 3D view (`PlacementGhosts`), keys
   `1–5` / `Tab` / `Enter` / `Esc`. Offered count + accepted rank are written to each step's
   training record (`suggestion_log`), which gives the top-1/top-3 metric.
-- Not yet: image score from the step picture (M3), so with several free holes the ranking
-  cannot tell which one the manual shows — drop the part near the right spot to bias it.
+- **v2: learned ranking.** Each kept pose gets 13 features (connections, partners, how recently
+  its partners were added, current/previous-step partner, joint kinds, share inside the model's
+  box, closeness to the newest part, share of the part's connectors used); the score is a linear
+  combination with weights from `src/pdf/placementRankerWeights.json`, learned in M4. Targets
+  are tried current step → previous step → newest first, within a budget of 2 500 poses.
 
 ### M3 — Better perception and 2D localisation
 - Evaluate Qwen2.5-VL-7B / Qwen3-VL-8B (Q4, 6–9 GB VRAM) against gemma4:12b for part ID and for
@@ -157,15 +160,30 @@ the user edit them.
   box. Instead of estimating the manual's camera, the user turns the model roughly like the
   picture and presses "↻ Reordonează după vederea curentă"; matching suggestions show 🖼.
   The training record notes `image_ranked`.
-- Still open: parts drawn *in flight* with an arrow (the box marks where the part is drawn, not
-  where the arrow ends), automatic camera estimate, and a stronger VLM for grounding/part ID
-  (needs downloading Qwen2.5-VL / Qwen3-VL in Ollama, ~5–9 GB — the user decides).
+- **Automatic view (done).** The user no longer has to turn the model: `rankByAutoView` tries
+  the 24 standard instruction views (8 azimuths × 20/35/50° elevation) and keeps the one whose
+  model outline has the picture's proportions and where the best candidate scores highest. The
+  first ranking uses it; "↻ Reordonează după vederea curentă" still re-ranks from the user's view.
+  The 60 best candidates by connections are re-ranked by the picture (was 20).
+- **Parts drawn apart from the model (done, v1).** The layout hint (cache version 3) also has
+  `body_bbox`: the model without drawn pieces that lie inside an outlined new-part box. Picture
+  targets are taken relative to the body and kept on its border, so a part drawn beside the model
+  counts as "goes on that side". Long thin separator rules are no longer part of the model box.
+  The red insertion arrows themselves are not traced.
+- Still open: a stronger VLM for grounding / part ID (needs downloading Qwen2.5-VL / Qwen3-VL in
+  Ollama, ~5–9 GB — the user decides), and following insertion arrows to their tip.
 
 ### M4 — Learn from the user
 - **Recording: implemented.** Every "Pas terminat" stores the confirmed step as a training record
-  (see *Training records* below). Rejected M2 candidates will be added to the record once M2 exists.
-- Train a small attachment-point / ranking net on that data + synthetic instruction-style renders
-  from the reference models in `modele/`.
+  (see *Training records* below), including the poses that were offered (the rejected candidates),
+  key presses and the time spent on the step.
+- **Ranker: trained.** `npm run train:placement` (`scripts/trainPlacementRanker.spec.ts`) replays
+  every reference model in `modele/` with ≥ 8 steps and ≤ 700 parts (115 models, first 80 parts
+  each), collects the candidates' features, and fits a pairwise logistic ranker (true pose above
+  the others). Models are split by name hash: 92 train, 23 only measure. Step records that logged
+  their offered poses are added to the training data (the accepted suggestion is the positive),
+  so the ranker keeps learning from real use when it is re-run. Output:
+  `src/pdf/placementRankerWeights.json` (weights, picture weight, metrics).
 
 #### Training records
 
@@ -187,7 +205,8 @@ Built by `src/pdf/stepRecord.ts`, posted to `POST /projects/{id}/records`. Schem
 | `camera` | viewport camera (`position`, `quaternion`, `fov`) when the step was confirmed |
 | `added_parts` | parts placed in this step: `instance_id`, `ldraw_part`, `mirrored`, `ldraw_color`, `color_hex`, `position`, `quaternion` (studs, Y-up) and `ldraw_line` (the LDraw `1 …` line, LDU) |
 | `model_before` | every other part in the scene, same fields without `ldraw_line` |
-| `suggestion_log` | per added part: suggestions `offered` and `accepted_rank` (1-based, `null` = placed by hand) — the M2 top-k metric |
+| `suggestion_log` | per added part: suggestions `offered` and `accepted_rank` (1-based, `null` = placed by hand) — the M2 top-k metric; `image_ranked`; `offered_poses` (the poses shown, best first: `position`, `quaternion`, `score`, `image_score`, `features`) — with the part's final pose these are the rejected candidates; `cycles` (Tab presses), `dismissed` (Esc), `ms_to_accept` |
+| `timing` | `started_at` (first part added in this step, this session) and `duration_ms` to confirmation, or `null` — the time-per-step metric |
 | `connections` | connections touching an added part: `type`, `joint`, `part_a`/`point_a`, `part_b`/`point_b`, `added_side` |
 
 Together with the step image this gives (image, model before, parts added, exact poses and which
@@ -205,6 +224,35 @@ connector went where): the supervision the automatic placement ranker was missin
 
 Test manuals: 6658271 (42233, modern, outlines), 9392 Race Buggy (scanned 2012), 6606826 (City,
 no step numbers); reference models in `modele/`.
+
+### Placement benchmark (teacher-forced)
+
+`npm run eval:placement` (`scripts/evalPlacement.spec.ts`, `src/pdf/placementEval.ts`) replays
+reference models in instruction order (`0 STEP`, submodels where they are used): every earlier part
+stands at its true pose, the part is dropped above the model like "Add" does, and the true pose is
+looked up among the suggestions. Shares are of *attachable* parts (the true pose forms a
+connection with the earlier parts). Picture rank uses the ideal outline of the true part from one
+of the standard views (upper bound for M3); "auto view" ranks without knowing that view. Report:
+`scripts/data/placement-eval.json`.
+
+Held-out models (23 models, 1 424 parts, from the training run):
+
+| Ranking | in pool | top-1 | top-3 | top-5 |
+|---|---|---|---|---|
+| M2 v1 hand-set weights | 81 % | 18 % | 30 % | 38 % |
+| learned weights | 83 % | 22 % | 40 % | 49 % |
+| learned + ideal picture (pool 60) | 83 % | **56 %** | **74 %** | 78 % |
+
+Benchmark set (6 models, 379 attachable parts): connections only 26 % / 40 %; picture with the
+manual's view 64 % / 78 %; picture with the automatic view 60 % / 73 % (top-1 / top-3); estimated
+key presses per part 1.69; 30 ms per part.
+
+What is left: ~13 % of true poses are not generated at all (half-stud offsets along axles and a few
+false collisions; offering half-stud slides recovered only 1 % and cost 7 pp of top-1, so it was
+left out), and the picture numbers assume the outline detector finds the new part. Clicks per
+part (< 1.5) and time per step (< 20 s) are now logged in the step records and can be measured on
+real use.
+
 
 ## 8. Risks
 

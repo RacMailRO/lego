@@ -62,6 +62,41 @@ describe('buildStepRecord', () => {
     expect(r.expected_parts[0]).toEqual({ ldraw_part: '3713', ldraw_color: 4, quantity: 1, ref: 'P12', source: 'ai' });
   });
 
+  it('keeps the offered poses, key presses and step time for the ranker and the metrics', () => {
+    const offered = {
+      position: [0, 0, 1.5] as [number, number, number],
+      quaternion: [0, 0, 0, 1] as [number, number, number, number],
+      score: 31.5,
+      image_score: 0,
+      features: [1, 1],
+    };
+    const r = buildStepRecord({
+      ...base,
+      placedIds: ['bush'],
+      parts,
+      connections,
+      timing: { started_at: '2026-11-29T17:59:40.000Z', duration_ms: 20000 },
+      suggestionLog: [
+        {
+          instance_id: 'bush',
+          ldraw_part: '3713',
+          offered: 1,
+          accepted_rank: 1,
+          offered_poses: [offered],
+          cycles: 0,
+          dismissed: false,
+          ms_to_accept: 900,
+        },
+        { instance_id: 'other', ldraw_part: '3713', offered: 0, accepted_rank: null },
+      ],
+    })!;
+    expect(r.timing).toEqual({ started_at: '2026-11-29T17:59:40.000Z', duration_ms: 20000 });
+    expect(r.suggestion_log).toHaveLength(1);
+    expect(r.suggestion_log[0]).toMatchObject({ accepted_rank: 1, cycles: 0, ms_to_accept: 900 });
+    expect(r.suggestion_log[0].offered_poses?.[0].score).toBe(31.5);
+    expect(buildStepRecord({ ...base, placedIds: ['bush'], parts, connections })!.timing).toBeNull();
+  });
+
   it('returns null when none of the step parts are still in the scene', () => {
     expect(buildStepRecord({ ...base, placedIds: ['deleted'], parts, connections })).toBeNull();
   });

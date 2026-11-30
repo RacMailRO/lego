@@ -6,11 +6,25 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.12.0';
+export const APP_VERSION = '0.13.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.13.0',
+    date: '2026-11-30',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Construire din PDF: sugestii de plasare învățate, unghiul manualului ghicit automat și măsurarea preciziei',
+    changes: [
+      'Sugestiile de plasare sunt ordonate după 13 criterii (conexiuni, piesele adăugate recent, pasul curent, tipul îmbinării, cât de aproape e de ultima piesă etc.) cu ponderi învățate din 115 modele de referință; pe modelele de test, poziția corectă e pe primul loc în 22% din cazuri (față de 18%) și în 56% cu imaginea pasului.',
+      'Nu mai trebuie să rotești modelul ca în manual: aplicația încearcă unghiurile obișnuite din instrucțiuni și îl alege pe cel care se potrivește cu poza; butonul „↻ Reordonează” folosește în continuare vederea ta. Se reordonează după imagine primele 60 de variante (în loc de 20).',
+      'Serviciul PDF întoarce și conturul modelului fără piesele desenate separat („în zbor”), iar liniile separatoare nu mai intră în conturul modelului.',
+      'Înregistrarea pasului păstrează acum variantele oferite și respinse, apăsările Tab/Esc, timpul până la acceptare și timpul pe pas, ca date de învățare și pentru măsurarea click-urilor pe piesă.',
+      'Comenzi noi: npm run eval:placement (măsoară precizia pe modelele de referință, pas cu pas) și npm run train:placement (reînvață ponderile, inclusiv din pașii confirmați în aplicație).',
+      'run.bat pornește și serviciul PDF într-o fereastră separată (NO_PDF=1 îl sare).',
+    ],
+  },
   {
     version: '0.12.0',
     date: '2026-11-30',

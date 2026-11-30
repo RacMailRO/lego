@@ -363,10 +363,16 @@ def get_job(project_id: str) -> dict:
 
 # --------------------------------------------------------------------------- step layout hint (M3)
 
-def _model_bbox(image_path: Path, number_box: tuple[float, float, float, float] | None = None
-                ) -> tuple[list[int] | None, list[int]]:
+def _model_bbox(image_path: Path, number_box: tuple[float, float, float, float] | None = None,
+                regions: list[list[int]] | None = None
+                ) -> tuple[list[int] | None, list[int], list[int] | None]:
     """Bounding box of the drawn model in a step picture: pixels that differ from the panel
-    background and are not white margin, minus small specks and the step number."""
+    background and are not white margin, minus small specks and the step number.
+
+    Also returns the box of the model *body*: the same, without drawn pieces that lie mostly
+    inside an outlined new-part region. A new part drawn apart from the model ("in flight",
+    with an arrow to where it goes) is its own piece, so it is left out of the body box, and
+    the app can read its outline as "goes on that side of the model"."""
     import cv2
     import numpy as np
     from PIL import Image
@@ -404,6 +410,9 @@ def _model_bbox(image_path: Path, number_box: tuple[float, float, float, float] 
         box = (x, y, x + bw, y + bh)
         if box in frames or inside_frame(*box):
             continue
+        # separator rules between panels: very long and thin
+        if max(bw, bh) > 12 * max(1, min(bw, bh)):
+            continue
         # the step number (its position is known from the PDF), else small glyphs top-left
         if number_box is not None:
             nx0, ny0, nx1, ny1 = number_box
@@ -413,9 +422,30 @@ def _model_bbox(image_path: Path, number_box: tuple[float, float, float, float] 
             continue
         boxes.append(box)
     if not boxes:
-        return None, [w, h]
-    return [int(min(b[0] for b in boxes)), int(min(b[1] for b in boxes)),
-            int(max(b[2] for b in boxes)), int(max(b[3] for b in boxes))], [w, h]
+        return None, [w, h], None
+
+    def union(bs: list[tuple[int, int, int, int]]) -> list[int]:
+        return [int(min(b[0] for b in bs)), int(min(b[1] for b in bs)),
+                int(max(b[2] for b in bs)), int(max(b[3] for b in bs))]
+
+    def in_region(b: tuple[int, int, int, int]) -> bool:
+        area = max(1, (b[2] - b[0]) * (b[3] - b[1]))
+        for r in regions or []:
+            ix = max(0, min(b[2], r[2]) - max(b[0], r[0]))
+            iy = max(0, min(b[3], r[3]) - max(b[1], r[1]))
+            if ix * iy > 0.6 * area:
+                return True
+        return False
+
+    model = union(boxes)
+    body = [b for b in boxes if not in_region(b)]
+    body_box = union(body) if body else None
+    # only a real model body counts (not a leftover speck when the new part is most of the picture)
+    if body_box is not None:
+        area = lambda b: max(1, (b[2] - b[0]) * (b[3] - b[1]))  # noqa: E731
+        if area(body_box) < 0.2 * area(model):
+            body_box = None
+    return model, [w, h], body_box
 
 
 @app.get("/projects/{project_id}/steps/{step_key}/layout")
@@ -423,7 +453,8 @@ def get_step_layout(project_id: str, step_key: str) -> dict:
     """Where the new parts are drawn in a step picture, relative to the model (cached).
 
     `regions` are the boxes of the parts outlined as new (lime/red outline), `model_bbox` the box
-    of everything drawn; both in diagram pixels. Used to rank placement suggestions by where the
+    of everything drawn, `body_bbox` the same without new parts drawn apart from the model; all
+    in diagram pixels. Used to rank placement suggestions by where the
     part appears from the current 3D view (docs/PDF_ASSISTED_BUILD.md, M3).
     """
     layout = _layout(project_id)
@@ -436,7 +467,7 @@ def get_step_layout(project_id: str, step_key: str) -> dict:
     step_dir = layout.step_dir(step_key)
     cache = step_dir / "layout_hint.json"
     cached = read_json(cache)
-    if cached and cached.get("version") == 2:
+    if cached and cached.get("version") == 3:
         return cached
     report = read_json(layout.ingest_report, {}) or {}
     try:
@@ -452,9 +483,9 @@ def get_step_layout(project_id: str, step_key: str) -> dict:
         pad = 6
         number_box = (anchor[0] * k - cx0 - pad, anchor[1] * k - cy0 - pad,
                       anchor[2] * k - cx0 + pad, anchor[3] * k - cy0 + pad)
-    bbox, size = _model_bbox(layout.abs(record["image"]), number_box)
-    result = {"version": 2, "step_key": step_key, "diagram_size": size, "model_bbox": bbox,
-              "regions": regions}
+    bbox, size, body = _model_bbox(layout.abs(record["image"]), number_box, regions)
+    result = {"version": 3, "step_key": step_key, "diagram_size": size, "model_bbox": bbox,
+              "body_bbox": body, "regions": regions}
     write_json(cache, result)
     return result
 

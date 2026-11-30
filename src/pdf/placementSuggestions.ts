@@ -1,17 +1,20 @@
 import * as THREE from 'three';
 import type { PartInstance, Quat, SnapCandidate, Vec3 } from '../core/types';
+import { getPartDefinition } from '../parts/library';
+import { getPartWorldBounds } from '../parts/partBounds';
 import { buildCollisionContext, detectPoseCollisions } from '../simulation/collision';
 import {
   analyzeCandidateClearance,
   buildStaticMateIndex,
   detectCandidateMates,
 } from '../simulation/candidateMates';
-import { detectSceneMatesCached } from '../simulation/sceneMates';
+import { detectSceneMatesCached, getPartLocalConnectors } from '../simulation/sceneMates';
 import {
   computeSnapForSpecificPoints,
   getCompatibleSourcePoints,
   getWorldConnectionPoints,
 } from '../snap/snapEngine';
+import rankerWeights from './placementRankerWeights.json';
 
 /**
  * Placement suggestions for one part (PDF Assisted Build, M2).
@@ -19,8 +22,10 @@ import {
  * Every connector pair between the part and the rest of the model is tried with the four
  * 90° rolls (and the flipped direction for through-holes). A pose is kept only when it forms
  * at least one real mate, does not collide and does not take a slot another part already
- * uses. Poses are ranked by how many connections they make (a beam held by two pins beats a
- * beam hanging from one), then by whether they attach to the parts the user is working near.
+ * uses. Each kept pose gets a feature vector (connections, joint kinds, how recently its
+ * partners were added, closeness to the newest part, …) scored with the linear weights in
+ * placementRankerWeights.json, learned from step-by-step reference models (M4,
+ * scripts/trainPlacementRanker.spec.ts).
  */
 export interface PlacementSuggestion {
   candidate: SnapCandidate;
@@ -29,17 +34,51 @@ export interface PlacementSuggestion {
   score: number;
   mates: number;
   partnerIds: string[];
+  /** feature values in FEATURE_NAMES order */
+  features: number[];
 }
 
 export interface SuggestOptions {
-  /** Parts to favour as attachment targets (e.g. those added in the previous steps) */
+  /** Parts added in the current step (strongest attachment targets) */
+  currentStepIds?: Set<string>;
+  /** Parts added in the previous step */
+  previousStepIds?: Set<string>;
+  /** Legacy: parts of the current/previous steps, treated as the current step */
   preferredTargetIds?: Set<string>;
+  /**
+   * Part ids from oldest to newest added. Defaults to the scene order (the store appends new
+   * parts at the end).
+   */
+  addOrder?: string[];
   maxResults?: number;
   /** Upper bound on evaluated poses, to keep the UI responsive on big models */
   maxEval?: number;
+  /** Override the learned weights (training) */
+  weights?: number[];
 }
 
+export const FEATURE_NAMES = [
+  'mates',
+  'partners',
+  'recency3',
+  'recency15',
+  'currentStep',
+  'previousStep',
+  'prismatic',
+  'revolute',
+  'cylindrical',
+  'otherJoint',
+  'insideModel',
+  'nearNewest',
+  'engaged',
+] as const;
+
+export const DEFAULT_WEIGHTS: number[] = FEATURE_NAMES.map(
+  (n) => (rankerWeights.weights as Record<string, number>)[n] ?? 0
+);
+
 const ROLLS = [0, 90, 180, 270];
+const DEFAULT_MAX_EVAL = 2500;
 
 function poseKey(pos: Vec3, quat: Quat): string {
   const q = new THREE.Quaternion(...quat).normalize();
@@ -52,17 +91,42 @@ function positionKey(pos: Vec3): string {
   return pos.map((v) => Math.round(v / 0.02)).join(',');
 }
 
+const boxOf = (p: Pick<PartInstance, 'partId' | 'position' | 'quaternion' | 'scale'>): THREE.Box3 => {
+  const b = getPartWorldBounds(p, getPartDefinition(p.partId));
+  return new THREE.Box3(
+    new THREE.Vector3(b.min.x, b.min.y, b.min.z),
+    new THREE.Vector3(b.max.x, b.max.y, b.max.z)
+  );
+};
+
+const volume = (b: THREE.Box3): number => {
+  if (b.isEmpty()) return 0;
+  const s = b.getSize(new THREE.Vector3());
+  return Math.max(0, s.x) * Math.max(0, s.y) * Math.max(0, s.z);
+};
+
+export const scoreFeatures = (features: number[], weights: number[] = DEFAULT_WEIGHTS): number =>
+  features.reduce((s, f, i) => s + f * (weights[i] ?? 0), 0);
+
 export function suggestPlacements(
   moving: PartInstance,
   scene: PartInstance[],
   options: SuggestOptions = {}
 ): PlacementSuggestion[] {
   const maxResults = options.maxResults ?? 5;
-  const maxEval = options.maxEval ?? 600;
-  const preferred = options.preferredTargetIds ?? new Set<string>();
+  const maxEval = options.maxEval ?? DEFAULT_MAX_EVAL;
+  const weights = options.weights ?? DEFAULT_WEIGHTS;
+  const current = new Set([...(options.currentStepIds ?? []), ...(options.preferredTargetIds ?? [])]);
+  const previous = options.previousStepIds ?? new Set<string>();
 
   const staticParts = scene.filter((p) => p.id !== moving.id);
   if (staticParts.length === 0 || getWorldConnectionPoints(moving).length === 0) return [];
+
+  // age 1 = newest part
+  const order = (options.addOrder ?? scene.map((p) => p.id)).filter((id) => id !== moving.id);
+  const age = new Map<string, number>();
+  order.forEach((id, i) => age.set(id, order.length - i));
+  const ageOf = (id: string) => age.get(id) ?? order.length + 1;
 
   const baseMates = detectSceneMatesCached(staticParts).mates;
   const idx = buildStaticMateIndex(staticParts, baseMates);
@@ -70,9 +134,19 @@ export function suggestPlacements(
   const allParts = [...staticParts, far];
   const colCtx = buildCollisionContext(allParts, baseMates, { checkRestOverlaps: false });
 
-  // Preferred targets first so the evaluation budget is spent where the user is building
+  const modelBox = new THREE.Box3();
+  for (const p of staticParts) modelBox.union(boxOf(p));
+  const newest = staticParts.reduce((a, b) => (ageOf(b.id) < ageOf(a.id) ? b : a));
+  const newestCentre = boxOf(newest).getCenter(new THREE.Vector3());
+  const movingConnectors = Math.max(1, getPartLocalConnectors(moving).length);
+
+  // Current-step, previous-step, then newest targets first, so the evaluation budget is spent
+  // where the user is building
   const targets = [...staticParts].sort(
-    (a, b) => Number(preferred.has(b.id)) - Number(preferred.has(a.id))
+    (a, b) =>
+      Number(current.has(b.id)) - Number(current.has(a.id)) ||
+      Number(previous.has(b.id)) - Number(previous.has(a.id)) ||
+      ageOf(a.id) - ageOf(b.id)
   );
 
   const seen = new Set<string>();
@@ -113,8 +187,27 @@ export function suggestPlacements(
             if (overlaps > 0) continue;
 
             const partnerIds = Array.from(new Set(mates.map((m) => m.partnerId))).sort();
-            const prefers = partnerIds.some((id) => preferred.has(id));
-            const score = mates.length * 10 + partnerIds.length * 2 + (prefers ? 3 : 0);
+            const minAge = Math.min(...partnerIds.map(ageOf));
+            const joints = (j: string) => mates.filter((m) => m.joint === j).length;
+            const cBox = boxOf(candPart);
+            const inside = volume(cBox.clone().intersect(modelBox)) / Math.max(1e-6, volume(cBox));
+            const nearNewest = Math.exp(-cBox.getCenter(new THREE.Vector3()).distanceTo(newestCentre) / 4);
+            const features = [
+              mates.length,
+              partnerIds.length,
+              Math.exp(-(minAge - 1) / 3),
+              Math.exp(-(minAge - 1) / 15),
+              partnerIds.some((id) => current.has(id)) ? 1 : 0,
+              partnerIds.some((id) => previous.has(id)) ? 1 : 0,
+              joints('prismatic'),
+              joints('revolute'),
+              joints('cylindrical'),
+              mates.length - joints('prismatic') - joints('revolute') - joints('cylindrical'),
+              inside,
+              nearNewest,
+              Math.min(1, mates.length / movingConnectors),
+            ];
+            const score = scoreFeatures(features, weights);
 
             // Symmetric variants (e.g. a round bush rolled 90°) mate the same connectors at the
             // same place: keep one per (position, mated connectors) group.
@@ -131,6 +224,7 @@ export function suggestPlacements(
               score,
               mates: mates.length,
               partnerIds,
+              features,
             });
           }
         }

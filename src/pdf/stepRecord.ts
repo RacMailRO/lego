@@ -63,7 +63,14 @@ export interface StepRecord {
     offered: number;
     accepted_rank: number | null;
     image_ranked?: boolean;
+    /** poses offered (best first); with the part's final pose these are the rejected candidates */
+    offered_poses?: { position: Vec3; quaternion: Quat; score: number; image_score: number; features: number[] }[];
+    cycles?: number;
+    dismissed?: boolean;
+    ms_to_accept?: number | null;
   }[];
+  /** Time-per-step metric: from the first part added in this step (this session) to confirmation */
+  timing: { started_at: string; duration_ms: number } | null;
   /** Connections that involve at least one added part */
   connections: {
     type: string;
@@ -89,11 +96,17 @@ export interface BuildStepRecordInput {
     offered: number;
     accepted_rank: number | null;
     image_ranked?: boolean;
+    /** poses offered (best first); with the part's final pose these are the rejected candidates */
+    offered_poses?: { position: Vec3; quaternion: Quat; score: number; image_score: number; features: number[] }[];
+    cycles?: number;
+    dismissed?: boolean;
+    ms_to_accept?: number | null;
   }[];
   parts: PartInstance[];
   connections: Connection[];
   colorCodes: Record<string, number>;
   camera: { position: Vec3; quaternion: Quat; fov: number | null } | null;
+  timing?: { started_at: string; duration_ms: number } | null;
   now?: Date;
 }
 
@@ -179,6 +192,7 @@ export function buildStepRecord(input: BuildStepRecordInput): StepRecord | null 
     added_parts: addedParts,
     model_before: modelBefore,
     suggestion_log: (input.suggestionLog ?? []).filter((e) => added.has(e.instance_id)),
+    timing: input.timing ?? null,
     connections,
   };
 }

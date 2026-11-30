@@ -173,22 +173,17 @@ export async function suggestForCurrentStep(partId: string): Promise<void> {
   const s = usePdfBuildStore.getState();
   const step = s.project?.steps[s.stepIndex];
   const hint = s.project && step ? await stepLayoutHint(s.project.id, step.key) : null;
-  await usePlacementSuggestions.getState().suggestFor(partId, recentStepPartIds(s, s.stepIndex), hint);
+  const ids = (i: number) => {
+    const st = s.project?.steps[i];
+    return st ? (s.placed[st.key] ?? []) : [];
+  };
+  await usePlacementSuggestions
+    .getState()
+    .suggestFor(partId, { current: ids(s.stepIndex), previous: ids(s.stepIndex - 1) }, hint);
 }
 
-/** Part ids placed in the given step and the one before it (preferred suggestion targets). */
-export function recentStepPartIds(
-  s: { project: PdfProject | null; placed: Record<string, string[]> },
-  stepIndex: number
-): string[] {
-  const steps = s.project?.steps ?? [];
-  const ids: string[] = [];
-  for (const i of [stepIndex, stepIndex - 1]) {
-    const st = steps[i];
-    if (st) ids.push(...(s.placed[st.key] ?? []));
-  }
-  return ids;
-}
+/** stepKey -> when the first part of the step was added in this session (time-per-step metric) */
+const stepStartedAt = new Map<string, number>();
 
 function stopPolling() {
   if (pollTimer) clearInterval(pollTimer);
@@ -240,6 +235,12 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
       expected: buildTray(step, s.manual[step.key], s.rejected[step.key]),
       rejected: aiTrayEntries(step).filter((e) => (s.rejected[step.key] ?? []).includes(e.key)),
       placedIds: s.placed[step.key] ?? [],
+      timing: stepStartedAt.has(step.key)
+        ? {
+            started_at: new Date(stepStartedAt.get(step.key)!).toISOString(),
+            duration_ms: Date.now() - stepStartedAt.get(step.key)!,
+          }
+        : null,
       suggestionLog: (s.placed[step.key] ?? [])
         .map((id) => usePlacementSuggestions.getState().log[id])
         .filter((e) => e !== undefined),
@@ -412,6 +413,7 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
           }));
         }
         const s = get();
+        if (!stepStartedAt.has(step.key)) stepStartedAt.set(step.key, Date.now());
         update({
           placed: { ...s.placed, [step.key]: [...(s.placed[step.key] ?? []), id] },
           colors: entry.ldrawColor !== null ? { ...s.colors, [id]: entry.ldrawColor } : s.colors,

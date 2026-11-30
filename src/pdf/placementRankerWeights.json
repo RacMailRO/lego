@@ -1,0 +1,126 @@
+{
+  "schema": "technic-studio/placement-ranker",
+  "version": 1,
+  "trained_at": "2026-11-30T01:14:45.037Z",
+  "note": "Learned by scripts/trainPlacementRanker.spec.ts (pairwise logistic ranking, teacher-forced replay of modele/*.mpd). Metrics are shares of attachable parts.",
+  "weights": {
+    "mates": 1.25,
+    "partners": 8.75,
+    "recency3": 7.55,
+    "recency15": 13.04,
+    "currentStep": 12.4,
+    "previousStep": 1.27,
+    "prismatic": 9.69,
+    "revolute": -1.58,
+    "cylindrical": -9.31,
+    "otherJoint": 2.06,
+    "insideModel": 11.61,
+    "nearNewest": 12.16,
+    "engaged": -13.25
+  },
+  "imageWeight": 40,
+  "picturePool": 60,
+  "data": {
+    "models": 115,
+    "max_parts_per_model": 80,
+    "train_samples": 4449,
+    "test_samples": 1231
+  },
+  "metrics": {
+    "hand_set": {
+      "train": {
+        "attachable": 5128,
+        "inPool": 0.818,
+        "top1": 0.183,
+        "top3": 0.307,
+        "top5": 0.392
+      },
+      "test": {
+        "attachable": 1424,
+        "inPool": 0.813,
+        "top1": 0.18,
+        "top3": 0.296,
+        "top5": 0.376
+      }
+    },
+    "previous_weights": {
+      "train": {
+        "attachable": 5128,
+        "inPool": 0.834,
+        "top1": 0.231,
+        "top3": 0.399,
+        "top5": 0.498
+      },
+      "test": {
+        "attachable": 1424,
+        "inPool": 0.829,
+        "top1": 0.222,
+        "top3": 0.398,
+        "top5": 0.493
+      }
+    },
+    "learned": {
+      "train": {
+        "attachable": 5128,
+        "inPool": 0.835,
+        "top1": 0.233,
+        "top3": 0.399,
+        "top5": 0.499
+      },
+      "test": {
+        "attachable": 1424,
+        "inPool": 0.828,
+        "top1": 0.224,
+        "top3": 0.399,
+        "top5": 0.492
+      }
+    },
+    "learned_with_ideal_picture": {
+      "pool_20": {
+        "train": {
+          "attachable": 5128,
+          "inPool": 0.731,
+          "top1": 0.546,
+          "top3": 0.682,
+          "top5": 0.71
+        },
+        "test": {
+          "attachable": 1424,
+          "inPool": 0.721,
+          "top1": 0.52,
+          "top3": 0.673,
+          "top5": 0.702
+        }
+      },
+      "pool_60": {
+        "train": {
+          "attachable": 5128,
+          "inPool": 0.835,
+          "top1": 0.589,
+          "top3": 0.748,
+          "top5": 0.787
+        },
+        "test": {
+          "attachable": 1424,
+          "inPool": 0.828,
+          "top1": 0.564,
+          "top3": 0.737,
+          "top5": 0.775
+        }
+      }
+    },
+    "image_weight_grid_train_top1": {
+      "0": 0.233,
+      "2": 0.27,
+      "4": 0.289,
+      "6": 0.318,
+      "8": 0.35,
+      "10": 0.387,
+      "12": 0.414,
+      "16": 0.461,
+      "20": 0.495,
+      "30": 0.554,
+      "40": 0.589
+    }
+  }
+}

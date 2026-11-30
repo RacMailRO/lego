@@ -17,6 +17,11 @@ interface RawPlacement {
   ldrawId: string;
   colorCode: string;
   matrix: THREE.Matrix4;
+  /** Build step in instruction order (submodels expanded where they are used; each submodel's
+   *  end also closes a step). Used by the placement evaluation (src/pdf/placementEval.ts). */
+  step: number;
+  /** Submodel file the part line belongs to */
+  submodel: string;
 }
 
 const LDU_TO_STUD = 0.05;
@@ -81,6 +86,12 @@ export function parseMPDText(text: string): {
 
   const rootKey = mainModelName ?? '__MAIN__';
   const placements: RawPlacement[] = [];
+  let buildStep = 0;
+  let stepHasParts = false;
+  const closeStep = () => {
+    if (stepHasParts) buildStep++;
+    stepHasParts = false;
+  };
 
   function expandSubmodel(modelKey: string, parentMatrix: THREE.Matrix4, parentColor: string, depth = 0) {
     if (depth > 16) return;
@@ -88,6 +99,10 @@ export function parseMPDText(text: string): {
     if (!modelLines) return;
 
     for (const line of modelLines) {
+      if (/^0\s+(?:ROT)?STEP\b/i.test(line)) {
+        closeStep();
+        continue;
+      }
       if (!line.startsWith('1 ')) continue;
       const parts = line.split(/\s+/);
       if (parts.length < 15) continue;
@@ -118,14 +133,19 @@ export function parseMPDText(text: string): {
 
       // Only recurse into .ldr submodels; .dat subfiles are actual parts!
       if (submodels.has(refLower) && !refLower.endsWith('.dat')) {
+        closeStep();
         expandSubmodel(refLower, worldMat, colorCode, depth + 1);
+        closeStep();
       } else {
         const cleanId = refName.replace(/\.dat$/i, '');
         placements.push({
           ldrawId: cleanId,
           colorCode,
           matrix: worldMat,
+          step: buildStep,
+          submodel: modelKey,
         });
+        stepHasParts = true;
       }
     }
   }

@@ -754,7 +754,7 @@ const SuggestionsBox: React.FC = () => {
           <p className="text-[10px] text-neutral-500">
             Verde = selectată. Tastele 1–{suggestions.length} plasează, Tab schimbă, Enter acceptă.
             {hasHint
-              ? ' 🖼 = în același loc ca piesa conturată în imaginea pasului (rotește modelul ca în manual pentru o potrivire mai bună).'
+              ? ' 🖼 = în același loc ca piesa conturată în imaginea pasului (unghiul manualului e ghicit automat; dacă greșește, rotește modelul ca în manual și apasă ↻).'
               : ''}{' '}
             Dacă niciuna nu e corectă, plaseaz-o manual.
           </p>
