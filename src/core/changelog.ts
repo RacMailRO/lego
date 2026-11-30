@@ -6,11 +6,25 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.11.0';
+export const APP_VERSION = '0.12.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.12.0',
+    date: '2026-11-30',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Simulare: îmbinări pe studuri, diferențial, roți cu 4 nuci, direcție cu bile și așezare pe sol',
+    changes: [
+      'Cărămizile și plăcile Technic prinse pe studuri formează acum corpuri rigide, nu se mai rotesc fiecare pe pinul ei (8855 Combinație cu 8700).',
+      'Diferențialul învârte ambele roți spate împreună: ca motoare se aleg rotirea carcasei și rotirea sateliților, nu fiecare roată separat (8081 Extreme Cruiser).',
+      'Roțile galbene cu 4 nuci (32072) angrenează la 90°.',
+      'Bielele de direcție 32005 sunt recunoscute ca bile; cremaliera cu bile alunecă în canalul ei, așa că direcția întoarce ambele fuzete.',
+      'În Preview, modelul cade pe sol: când miști suspensia, caroseria se ridică sau se înclină și se sprijină pe roți, în loc să intre roata prin podea (42101 Buggy).',
+      'Pe telecomandă apare un buton Play/Pauză pentru mecanismele fără opritoare, care le rotește continuu.',
+    ],
+  },
   {
     version: '0.11.0',
     date: '2026-11-30',

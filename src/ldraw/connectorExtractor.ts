@@ -29,7 +29,8 @@ export type ExtractedConnectorKind =
   | 'clutch_male'
   | 'clutch_female';
 
-export type GearType = 'spur' | 'bevel' | 'double_bevel' | 'crown' | 'worm' | 'rack';
+/** `knob`: 4-knob wheel (32072), meshes only with another knob wheel at 90 degrees. */
+export type GearType = 'spur' | 'bevel' | 'double_bevel' | 'crown' | 'worm' | 'rack' | 'knob';
 
 export interface GearInfo {
   teeth: number;
@@ -229,7 +230,7 @@ function classifyPrimitive(base: string, inverted: boolean): PrimitiveSpec | nul
   if (/^confric\d*$/.test(base)) return { kind: 'pin_male', axisIndex: 1, friction: true };
   if (/^tooth/.test(base)) return { kind: 'tooth', axisIndex: 1 };
   if (base === 'joint8ball') return { kind: 'ball_stud', axisIndex: 1, radius: 8 };
-  if (/^joint8socket\d$/.test(base) || base === 'steerend' || base === '2739as01') {
+  if (/^joint8socket\d$/.test(base) || base === 'steerend' || base === '2739as01' || base === '32005s01') {
     return { kind: 'ball_socket', axisIndex: 1, radius: 8 };
   }
   if (/^stud(2|2a|a|el|6|6a|9|p01)?$/.test(base) || /^stud2?-logo\d?$/.test(base)) {

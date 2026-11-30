@@ -9,12 +9,14 @@ import {
   Compass,
   Gamepad2,
   Mountain,
+  Pause,
+  Play,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
 } from 'lucide-react';
 import { useViewportMode } from '../../hooks/useViewportMode';
-import { useStudioStore } from '../../store/useStudioStore';
+import { getPreviewModeLimits, useStudioStore } from '../../store/useStudioStore';
 import {
   ATMOSPHERE_PRESETS,
   TERRAIN_SURFACE_PRESETS,
@@ -61,6 +63,8 @@ export const RemoteControlPanel: React.FC = () => {
     () => typeof window !== 'undefined' && window.innerWidth < 768
   );
   const activeHoldsRef = useRef<Map<string, ActiveHold>>(new Map());
+  /** Channels spinning on their own (Play), until pressed again. */
+  const [playingIds, setPlayingIds] = useState<ReadonlySet<string>>(() => new Set());
   const pressedArrowsRef = useRef<Set<string>>(new Set());
   const layoutRef = useRef<RemoteControlLayout | null>(null);
   const rafRef = useRef<number>(0);
@@ -81,6 +85,29 @@ export const RemoteControlPanel: React.FC = () => {
   useEffect(() => {
     layoutRef.current = layout;
   }, [layout]);
+
+  // Channels with no stop in either direction (found by the motion-limit scan), offered a Play
+  // button. The scans are cached per session and run one per tick so the panel stays responsive.
+  const [unboundedModeIds, setUnboundedModeIds] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    setUnboundedModeIds(new Set());
+    if (!previewSession || !layout) return undefined;
+    const pending = layout.channels.filter((c) => !c.continuous && c.speedRadPerSec > 0).map((c) => c.modeId);
+    let timer = 0;
+    const found = new Set<string>();
+    const step = () => {
+      const modeId = pending.shift();
+      if (!modeId) return;
+      const lim = getPreviewModeLimits(previewSession, modeId);
+      if (!lim.boundedNeg && !lim.boundedPos) {
+        found.add(modeId);
+        setUnboundedModeIds(new Set(found));
+      }
+      timer = window.setTimeout(step, 30);
+    };
+    timer = window.setTimeout(step, 200);
+    return () => window.clearTimeout(timer);
+  }, [previewSession, layout]);
 
   const stopLoopIfIdle = () => {
     if (
@@ -214,6 +241,7 @@ export const RemoteControlPanel: React.FC = () => {
     const onBlur = () => {
       holds.clear();
       arrows.clear();
+      setPlayingIds(new Set());
       stopLoopIfIdle();
     };
 
@@ -227,12 +255,26 @@ export const RemoteControlPanel: React.FC = () => {
       window.removeEventListener('blur', onBlur);
       holds.clear();
       arrows.clear();
+      setPlayingIds(new Set());
       if (rafRef.current) {
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = 0;
       }
     };
   }, [previewSession, editorMode]);
+
+  const togglePlay = (ch: RemoteControlChannel) => {
+    const key = `play-${ch.id}`;
+    const next = new Set(playingIds);
+    if (next.has(ch.id)) {
+      next.delete(ch.id);
+      endHold(key);
+    } else {
+      next.add(ch.id);
+      startHold(key, [{ modeId: ch.modeId, rateRadPerSec: ch.speedRadPerSec, continuous: true }]);
+    }
+    setPlayingIds(next);
+  };
 
   if (editorMode !== 'preview' || !previewSession || !layout) return null;
   if (layout.selectors.length === 0 && !layout.hasGearboxSlide && layout.channels.length === 0) {
@@ -280,7 +322,11 @@ export const RemoteControlPanel: React.FC = () => {
           {anyMoved && (
             <button
               type="button"
-              onClick={resetPreviewPose}
+              onClick={() => {
+                for (const id of playingIds) endHold(`play-${id}`);
+                setPlayingIds(new Set());
+                resetPreviewPose();
+              }}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-[10px] text-neutral-200 transition"
               title="Readuce mecanismele în poziția de repaus"
             >
@@ -589,6 +635,12 @@ export const RemoteControlPanel: React.FC = () => {
             const sliderMax = cachedLim
               ? Math.floor((cachedLim.maxRad * 180) / Math.PI)
               : Math.max(360, deg + 180);
+            // No stop in either direction: the mechanism can turn freely through 360°
+            const freeSpin =
+              ch.continuous ||
+              unboundedModeIds.has(ch.modeId) ||
+              Boolean(cachedLim && !cachedLim.boundedNeg && !cachedLim.boundedPos);
+            const playing = playingIds.has(ch.id);
             return (
               <div
                 key={ch.id}
@@ -607,6 +659,21 @@ export const RemoteControlPanel: React.FC = () => {
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {freeSpin && (
+                      <button
+                        type="button"
+                        onClick={() => togglePlay(ch)}
+                        className={`p-0.5 rounded transition ${
+                          playing
+                            ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                            : 'text-emerald-300 hover:bg-neutral-700 hover:text-emerald-100'
+                        }`}
+                        title={playing ? 'Oprește rotirea continuă' : 'Rotire continuă (fără opritor, 0–360°)'}
+                        aria-pressed={playing}
+                      >
+                        {playing ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                      </button>
+                    )}
                     <span className="font-mono text-[10px] text-emerald-300">{deg}°</span>
                     {Math.abs(rad) > 1e-4 && (
                       <button

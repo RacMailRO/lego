@@ -312,6 +312,27 @@ export function matchGears(ga: WorldConnector, gb: WorldConnector): GearMatch | 
 
   const axesDot = Math.abs(dot(first.a, second.a));
 
+  // 4-knob wheels (32072) only mesh with each other, on perpendicular axles that cross:
+  // each wheel's centre sits `pitchRadius` (1 stud) from the crossing point, ratio 1:1.
+  if (fa.type === 'knob' || fb.type === 'knob') {
+    if (fa.type !== 'knob' || fb.type !== 'knob' || axesDot > 0.035) return null;
+    const n = normalize(cross(first.a, second.a));
+    const skew = Math.abs(dot(d, n));
+    const distAToAxisB = len(sub(d, scl(second.a, dot(d, second.a))));
+    const distBToAxisA = len(sub(d, scl(first.a, dot(d, first.a))));
+    const apex = add(first.o, scl(first.a, dot(d, first.a)));
+    const toA = sub(first.o, apex);
+    const toB = sub(second.o, apex);
+    if (len(toA) < 1e-6 || len(toB) < 1e-6) return null;
+    return {
+      kind: 'perpendicular',
+      // One pitch radius from each axis (same construction as the bevel pitch point at 1:1)
+      point: add(apex, add(toA, toB)),
+      error: Math.max(Math.abs(distAToAxisB - fb.pitchRadius), Math.abs(distBToAxisA - fa.pitchRadius), skew),
+      tangent: normalize(cross(first.a, toB)),
+    };
+  }
+
   if (axesDot > 0.999) {
     const meshable = (t: string) => t === 'spur' || t === 'double_bevel';
     if (!meshable(fa.type) || !meshable(fb.type)) return null;

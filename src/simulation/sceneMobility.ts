@@ -192,6 +192,215 @@ function proximityLinks(
   return links;
 }
 
+/** How deep (in studs) a stud may sit inside the face of the part it plugs into: a stud is 0.2 tall. */
+const STUD_ENGAGE_DEPTH = 0.3;
+const STUD_BOX_TOLERANCE = 0.03;
+
+/** Local bounding box of a part's LDraw geometry (scaled), or null when unknown. */
+function localPartBox(part: PartInstance): THREE.Box3 | null {
+  const def = getPartDefinition(part.partId);
+  const g = def?.geometrySpec.kind === 'ldraw' ? getCachedLDrawGeometry(def.geometrySpec.ldrawId) : null;
+  if (!g) return null;
+  if (!g.boundingBox) g.computeBoundingBox();
+  const bb = g.boundingBox;
+  if (!bb || bb.isEmpty()) return null;
+  if (!part.scale) return bb.clone();
+  const s = new THREE.Vector3(...part.scale);
+  return new THREE.Box3(bb.min.clone().multiply(s), bb.max.clone().multiply(s));
+}
+
+/**
+ * Stud-and-tube (clutch) joints: a stud of one part pushed into the underside of another
+ * holds the two rigidly, whatever other connectors they have (Technic bricks stacked on
+ * plates, plates on bricks...). A stud counts as engaged when its middle lies inside the
+ * other part's bounding box, just behind the face it enters through. Parts that already
+ * share a moving joint (hinge, ball, gear) or that carry gear teeth are never welded.
+ */
+export function studLinks(
+  parts: PartInstance[],
+  matePartById: Map<string, MatePart>,
+  mates: Mate[]
+): Array<[string, string]> {
+  const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  const movingPairs = new Set<string>();
+  for (const m of mates) {
+    if (m.joint === 'prismatic') continue;
+    movingPairs.add(pairKey(m.partAId, m.partBId));
+  }
+  const hasGear = (id: string) => matePartById.get(id)?.connectors.some((c) => c.kind === 'gear') ?? false;
+
+  interface Receiver {
+    part: PartInstance;
+    box: THREE.Box3;
+    invQ: THREE.Quaternion;
+  }
+  // World AABB grid of every part that can receive studs (2-stud cells)
+  const CELL = 2;
+  const grid = new Map<string, Receiver[]>();
+  const corner = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  for (const part of parts) {
+    if (hasGear(part.id)) continue;
+    const box = localPartBox(part);
+    if (!box) continue;
+    q.set(...part.quaternion);
+    const world = new THREE.Box3();
+    for (let i = 0; i < 8; i++) {
+      corner
+        .set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z)
+        .applyQuaternion(q)
+        .add(new THREE.Vector3(...part.position));
+      world.expandByPoint(corner);
+    }
+    const rec: Receiver = { part, box, invQ: q.clone().invert() };
+    const lo = world.min.divideScalar(CELL).floor();
+    const hi = world.max.divideScalar(CELL).floor();
+    for (let x = lo.x; x <= hi.x; x++) {
+      for (let y = lo.y; y <= hi.y; y++) {
+        for (let z = lo.z; z <= hi.z; z++) {
+          const key = `${x},${y},${z}`;
+          const bucket = grid.get(key);
+          if (bucket) bucket.push(rec);
+          else grid.set(key, [rec]);
+        }
+      }
+    }
+  }
+
+  const links: Array<[string, string]> = [];
+  const linked = new Set<string>();
+  const p = new THREE.Vector3();
+  const d = new THREE.Vector3();
+  const local = new THREE.Vector3();
+  const localDir = new THREE.Vector3();
+  for (const part of parts) {
+    const mp = matePartById.get(part.id);
+    const studs = mp?.connectors.filter((c) => c.kind === 'stud') ?? [];
+    if (studs.length === 0 || hasGear(part.id)) continue;
+    q.set(...part.quaternion);
+    for (const stud of studs) {
+      p.set(...stud.origin).applyQuaternion(q).add(new THREE.Vector3(...part.position));
+      d.set(...stud.axis).applyQuaternion(q).normalize();
+      const key = `${Math.floor(p.x / CELL)},${Math.floor(p.y / CELL)},${Math.floor(p.z / CELL)}`;
+      for (const rec of grid.get(key) ?? []) {
+        const other = rec.part;
+        if (other.id === part.id) continue;
+        const k = pairKey(part.id, other.id);
+        if (linked.has(k) || movingPairs.has(k)) continue;
+        local.set(p.x - other.position[0], p.y - other.position[1], p.z - other.position[2]).applyQuaternion(rec.invQ);
+        const { min, max } = rec.box;
+        const t = STUD_BOX_TOLERANCE;
+        if (
+          local.x < min.x - t || local.x > max.x + t ||
+          local.y < min.y - t || local.y > max.y + t ||
+          local.z < min.z - t || local.z > max.z + t
+        ) {
+          continue;
+        }
+        // The stud must enter through a face of the receiving part and stop just behind it
+        localDir.copy(d).applyQuaternion(rec.invQ);
+        const comps = [localDir.x, localDir.y, localDir.z];
+        const axisIdx = comps.reduce((best, v, i) => (Math.abs(v) > Math.abs(comps[best]) ? i : best), 0);
+        if (Math.abs(comps[axisIdx]) < 0.95) continue;
+        const coord = [local.x, local.y, local.z][axisIdx];
+        const depth =
+          comps[axisIdx] > 0 ? coord - [min.x, min.y, min.z][axisIdx] : [max.x, max.y, max.z][axisIdx] - coord;
+        if (depth < -t || depth > STUD_ENGAGE_DEPTH) continue;
+        linked.add(k);
+        links.push([part.id, other.id]);
+      }
+    }
+  }
+  return links;
+}
+
+function worldBoxOf(part: PartInstance, local: THREE.Box3): THREE.Box3 {
+  const q = new THREE.Quaternion(...part.quaternion);
+  const pos = new THREE.Vector3(...part.position);
+  const out = new THREE.Box3();
+  const corner = new THREE.Vector3();
+  for (let i = 0; i < 8; i++) {
+    corner
+      .set(i & 1 ? local.max.x : local.min.x, i & 2 ? local.max.y : local.min.y, i & 4 ? local.max.z : local.min.z)
+      .applyQuaternion(q)
+      .add(pos);
+    out.expandByPoint(corner);
+  }
+  return out;
+}
+
+/**
+ * A steering rack with towballs (6574 and similar) is not pinned to anything: it lies in a
+ * channel of plates and bricks and only slides along its teeth. Without that guide it would
+ * float on its pinion and tie rods. When a rack has no bearing mate at all, it gets a sliding
+ * (prismatic) guide on the structural part it rests in, along its travel direction.
+ */
+export function rackGuideMates(
+  parts: PartInstance[],
+  matePartById: Map<string, MatePart>,
+  mates: Mate[]
+): Mate[] {
+  const guides: Mate[] = [];
+  const partnersOf = new Map<string, Set<string>>();
+  const bearing = new Set<string>();
+  for (const m of mates) {
+    (partnersOf.get(m.partAId) ?? (partnersOf.set(m.partAId, new Set()), partnersOf.get(m.partAId)!)).add(m.partBId);
+    (partnersOf.get(m.partBId) ?? (partnersOf.set(m.partBId, new Set()), partnersOf.get(m.partBId)!)).add(m.partAId);
+    if (m.joint === 'revolute' || m.joint === 'cylindrical' || m.joint === 'prismatic') {
+      bearing.add(m.partAId);
+      bearing.add(m.partBId);
+    }
+  }
+  const hasGear = (id: string) => matePartById.get(id)?.connectors.some((c) => c.kind === 'gear') ?? false;
+  const worldBoxes = new Map<string, THREE.Box3>();
+  for (const p of parts) {
+    const local = localPartBox(p);
+    if (local) worldBoxes.set(p.id, worldBoxOf(p, local));
+  }
+
+  for (const rack of parts) {
+    const rackConn = matePartById.get(rack.id)?.connectors.find((c) => c.kind === 'gear' && c.gear?.type === 'rack');
+    if (!rackConn || bearing.has(rack.id)) continue;
+    const rackBox = worldBoxes.get(rack.id);
+    if (!rackBox) continue;
+    const touch = rackBox.clone().expandByScalar(0.15);
+    const partners = partnersOf.get(rack.id) ?? new Set<string>();
+    let support: PartInstance | null = null;
+    let bestOverlap = 0;
+    for (const p of parts) {
+      if (p.id === rack.id || partners.has(p.id) || hasGear(p.id)) continue;
+      const box = worldBoxes.get(p.id);
+      if (!box || !box.intersectsBox(touch)) continue;
+      const inter = box.clone().intersect(touch);
+      const size = inter.getSize(new THREE.Vector3());
+      // Contact area of the touching faces (the thinnest extent is the gap direction)
+      const dims = [size.x, size.y, size.z].sort((a, b) => b - a);
+      const overlap = dims[0] * dims[1];
+      if (overlap > bestOverlap) {
+        bestOverlap = overlap;
+        support = p;
+      }
+    }
+    if (!support) continue;
+    const q = new THREE.Quaternion(...rack.quaternion);
+    const axis = new THREE.Vector3(...rackConn.axis).applyQuaternion(q).normalize();
+    const point = new THREE.Vector3(...rackConn.origin).applyQuaternion(q).add(new THREE.Vector3(...rack.position));
+    guides.push({
+      id: `rack-guide-${guides.length}`,
+      joint: 'prismatic',
+      partAId: rack.id,
+      connectorAId: 'guide',
+      partBId: support.id,
+      connectorBId: 'guide',
+      point: [point.x, point.y, point.z],
+      axis: [axis.x, axis.y, axis.z],
+      overlap: 1,
+      freeSlide: true,
+    });
+  }
+  return guides;
+}
+
 /**
  * When a model has no explicit `fixed` part, identifies the lower undercarriage side of any
  * vertical-axis turntable (hub + ring gear) so the lower chassis anchors and the upper
@@ -319,7 +528,7 @@ function injectChainCouplingMates(
     const q = new THREE.Quaternion(...mp.quaternion);
     const p = new THREE.Vector3(...mp.position);
     for (const c of mp.connectors) {
-      if (c.kind !== 'gear' || !c.gear || c.gear.type === 'rack') continue;
+      if (c.kind !== 'gear' || !c.gear || c.gear.type === 'rack' || c.gear.type === 'knob') continue;
       const center = new THREE.Vector3(...c.origin).applyQuaternion(q).add(p);
       const axis = new THREE.Vector3(...c.axis).applyQuaternion(q).normalize();
       gears.push({
@@ -400,7 +609,7 @@ function detectChainLoops(
         if (member.mode !== 'rotate' || Math.abs(member.ratio) < 1e-6) continue;
         const mp = matePartById.get(member.partId);
         const gearPart = partById.get(member.partId);
-        const gear = mp?.connectors.find((c) => c.kind === 'gear');
+        const gear = mp?.connectors.find((c) => c.kind === 'gear' && c.gear?.type !== 'knob');
         if (!gear || !gearPart) continue;
         const pitchRadius = gear.gear?.pitchRadius ?? (gear.gear?.teeth ? gear.gear.teeth / 16 : 1.0);
         const gearCenter = new THREE.Vector3(...gear.origin)
@@ -828,6 +1037,7 @@ export function analyzeSceneMobility(
       ? { ...m, joint: 'revolute' as const }
       : m
   );
+  mates.push(...rackGuideMates(parts, matePartById, mates));
   // Allow linear guide rails on rack carriages to slide freely along the rack tangent
   const rackTangents: Vec3[] = [];
   const rackSeeds = new Set<string>();
@@ -898,6 +1108,7 @@ export function analyzeSceneMobility(
     rigidLinks: [
       ...(mobilityOptions.rigidLinks ?? []),
       ...proximityLinks(parts, mates, chainLoopPartIds, matePartById),
+      ...studLinks(parts, matePartById, mates),
     ],
   });
   const t2 = now();

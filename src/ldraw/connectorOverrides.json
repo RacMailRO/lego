@@ -46,6 +46,12 @@
       { "kind": "slider_bore", "origin": [0, -1.1, 0], "axis": [0, 1, 0], "length": 2.6 }
     ]
   },
+  "32072": {
+    "note": "Technic Gear 4 Knob: four rounded knobs 1.1 studs from the axle. Two knob wheels on perpendicular, intersecting axles mesh 1:1 when each centre sits 1 stud from the crossing point.",
+    "add": [
+      { "kind": "gear", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0, "gear": { "teeth": 4, "type": "knob", "pitchRadius": 1 } }
+    ]
+  },
   "99010": {
     "note": "Turntable 28 Tooth Top: turns on the bottom half about the part's Y axis through its origin, and meshes externally along y=0.35 via its 28-tooth ring gear.",
     "add": [

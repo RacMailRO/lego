@@ -638,3 +638,139 @@ export function computeVehicleGroupTransform(
     quaternion: [q.x, q.y, q.z, q.w],
   };
 }
+
+/** Vertical offset and tilt (about the footprint's forward / right axes) that rest a model on flat ground. */
+export interface GroundSettle {
+  dy: number;
+  pitch: number;
+  roll: number;
+}
+
+export const ZERO_GROUND_SETTLE: GroundSettle = { dy: 0, pitch: 0, roll: 0 };
+
+/** Lowest support points kept for the resting-plane search (O(n^4) brute force). */
+const MAX_SETTLE_POINTS = 24;
+/** Support points closer than this in plan view are merged (keeping the lower one). */
+const SETTLE_CELL = 1.5;
+/** Only parts whose bottom is this close to the lowest one can touch the ground. */
+const SETTLE_BAND = 3;
+
+/**
+ * Gravity rest on a flat floor: finds the plane under the model on which it would come to rest
+ * (the lower supporting plane right below its centre of mass, through three contact points such
+ * as the wheels), then the pitch / roll / height that lay that plane on the floor at `baseY`.
+ *
+ * Contact points are the bottom centres of each part's world bounds, which is exact for wheels.
+ * When the centre of mass lies outside every support triangle the model only lifts, without tilting.
+ */
+export function computeGroundSettle(parts: PartInstance[], footprint: VehicleFootprint): GroundSettle {
+  if (parts.length === 0) return { ...ZERO_GROUND_SETTLE };
+  const bottoms: Array<{ x: number; y: number; z: number }> = [];
+  let mass = 0;
+  let comX = 0;
+  let comZ = 0;
+  let minY = Infinity;
+  for (const p of parts) {
+    const b = getPartWorldBounds(p, getPartDefinition(p.partId));
+    const cx = 0.5 * (b.min.x + b.max.x);
+    const cz = 0.5 * (b.min.z + b.max.z);
+    const w = Math.max(0.05, (b.max.x - b.min.x) * (b.max.y - b.min.y) * (b.max.z - b.min.z));
+    mass += w;
+    comX += cx * w;
+    comZ += cz * w;
+    bottoms.push({ x: cx, y: b.min.y, z: cz });
+    if (b.min.y < minY) minY = b.min.y;
+  }
+  comX /= mass;
+  comZ /= mass;
+
+  const cells = new Map<string, { x: number; y: number; z: number }>();
+  for (const pt of bottoms) {
+    if (pt.y > minY + SETTLE_BAND) continue;
+    const key = `${Math.floor(pt.x / SETTLE_CELL)},${Math.floor(pt.z / SETTLE_CELL)}`;
+    const prev = cells.get(key);
+    if (!prev || pt.y < prev.y) cells.set(key, pt);
+  }
+  const pts = Array.from(cells.values())
+    .sort((a, b) => a.y - b.y)
+    .slice(0, MAX_SETTLE_POINTS);
+
+  // Highest plane y = a x + b z + c at the centre of mass that stays under every contact point
+  let best: { a: number; b: number; h: number } | null = null;
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      for (let k = j + 1; k < n; k++) {
+        const p0 = pts[i];
+        const p1 = pts[j];
+        const p2 = pts[k];
+        const ux = p1.x - p0.x;
+        const uz = p1.z - p0.z;
+        const vx = p2.x - p0.x;
+        const vz = p2.z - p0.z;
+        const det = ux * vz - uz * vx;
+        if (Math.abs(det) < 0.25) continue;
+        // Barycentric test: the centre of mass must project inside the contact triangle
+        const wx = comX - p0.x;
+        const wz = comZ - p0.z;
+        const s = (wx * vz - wz * vx) / det;
+        const t = (ux * wz - uz * wx) / det;
+        if (s < -1e-6 || t < -1e-6 || s + t > 1 + 1e-6) continue;
+        const uy = p1.y - p0.y;
+        const vy = p2.y - p0.y;
+        const a = (uy * vz - vy * uz) / det;
+        const b = (ux * vy - vx * uy) / det;
+        const c = p0.y - a * p0.x - b * p0.z;
+        let below = true;
+        for (const q of pts) {
+          if (a * q.x + b * q.z + c > q.y + 1e-4) {
+            below = false;
+            break;
+          }
+        }
+        if (!below) continue;
+        const h = a * comX + b * comZ + c;
+        if (!best || h > best.h) best = { a, b, h };
+      }
+    }
+  }
+
+  const fwd = forwardRestVec(footprint);
+  const right = new THREE.Vector3().crossVectors(fwd, UP).normalize();
+  let pitch = 0;
+  let roll = 0;
+  if (best) {
+    // Slope of the resting plane along the forward / right directions; tilt the model to level it
+    const slopeFwd = best.a * fwd.x + best.b * fwd.z;
+    const slopeRight = best.a * right.x + best.b * right.z;
+    pitch = Math.max(-MAX_TILT_RAD, Math.min(MAX_TILT_RAD, -Math.atan(slopeFwd)));
+    roll = Math.max(-MAX_TILT_RAD, Math.min(MAX_TILT_RAD, -Math.atan(slopeRight)));
+  }
+
+  // After tilting about the ground contact centre, drop the lowest contact onto the floor
+  const tf = computeVehicleGroupTransform({ ...ZERO_VEHICLE_POSE, pitch, roll }, footprint);
+  const q = new THREE.Quaternion(...tf.quaternion);
+  const offset = new THREE.Vector3(...tf.position);
+  let lowest = Infinity;
+  const v = new THREE.Vector3();
+  for (const pt of pts) {
+    v.set(pt.x, pt.y, pt.z).applyQuaternion(q).add(offset);
+    if (v.y < lowest) lowest = v.y;
+  }
+  const dy = Number.isFinite(lowest) ? footprint.baseY - lowest : 0;
+  return { dy, pitch, roll };
+}
+
+/** Vehicle pose with a ground settle applied relative to the settle of the rest pose. */
+export function composeSettledPose(
+  pose: VehiclePose,
+  settle: GroundSettle,
+  restSettle: GroundSettle
+): VehiclePose {
+  return {
+    ...pose,
+    y: pose.y + settle.dy - restSettle.dy,
+    pitch: pose.pitch + settle.pitch - restSettle.pitch,
+    roll: pose.roll + settle.roll - restSettle.roll,
+  };
+}

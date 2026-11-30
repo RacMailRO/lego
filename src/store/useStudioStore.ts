@@ -62,6 +62,10 @@ import {
   computeTerrainContactPose,
   computeVehicleFootprint,
   computeVehicleGroupTransform,
+  computeGroundSettle,
+  composeSettledPose,
+  ZERO_GROUND_SETTLE,
+  type GroundSettle,
   integrateVehicleMotion,
   ZERO_VEHICLE_POSE,
   type PreviewEnvironmentConfig,
@@ -341,6 +345,10 @@ export interface PreviewSession {
   remoteLayout: RemoteControlLayout | null;
   vehicleFootprint: VehicleFootprint | null;
   vehiclePose: VehiclePose;
+  /** Gravity rest on the floor of the current mechanism pose (body settles / tilts on its wheels). */
+  vehicleSettle: GroundSettle;
+  /** Settle of the rest pose; settles are applied relative to it so the rest pose never jumps. */
+  restSettle: GroundSettle | null;
 }
 
 function getModePartIds(analysis: MechanismAnalysis, modeId: string): Set<string> {
@@ -486,6 +494,8 @@ function buildPreviewSession(parts: PartInstance[], connections: Connection[]): 
     remoteLayout,
     vehicleFootprint,
     vehiclePose: { ...ZERO_VEHICLE_POSE },
+    vehicleSettle: { ...ZERO_GROUND_SETTLE },
+    restSettle: null,
   };
 }
 
@@ -557,31 +567,68 @@ function expandGearboxCoupledValues(
   return merged;
 }
 
+/** Applies the vehicle pose plus the current ground settle to the live vehicle group. */
+function applySettledVehicleTransform(session: PreviewSession, prevPose: VehiclePose): void {
+  if (!session.vehicleFootprint) return;
+  const pose = session.vehiclePose;
+  const settled = composeSettledPose(pose, session.vehicleSettle, session.restSettle ?? ZERO_GROUND_SETTLE);
+  const tf = computeVehicleGroupTransform(settled, session.vehicleFootprint);
+  applyLiveVehicleTransform(tf.position, tf.quaternion, [
+    pose.x - prevPose.x,
+    pose.y - prevPose.y,
+    pose.z - prevPose.z,
+  ]);
+}
+
+/**
+ * Recomputes how the posed model rests on the floor (e.g. a suspension pushing a wheel down
+ * lifts and tilts the body). Returns true when the settle changed.
+ */
+function updateGroundSettle(
+  session: PreviewSession,
+  updates: Array<{ id: string; position: Vec3; quaternion: Quat }>
+): boolean {
+  if (!session.vehicleFootprint) return false;
+  if (!session.restSettle) session.restSettle = computeGroundSettle(session.restParts, session.vehicleFootprint);
+  const byId = new Map(updates.map((u) => [u.id, u]));
+  const posed = session.restParts.map((p) => {
+    const u = byId.get(p.id);
+    return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
+  });
+  const next = computeGroundSettle(posed, session.vehicleFootprint);
+  const prev = session.vehicleSettle;
+  const changed =
+    Math.abs(next.dy - prev.dy) > 1e-5 ||
+    Math.abs(next.pitch - prev.pitch) > 1e-6 ||
+    Math.abs(next.roll - prev.roll) > 1e-6;
+  session.vehicleSettle = next;
+  return changed;
+}
+
 function stepLiveVehicleFromModes(
   session: PreviewSession,
   prevValues: Record<string, number>,
   nextValues: Record<string, number>,
-  preset: PreviewScenePreset
+  preset: PreviewScenePreset,
+  updates?: Array<{ id: string; position: Vec3; quaternion: Quat }>
 ): void {
-  if (!session.remoteLayout || !session.vehicleFootprint) return;
-  const nextPose = integrateVehicleMotion(
-    session.vehiclePose,
-    prevValues,
-    nextValues,
-    session.remoteLayout,
-    session.analysis,
-    session.vehicleFootprint,
-    preset
-  );
-  if (!nextPose) return;
+  if (!session.vehicleFootprint) return;
+  const settleChanged = updates ? updateGroundSettle(session, updates) : false;
+  const nextPose = session.remoteLayout
+    ? integrateVehicleMotion(
+        session.vehiclePose,
+        prevValues,
+        nextValues,
+        session.remoteLayout,
+        session.analysis,
+        session.vehicleFootprint,
+        preset
+      )
+    : null;
+  if (!nextPose && !settleChanged) return;
   const prevPose = session.vehiclePose;
-  session.vehiclePose = nextPose;
-  const tf = computeVehicleGroupTransform(nextPose, session.vehicleFootprint);
-  applyLiveVehicleTransform(tf.position, tf.quaternion, [
-    nextPose.x - prevPose.x,
-    nextPose.y - prevPose.y,
-    nextPose.z - prevPose.z,
-  ]);
+  if (nextPose) session.vehiclePose = nextPose;
+  applySettledVehicleTransform(session, prevPose);
 }
 
 function applyPoseUpdates(
@@ -857,7 +904,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         session,
         s.previewModeValues,
         previewModeValues,
-        s.previewEnvironment.preset
+        s.previewEnvironment.preset,
+        composed
       );
       return {
         previewModeValues,
@@ -903,7 +951,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       session,
       s.previewModeValues,
       previewModeValues,
-      s.previewEnvironment.preset
+      s.previewEnvironment.preset,
+      res.updates
     );
 
     let previewCollisionDebug: BoundaryCollisionProbe | null = null;
@@ -960,6 +1009,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       if (!session) return s;
       const prevPose = session.vehiclePose;
       session.vehiclePose = { ...ZERO_VEHICLE_POSE };
+      session.vehicleSettle = { ...ZERO_GROUND_SETTLE };
       const resetStates: Record<string, -1 | 0 | 1> = {};
       const nextLayout = discoverRemoteControls(
         session.analysis,
@@ -1113,6 +1163,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       nextSession.baseGearboxSelectors = session.baseGearboxSelectors;
       nextSession.activeSelectorStates = session.activeSelectorStates;
       nextSession.vehiclePose = session.vehiclePose;
+      nextSession.vehicleSettle = session.vehicleSettle;
+      nextSession.restSettle = session.restSettle;
       if (session.vehicleFootprint) nextSession.vehicleFootprint = session.vehicleFootprint;
 
       const updates = new Map(
@@ -1188,12 +1240,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           session.vehicleFootprint
         );
         session.vehiclePose = nextPose;
-        const tf = computeVehicleGroupTransform(nextPose, session.vehicleFootprint);
-        applyLiveVehicleTransform(tf.position, tf.quaternion, [
-          nextPose.x - prev.x,
-          nextPose.y - prev.y,
-          nextPose.z - prev.z,
-        ]);
+        applySettledVehicleTransform(session, prev);
       }
       return { previewEnvironment: nextEnv };
     }),
@@ -1207,6 +1254,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     session.vehiclePose = { ...ZERO_VEHICLE_POSE };
     applyLiveVehicleTransform([0, 0, 0], [0, 0, 0, 1], [-prev.x, -prev.y, -prev.z]);
     resetLiveVehicleTransform();
+    // The mechanisms keep their pose: keep the model resting on its wheels at the centre
+    applySettledVehicleTransform(session, session.vehiclePose);
   },
   autoResolveOverlaps: () =>
     set((s) => {

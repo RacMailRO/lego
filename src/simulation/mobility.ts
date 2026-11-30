@@ -760,6 +760,83 @@ export function analyzeMobility(
         // Prefer real mechanical joints nearest the base first, then slender/ball links, then spherical spin
         coordinates.sort((x, y) => x.priority - y.priority || x.depth - y.depth || y.weight - x.weight);
 
+        // --- Differentials: a planet body P spins on a carrier C and meshes with two side bodies ---
+        const differentialCoordinates = (
+          group: string[],
+          cols: Map<string, number>,
+          coords: JointCoordinate[],
+          twist: typeof twistAt,
+          vecs: Float64Array[]
+        ): JointCoordinate[] => {
+          const inGroup = new Set(group);
+          const result: JointCoordinate[] = [];
+          const usedCarriers = new Set<string>();
+          for (const planet of group) {
+            const pJoints = bodyJoints.filter(({ a, b }) => a === planet || b === planet);
+            const other = (e: { a: string; b: string }) => (e.a === planet ? e.b : e.a);
+            const gearSides = new Set(pJoints.filter((e) => e.joint.type === 'gear').map(other));
+            if (gearSides.size < 2) continue;
+            for (const e of pJoints) {
+              if (e.joint.type !== 'revolute' && e.joint.type !== 'cylindrical') continue;
+              const carrier = other(e);
+              if (!inGroup.has(carrier) || gearSides.has(carrier) || usedCarriers.has(carrier)) continue;
+              const sides = [...gearSides].filter((s) => s !== carrier && inGroup.has(s));
+              if (sides.length < 2) continue;
+              // A real differential: the carrier turns on both side shafts, all on one common axis
+              const bearingWith = (side: string) =>
+                bodyJoints.find(
+                  ({ a, b, joint }) =>
+                    (joint.type === 'revolute' || joint.type === 'cylindrical') &&
+                    ((a === carrier && b === side) || (b === carrier && a === side))
+                );
+              const sideBearings = sides.map(bearingWith).filter((x): x is NonNullable<typeof x> => Boolean(x));
+              if (sideBearings.length < 2) continue;
+              const bearing = sideBearings[0];
+              const coaxial = sideBearings.every(({ joint }) => {
+                const ax = bearing.joint.axis;
+                if (Math.abs(joint.axis[0] * ax[0] + joint.axis[1] * ax[1] + joint.axis[2] * ax[2]) < 0.999) return false;
+                const d = sub(joint.point, bearing.joint.point);
+                const t = d[0] * ax[0] + d[1] * ax[1] + d[2] * ax[2];
+                return len(sub(d, scl(ax, t))) < 0.1;
+              });
+              const planetSpin = coords.find(
+                (c) => c.kind === 'rotate' && ((c.a === planet && c.b === carrier) || (c.a === carrier && c.b === planet))
+              );
+              if (!coaxial || !planetSpin) continue;
+              // Any stationary body adjacent to the group serves as the reference frame
+              let frame: string | undefined;
+              for (const g of group) {
+                for (const n of neighbours.get(g) ?? []) {
+                  if (!cols.has(n) && groundSet.has(n)) frame = frame ?? n;
+                }
+              }
+              if (!frame) continue;
+              const axis = bearing.joint.axis;
+              const point = bearing.joint.point;
+              result.push({
+                values: vecs.map((vec) => {
+                  // Same convention as joint coordinates: (omega_a - omega_b) . axis, with a = frame at rest
+                  const w = twist(vec, carrier, point).omega;
+                  return -(w[0] * axis[0] + w[1] * axis[1] + w[2] * axis[2]);
+                }),
+                kind: 'rotate',
+                a: frame,
+                b: carrier,
+                axis,
+                point,
+                jointType: 'revolute',
+                depth: depth.get(carrier) ?? 0,
+                weight: bodyWeight(carrier),
+                priority: 0,
+              });
+              result.push(planetSpin);
+              usedCarriers.add(carrier);
+              break;
+            }
+          }
+          return result;
+        };
+
         // --- Choose k independent, well-conditioned joint coordinates as the drivers ---
         const drivers: Array<JointCoordinate | null> = [];
         const driverRows: number[][] = [];
@@ -779,6 +856,9 @@ export function analyzeMobility(
           driverRows.push(values);
           drivers.push(coordinate);
         };
+        // Differentials first: drive the carrier (planets locked, both outputs turn together)
+        // and the planet spin (carrier held, outputs counter-rotate), instead of one output at a time.
+        for (const c of differentialCoordinates(subGroup, column, coordinates, twistAt, basis)) tryAdd(c.values, c, 0.25);
         for (const minRel of [0.25, 0.05]) {
           for (const c of coordinates) {
             if (drivers.length === k) break;
