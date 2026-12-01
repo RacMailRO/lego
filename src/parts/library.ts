@@ -281,11 +281,13 @@ export function getPartDefinition(partId: string): PartDefinition | undefined {
   return undefined;
 }
 
-export function ensureLDrawPartRegistered(ldrawId: string): PartDefinition {
+export function ensureLDrawPartRegistered(ldrawId: string, fallbackName?: string): PartDefinition {
   const cleanId = ldrawId.replace(/\.dat$/i, '');
   const desc = getPartDescription(cleanId);
   const resolvedName =
-    desc && !/^~?Moved to\b/i.test(desc) ? `${desc} (${cleanId})` : `LDraw Part (${cleanId})`;
+    desc && !/^~?Moved to\b/i.test(desc)
+      ? `${desc} (${cleanId})`
+      : fallbackName ?? `LDraw Part (${cleanId})`;
   const existing = ldrawIdMap.get(cleanId.toLowerCase()) ?? partsMap.get(`ldraw-${cleanId}`);
   if (existing) {
     if (existing.name.startsWith('LDraw Part (') && !resolvedName.startsWith('LDraw Part (')) {

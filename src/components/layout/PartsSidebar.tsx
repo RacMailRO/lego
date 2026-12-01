@@ -30,6 +30,11 @@ import {
   renderModelThumbnailAsync,
 } from '../../geometry/thumbnailGenerator';
 import {
+  getCachedModelThumb,
+  peekModelThumb,
+  storeModelThumb,
+} from '../../geometry/modelThumbnailCache';
+import {
   deleteModelFromLibrary,
   getModelLibraryEntries,
   resolveModelProject,
@@ -89,8 +94,6 @@ export const PartThumbnailImg: React.FC<{ part: PartDefinition; className?: stri
   }
 );
 
-const MODEL_THUMB_CACHE_PREFIX = 'technic_studio_model_thumb_v2_';
-
 let modelThumbnailTail: Promise<void> = Promise.resolve();
 
 async function waitWhileModelLoading(): Promise<void> {
@@ -111,36 +114,28 @@ function enqueueModelThumbnailTask(task: () => Promise<void>): void {
 const ModelThumbnailImg: React.FC<{ entry: ModelLibraryEntry }> = React.memo(({ entry }) => {
   const placeholderRef = React.useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
-  const [src, setSrc] = useState<string | null>(() => {
-    if (entry.thumbnail) return entry.thumbnail;
-    try {
-      return localStorage.getItem(`${MODEL_THUMB_CACHE_PREFIX}${entry.id}`);
-    } catch {
-      return null;
-    }
-  });
+  // Saved user models carry their own thumbnail; library models use the persistent cache
+  const [cachedSrc, setSrc] = useState<string | null>(() => peekModelThumb(entry));
+  const src = entry.thumbnail ?? cachedSrc;
+  const [cacheChecked, setCacheChecked] = useState(false);
 
   useEffect(() => {
-    if (entry.thumbnail) {
-      setSrc(entry.thumbnail);
-      try {
-        localStorage.setItem(`${MODEL_THUMB_CACHE_PREFIX}${entry.id}`, entry.thumbnail);
-      } catch {
-        // Ignore quota errors
-      }
-      return;
-    }
-    try {
-      const cached = localStorage.getItem(`${MODEL_THUMB_CACHE_PREFIX}${entry.id}`);
-      if (cached) {
-        setSrc(cached);
-        return;
-      }
-    } catch {
-      // Ignore storage errors
-    }
-    // Randare leneșă: miniatura (fetch MPD + import + render) se generează doar când cardul e vizibil
-    if (!visible) return;
+    if (entry.thumbnail) return;
+    let cancelled = false;
+    getCachedModelThumb(entry).then((cached) => {
+      if (cancelled) return;
+      if (cached) setSrc(cached);
+      setCacheChecked(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [entry]);
+
+  useEffect(() => {
+    // Randare leneșă: miniatura (fetch MPD + import + render) se generează doar când cardul e
+    // vizibil și nu există în cache-ul persistent (IndexedDB)
+    if (entry.thumbnail || src || !cacheChecked || !visible) return;
     let cancelled = false;
     enqueueModelThumbnailTask(async () => {
       if (cancelled) return;
@@ -155,13 +150,9 @@ const ModelThumbnailImg: React.FC<{ entry: ModelLibraryEntry }> = React.memo(({ 
           `model:${entry.id}:${entry.updatedAt}`,
           project.scene.parts
         );
-        if (!cancelled && url) {
-          setSrc(url);
-          try {
-            localStorage.setItem(`${MODEL_THUMB_CACHE_PREFIX}${entry.id}`, url);
-          } catch {
-            // Ignore quota errors
-          }
+        if (url) {
+          await storeModelThumb(entry, url);
+          if (!cancelled) setSrc(url);
         }
       } catch {
         // Keep fallback icon on error
@@ -170,7 +161,7 @@ const ModelThumbnailImg: React.FC<{ entry: ModelLibraryEntry }> = React.memo(({ 
     return () => {
       cancelled = true;
     };
-  }, [entry, visible]);
+  }, [entry, src, cacheChecked, visible]);
 
   useEffect(() => {
     if (src || visible) return;

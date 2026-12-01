@@ -31,6 +31,7 @@ import { computeFittedCameraDistance } from './cameraMath';
 import { PartMesh } from './PartMesh';
 import { InstancedPartsGroup } from './InstancedPartsGroup';
 import { TransformGizmo } from './TransformGizmo';
+import { FlexPathEditor, useFlexPointGizmoActive } from './FlexPathEditor';
 import { PlacementGhosts } from './PlacementGhosts';
 import { ConnectorOverlay } from './ConnectorOverlay';
 import { SnapOverlay } from './SnapOverlay';
@@ -271,6 +272,7 @@ export const Viewport3D: React.FC = () => {
   const triggerCamera = useStudioStore((s) => s.triggerCamera);
   const clearSelection = useStudioStore((s) => s.clearSelection);
   const mobileSelectionBarVisible = useMobileSelectionBarVisible(isMobile);
+  const flexPointGizmoActive = useFlexPointGizmoActive();
   const orbitRef = useRef<OrbitControlsImpl | null>(null);
   const vehicleGroupRef = useRef<THREE.Group | null>(null);
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -367,6 +369,11 @@ export const Viewport3D: React.FC = () => {
         shadows={{ type: THREE.PCFShadowMap }}
         dpr={isMobile ? [1, 1.5] : [1, 2]}
         camera={{ position: [8, 6, 9], fov: 42, near: 0.1, far: 1800 }}
+        onCreated={() => {
+          window.__bootProgress?.(95, 'Prima randare 3D…');
+          // Two frames: the first one compiles shaders, the second is on screen
+          requestAnimationFrame(() => requestAnimationFrame(() => window.__bootDone?.()));
+        }}
         onPointerMissed={() => {
           if (!isGizmoDraggingRef.current && !isMarqueeDraggingRef.current) {
             clearSelection();
@@ -554,7 +561,12 @@ export const Viewport3D: React.FC = () => {
         <ConnectorOverlay />
         <MeasureOverlay />
         {editorMode === 'edit' && (
-          <TransformGizmo orbitRef={orbitRef} isGizmoDraggingRef={isGizmoDraggingRef} />
+          <>
+            {!flexPointGizmoActive && (
+              <TransformGizmo orbitRef={orbitRef} isGizmoDraggingRef={isGizmoDraggingRef} />
+            )}
+            <FlexPathEditor orbitRef={orbitRef} isGizmoDraggingRef={isGizmoDraggingRef} />
+          </>
         )}
 
         <OrbitControls

@@ -4,6 +4,7 @@ import type {
   CameraPreset,
   Connection,
   EditorMode,
+  FlexPathPoint,
   GroupInstance,
   LeftSidebarTab,
   MirrorAxis,
@@ -77,6 +78,7 @@ import { discoverRemoteControls, type RemoteControlLayout } from '../simulation/
 import { detectSceneMatesCached, type MisalignedConnector } from '../simulation/sceneMates';
 import { solveSubassemblyAlignment } from '../snap/dofConnectSolver';
 import { pruneBrokenConnections } from '../snap/snapEngine';
+import { deformFlexMembers, syncFlexToMembers } from '../flex/flexPath';
 
 const MAX_HISTORY = 60;
 
@@ -271,6 +273,17 @@ export interface StudioState {
   selectConnectedAssembly: () => void;
   selectSamePartType: () => void;
   clearSelection: () => void;
+
+  // Flexible elements (hoses, cables, flex axles, chains)
+  /** Control point being edited with the viewport gizmo */
+  flexEditPoint: { groupId: string; index: number } | null;
+  setFlexEditPoint: (v: { groupId: string; index: number } | null) => void;
+  /** Sets a flexible element's path points and re-places its member parts along the new curve */
+  applyFlexPoints: (
+    groupId: string,
+    points: FlexPathPoint[],
+    options?: { recordHistory?: boolean; up?: Vec3 }
+  ) => void;
 
   // History
   pushHistory: () => void;
@@ -678,6 +691,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   parts: [],
   groups: [],
   connections: [],
+  flexEditPoint: null,
 
   past: [],
   future: [],
@@ -1624,7 +1638,31 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       };
     }),
 
-  clearSelection: () => set({ selectedIds: [], activeSnapCandidate: null }),
+  clearSelection: () => set({ selectedIds: [], activeSnapCandidate: null, flexEditPoint: null }),
+
+  setFlexEditPoint: (v) => set({ flexEditPoint: v }),
+
+  applyFlexPoints: (groupId, points, options) => {
+    const s = get();
+    const group = s.groups.find((g) => g.id === groupId);
+    if (!group?.flex || points.length < 2) return;
+    if (options?.recordHistory) s.pushHistory();
+    const members = s.parts.filter((p) => p.groupId === groupId && p.flexParam);
+    // Follow any rigid move of the whole element before applying the new shape
+    const synced = syncFlexToMembers(group.flex, members);
+    const flex = { ...synced, points, ...(options?.up ? { up: options.up } : {}) };
+    const transforms = deformFlexMembers(flex, members);
+    set((st) => ({
+      groups: st.groups.map((g) => (g.id === groupId ? { ...g, flex } : g)),
+      parts: st.parts.map((p) => {
+        const t = transforms.get(p.id);
+        if (!t) return p;
+        const { scale: _oldScale, ...rest } = p;
+        return { ...rest, position: t.position, quaternion: t.quaternion, ...(t.scale ? { scale: t.scale } : {}) };
+      }),
+      isDirty: true,
+    }));
+  },
 
   pushHistory: () =>
     set((s) => {
@@ -2402,9 +2440,25 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       }
     }
 
+    // Flexible elements keep their own group (it carries the editable path), nested under the
+    // assembly their first member landed in.
+    const flexGroups = s.groups.filter((g) => g.flex);
+    const flexOfPart = new Map<string, string>();
+    for (const p of s.parts) {
+      if (p.groupId && flexGroups.some((g) => g.id === p.groupId)) flexOfPart.set(p.id, p.groupId);
+    }
+    for (const g of newGroups) g.partIds = g.partIds.filter((id) => !flexOfPart.has(id));
+    for (const fg of flexGroups) {
+      const first = s.parts.find((p) => flexOfPart.get(p.id) === fg.id);
+      newGroups.push({ ...fg, parentId: (first && partToGroup.get(first.id)) ?? null });
+    }
+
     set({
       groups: newGroups,
-      parts: s.parts.map((p) => ({ ...p, groupId: partToGroup.get(p.id) ?? null })),
+      parts: s.parts.map((p) => ({
+        ...p,
+        groupId: flexOfPart.get(p.id) ?? partToGroup.get(p.id) ?? null,
+      })),
       isDirty: true,
     });
   },
@@ -2571,7 +2625,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       };
     });
 
-    const mirroredGroups: GroupInstance[] = sourceGroups.map((g) => ({
+    // A mirrored copy is a plain group: its path cannot be re-anchored through a reflection
+    const mirroredGroups: GroupInstance[] = sourceGroups.map(({ flex: _flex, ...g }) => ({
       ...g,
       id: groupMap.get(g.id)!,
       name: `${g.name} (Mirror ${axis.toUpperCase()})`,
@@ -2637,6 +2692,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       activeSnapCandidate: null,
       measurePoints: [],
       connectFeedback: null,
+      flexEditPoint: null,
     });
   },
 
@@ -2724,6 +2780,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       activeSnapCandidate: null,
       measurePoints: [],
       connectFeedback: null,
+      flexEditPoint: null,
     });
   },
 

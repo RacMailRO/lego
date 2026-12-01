@@ -38,7 +38,8 @@ function openThumbDB(): Promise<IDBDatabase | null> {
   return idbPromise;
 }
 
-async function idbGetThumb(key: string): Promise<string | null> {
+/** Persistent thumbnail store (IndexedDB, no localStorage quota). Resolves null when unavailable. */
+export async function idbGetThumb(key: string): Promise<string | null> {
   const db = await openThumbDB();
   if (!db) return null;
   return new Promise((resolve) => {
@@ -53,7 +54,7 @@ async function idbGetThumb(key: string): Promise<string | null> {
   });
 }
 
-async function idbSetThumb(key: string, dataUrl: string): Promise<void> {
+export async function idbSetThumb(key: string, dataUrl: string): Promise<void> {
   const db = await openThumbDB();
   if (!db) return;
   try {

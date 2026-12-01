@@ -6,11 +6,25 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.14.0';
+export const APP_VERSION = '0.15.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.15.0',
+    date: '2026-12-01',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Furtunuri și cabluri editabile, piese lipsă reparate, ecran de încărcare și cache pentru miniaturi',
+    changes: [
+      'Furtunurile, axele flexibile și lanțurile din modelele LDCad devin „elemente flexibile”: se selectează dintr-un click, iar punctele de control se mută (Mută) sau își schimbă direcția (Rotește) direct în scenă; segmentele urmează curba.',
+      'Inspectorul arată lungimea elementului flexibil (și cât s-a întins față de model) și are butoane „+ Punct”, „− Punct” și „Reset” la forma originală.',
+      'Importul MPD păstrează geometria desenată direct în submodele: arcurile amortizoarelor, furtunurile striate și cablurile Power Functions nu mai lipsesc din modele.',
+      'Submodelele referite cu spații diferite față de numele fișierului (ex. 8840 Model B) nu mai sunt pierdute la import.',
+      'La pornire apare imediat un ecran de încărcare cu bară de progres și etape, în locul ecranului alb.',
+      'Miniaturile modelelor se păstrează în IndexedDB (fără limita de ~5 MB a localStorage) și nu se mai regenerează la fiecare rulare; cele vechi sunt mutate automat.',
+    ],
+  },
   {
     version: '0.14.0',
     date: '2026-12-01',

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import type { PartInstance, ProjectData, Quat, Vec3 } from '../core/types';
+import type { FlexPathPoint, GroupInstance, PartInstance, ProjectData, Quat, Vec3 } from '../core/types';
 import { yieldFrame } from '../core/yieldFrame';
+import { parametrizeFlexMembers } from '../flex/flexPath';
 import { ensureLDrawPartRegistered, getPartDefinition } from '../parts/library';
 import { getPartWorldBounds } from '../parts/partBounds';
 import { detectSceneConnections } from '../simulation/sceneMates';
@@ -24,8 +25,36 @@ interface RawPlacement {
   submodel: string;
 }
 
+/** LDCad path (hose / cable / flex axle / chain) found while expanding submodels. */
+export interface RawFlexPath {
+  name: string;
+  /** World matrix (LDraw coordinates) of the path submodel instance */
+  matrix: THREE.Matrix4;
+  looped: boolean;
+  points: Array<{ posOri: number[]; prevCPDist: number; nextCPDist: number }>;
+  /** Placement index range [start, end) of the parts generated for this path */
+  start: number;
+  end: number;
+}
+
+/** Scene-space flexible path plus the placement indices of its member parts. */
+export interface SceneFlexPath {
+  name: string;
+  looped: boolean;
+  points: FlexPathPoint[];
+  up: Vec3;
+  memberIndices: number[];
+}
+
 const LDU_TO_STUD = 0.05;
 const RX_180 = new THREE.Matrix4().makeRotationX(Math.PI);
+
+const normName = (s: string) => s.trim().replace(/\\/g, '/').toLowerCase();
+/** Some authoring tools write submodel references with different inner spacing than the FILE line. */
+const collapseName = (s: string) => normName(s).replace(/\s+/g, ' ');
+
+/** Display names for parts synthesized from inline submodel geometry (see parseMPDText). */
+export const inlinePartNames = new Map<string, string>();
 
 /** Extracts non-unit LDraw placement scale when a part matrix stretches beyond tolerance. */
 export function extractPartScale(scale: THREE.Vector3): Vec3 | undefined {
@@ -36,18 +65,44 @@ export function extractPartScale(scale: THREE.Vector3): Vec3 | undefined {
   return hasScale ? [Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z)] : undefined;
 }
 
+function parseLDCadPathPoints(lines: string[]): RawFlexPath['points'] {
+  const pts: RawFlexPath['points'] = [];
+  for (const line of lines) {
+    if (!/^0\s+!LDCAD\s+PATH_POINT\b/i.test(line)) continue;
+    const posOri = line
+      .match(/\[posOri=([^\]]+)\]/i)?.[1]
+      .trim()
+      .split(/\s+/)
+      .map(Number);
+    if (!posOri || posOri.length !== 12 || posOri.some((n) => !Number.isFinite(n))) continue;
+    const prev = parseFloat(line.match(/\[prevCPDist=([^\]]+)\]/i)?.[1] ?? '0');
+    const next = parseFloat(line.match(/\[nextCPDist=([^\]]+)\]/i)?.[1] ?? '0');
+    pts.push({
+      posOri,
+      prevCPDist: Number.isFinite(prev) ? prev : 0,
+      nextCPDist: Number.isFinite(next) ? next : 0,
+    });
+  }
+  return pts;
+}
+
 /**
  * Parses an LDraw .mpd or .ldr text file into flat part placements in LDraw coordinates.
  * Embedded .dat subfiles (unofficial parts like tires, grilles, stickers) are preserved as parts
- * and registered in memory for LDrawLoader.
+ * and registered in memory for LDrawLoader. Raw triangles/quads written directly inside a
+ * submodel (LDCad-generated spring coils, inline ribbed hoses, Power Functions cables) become
+ * one synthesized part per submodel. LDCad paths are reported in `flexPaths` so the importer
+ * can turn them into editable flexible elements.
  */
 export function parseMPDText(text: string): {
   title: string;
   placements: RawPlacement[];
   embeddedDatFiles: Map<string, string>;
+  flexPaths: RawFlexPath[];
 } {
   const lines = text.split(/\r?\n/);
   const submodels = new Map<string, string[]>();
+  const fileDisplayNames = new Map<string, string>();
   const embeddedDatFiles = new Map<string, string>();
   let mainModelName: string | null = null;
   let currentFile = '__MAIN__';
@@ -59,9 +114,10 @@ export function parseMPDText(text: string): {
 
     const fileMatch = line.match(/^0\s+FILE\s+(.+)$/i);
     if (fileMatch) {
-      currentFile = fileMatch[1].trim().toLowerCase();
+      currentFile = normName(fileMatch[1]);
       if (!mainModelName) mainModelName = currentFile;
       if (!submodels.has(currentFile)) submodels.set(currentFile, []);
+      fileDisplayNames.set(currentFile, fileMatch[1].trim());
       continue;
     }
 
@@ -77,6 +133,17 @@ export function parseMPDText(text: string): {
     submodels.get(currentFile)!.push(line);
   }
 
+  const collapsedIndex = new Map<string, string>();
+  for (const key of submodels.keys()) {
+    if (!key.endsWith('.dat')) collapsedIndex.set(collapseName(key), key);
+  }
+  /** Submodel to recurse into, or null when the reference is a part (.dat subfiles are parts!) */
+  const resolveSubmodel = (ref: string): string | null => {
+    const key = normName(ref);
+    if (submodels.has(key)) return key.endsWith('.dat') ? null : key;
+    return collapsedIndex.get(collapseName(ref)) ?? null;
+  };
+
   // Register any embedded .dat subfiles so LDrawLoader can resolve unofficial parts
   for (const [key, modelLines] of submodels.entries()) {
     if (key.endsWith('.dat')) {
@@ -84,8 +151,37 @@ export function parseMPDText(text: string): {
     }
   }
 
+  // Inline geometry inside (non-.dat) submodels -> one synthesized part per submodel
+  const inlinePartIds = new Map<string, string>();
+  for (const [key, modelLines] of submodels.entries()) {
+    if (key.endsWith('.dat')) continue;
+    if (!modelLines.some((l) => /^[34]\s/.test(l))) continue;
+    const geom = modelLines.filter((l) => /^[34]\s/.test(l) || /^0\s+BFC\b/i.test(l));
+    const base = key.replace(/\.(ldr|mpd)$/i, '');
+    const partId = `${base}__inline`;
+    const display = (fileDisplayNames.get(key) ?? base).replace(/\.(ldr|mpd)$/i, '');
+    const shortName = display.replace(/^\S+\s+-\s+/, '');
+    const label = /springmesh/i.test(key)
+      ? 'Arc amortizor'
+      : /hose/i.test(key)
+        ? 'Furtun flexibil'
+        : /powerfunc|cable/i.test(key)
+          ? 'Cablu flexibil'
+          : modelLines.some((l) => /!LDCAD\s+CONTENT\s+\[type=path\]/i.test(l))
+            ? 'Element flexibil'
+            : 'Geometrie generată';
+    const displayName = `${label} · ${shortName}`;
+    inlinePartNames.set(partId.toLowerCase(), displayName);
+    inlinePartIds.set(key, partId);
+    embeddedDatFiles.set(
+      `${partId}.dat`,
+      [`0 ${displayName}`, `0 Name: ${partId}.dat`, '0 !LDRAW_ORG Unofficial_Part', ...geom].join('\n')
+    );
+  }
+
   const rootKey = mainModelName ?? '__MAIN__';
   const placements: RawPlacement[] = [];
+  const flexPaths: RawFlexPath[] = [];
   let buildStep = 0;
   let stepHasParts = false;
   const closeStep = () => {
@@ -97,6 +193,19 @@ export function parseMPDText(text: string): {
     if (depth > 16) return;
     const modelLines = submodels.get(modelKey);
     if (!modelLines) return;
+
+    const start = placements.length;
+    const inlineId = inlinePartIds.get(modelKey);
+    if (inlineId) {
+      placements.push({
+        ldrawId: inlineId,
+        colorCode: parentColor,
+        matrix: parentMatrix.clone(),
+        step: buildStep,
+        submodel: modelKey,
+      });
+      stepHasParts = true;
+    }
 
     for (const line of modelLines) {
       if (/^0\s+(?:ROT)?STEP\b/i.test(line)) {
@@ -120,8 +229,10 @@ export function parseMPDText(text: string): {
       const g = parseFloat(parts[11]);
       const h = parseFloat(parts[12]);
       const i = parseFloat(parts[13]);
-      const refName = parts.slice(14).join(' ').trim().replace(/\\/g, '/');
-      const refLower = refName.toLowerCase();
+      // Keep the reference's original inner spacing (split/join would collapse double spaces)
+      const refName = (line.match(/^1(?:\s+\S+){13}\s+(.+)$/)?.[1] ?? parts.slice(14).join(' '))
+        .trim()
+        .replace(/\\/g, '/');
 
       const localMat = new THREE.Matrix4().set(
         a, b, c, x,
@@ -131,10 +242,10 @@ export function parseMPDText(text: string): {
       );
       const worldMat = parentMatrix.clone().multiply(localMat);
 
-      // Only recurse into .ldr submodels; .dat subfiles are actual parts!
-      if (submodels.has(refLower) && !refLower.endsWith('.dat')) {
+      const subKey = resolveSubmodel(refName);
+      if (subKey) {
         closeStep();
-        expandSubmodel(refLower, worldMat, colorCode, depth + 1);
+        expandSubmodel(subKey, worldMat, colorCode, depth + 1);
         closeStep();
       } else {
         const cleanId = refName.replace(/\.dat$/i, '');
@@ -148,10 +259,56 @@ export function parseMPDText(text: string): {
         stepHasParts = true;
       }
     }
+
+    // LDCad path generated as real parts (not an inline mesh) -> editable flexible element
+    if (!inlineId && modelLines.some((l) => /^0\s+!LDCAD\s+CONTENT\s+\[type=path\]/i.test(l))) {
+      const points = parseLDCadPathPoints(modelLines);
+      if (points.length >= 2 && placements.length > start) {
+        flexPaths.push({
+          name: (fileDisplayNames.get(modelKey) ?? modelKey).replace(/\.(ldr|mpd)$/i, ''),
+          matrix: parentMatrix.clone(),
+          looped: modelLines.some((l) => /!LDCAD\s+CONTENT\b.*\[looped=true\]/i.test(l)),
+          points,
+          start,
+          end: placements.length,
+        });
+      }
+    }
   }
 
   expandSubmodel(rootKey, new THREE.Matrix4(), '14');
-  return { title, placements, embeddedDatFiles };
+  return { title, placements, embeddedDatFiles, flexPaths };
+}
+
+/**
+ * Converts LDCad path points (submodel-local LDraw coordinates) to scene coordinates.
+ * The path leaves each point along the point orientation's -Y axis.
+ */
+export function toSceneFlexPaths(raw: RawFlexPath[]): SceneFlexPath[] {
+  return raw.map((r) => {
+    const toScene = RX_180.clone().multiply(r.matrix);
+    const rot = new THREE.Matrix3().setFromMatrix4(toScene);
+    const scale = new THREE.Vector3().setFromMatrixScale(r.matrix).x || 1;
+    let up: Vec3 = [0, 1, 0];
+    const points = r.points.map((p, idx) => {
+      const [x, y, z, , b, c, , e, f, , h, i] = p.posOri;
+      const pos = new THREE.Vector3(x, y, z).applyMatrix4(toScene).multiplyScalar(LDU_TO_STUD);
+      const tangent = new THREE.Vector3(-b, -e, -h).applyMatrix3(rot).normalize();
+      if (idx === 0) {
+        const z0 = new THREE.Vector3(c, f, i).applyMatrix3(rot).normalize();
+        up = [z0.x, z0.y, z0.z];
+      }
+      return {
+        position: [pos.x, pos.y, pos.z] as Vec3,
+        tangent: [tangent.x, tangent.y, tangent.z] as Vec3,
+        prevDist: p.prevCPDist * LDU_TO_STUD * scale,
+        nextDist: p.nextCPDist * LDU_TO_STUD * scale,
+      };
+    });
+    const memberIndices: number[] = [];
+    for (let k = r.start; k < r.end; k++) memberIndices.push(k);
+    return { name: r.name, looped: r.looped, points, up, memberIndices };
+  });
 }
 
 /**
@@ -164,7 +321,7 @@ export async function importMPDToProject(
   fallbackName = 'Model LDraw',
   onProgress?: (loaded: number, total: number, stage?: string) => void
 ): Promise<ProjectData> {
-  const { title, placements, embeddedDatFiles } = parseMPDText(mpdText);
+  const { title, placements, embeddedDatFiles, flexPaths } = parseMPDText(mpdText);
 
   if (embeddedDatFiles.size > 0) {
     registerEmbeddedLDrawFiles(embeddedDatFiles);
@@ -252,8 +409,56 @@ export async function importMPDToProject(
     };
   });
 
-  return finalizeMPDPlacements(projectPlacements, title || fallbackName, colorMap, onProgress);
+  return finalizeMPDPlacements(
+    projectPlacements,
+    title || fallbackName,
+    colorMap,
+    onProgress,
+    toSceneFlexPaths(flexPaths)
+  );
 }
+
+/**
+ * Turns each LDCad path into a group carrying its editable path; members get their path
+ * parameters. Paths whose parts do not follow our Bezier reconstruction stay plain parts
+ * (editing them would make the parts jump).
+ */
+function buildFlexGroups(parts: PartInstance[], flexPaths: SceneFlexPath[]): GroupInstance[] {
+  const groups: GroupInstance[] = [];
+  for (const fp of flexPaths) {
+    const members = fp.memberIndices.map((i) => parts[i]).filter((p) => p && !p.groupId);
+    if (members.length === 0) continue;
+    const { restLength, params } = parametrizeFlexMembers(fp.points, fp.up, fp.looped, members);
+    if (!(restLength > 0.05)) continue;
+    const offsets = params.map((p) => Math.hypot(p.local[12], p.local[13], p.local[14]));
+    const meanOffset = offsets.reduce((a, b) => a + b, 0) / offsets.length;
+    if (meanOffset > FLEX_MAX_MEAN_OFFSET) continue;
+    const gid = crypto.randomUUID();
+    members.forEach((m, k) => {
+      m.groupId = gid;
+      m.flexParam = params[k];
+    });
+    const shortName = fp.name.replace(/^\S+\s+-\s+/, '');
+    groups.push({
+      id: gid,
+      name: `Flexibil · ${shortName}`,
+      partIds: members.map((m) => m.id),
+      parentId: null,
+      flex: {
+        points: fp.points,
+        originalPoints: fp.points,
+        up: fp.up,
+        originalUp: fp.up,
+        ...(fp.looped ? { looped: true } : {}),
+        restLength,
+      },
+    });
+  }
+  return groups;
+}
+
+/** Max mean distance (studs) of a path's parts from the reconstructed curve to accept it as editable. */
+export const FLEX_MAX_MEAN_OFFSET = 0.6;
 
 /**
  * Shared placement-to-ProjectData finalizer (resting at y=0 + connection detection)
@@ -263,13 +468,17 @@ export async function finalizeMPDPlacements(
   placements: Array<{ ldrawId: string; colorCode: string; pos: THREE.Vector3; quat: THREE.Quaternion; scale?: Vec3 }>,
   name: string,
   colorMap?: Map<string, { hex: string; opacity: number }>,
-  onProgress?: (loaded: number, total: number, stage?: string) => void
+  onProgress?: (loaded: number, total: number, stage?: string) => void,
+  flexPaths: SceneFlexPath[] = []
 ): Promise<ProjectData> {
   const partInstances: PartInstance[] = [];
   let minY = Infinity;
 
   for (const pl of placements) {
-    const def = ensureLDrawPartRegistered(pl.ldrawId);
+    const def = ensureLDrawPartRegistered(
+      pl.ldrawId,
+      inlinePartNames.get(pl.ldrawId.replace(/__mirror_x$/, '').toLowerCase())
+    );
     const colorInfo = colorMap?.get(pl.colorCode) ?? { hex: '#a0a5a9', opacity: 1.0 };
 
     const instance: PartInstance = {
@@ -290,12 +499,22 @@ export async function finalizeMPDPlacements(
   }
 
   // Rest model cleanly on the grid plane
-  if (Number.isFinite(minY)) {
-    const liftY = -minY;
+  const liftY = Number.isFinite(minY) ? -minY : 0;
+  if (liftY !== 0) {
     for (const p of partInstances) {
       p.position[1] += liftY;
     }
   }
+  const groups = buildFlexGroups(
+    partInstances,
+    flexPaths.map((fp) => ({
+      ...fp,
+      points: fp.points.map((pt) => ({
+        ...pt,
+        position: [pt.position[0], pt.position[1] + liftY, pt.position[2]] as Vec3,
+      })),
+    }))
+  );
 
   // Discover how the parts are joined (pins in holes, axles in bores, meshing gears)
   onProgress?.(80, 100, 'Detecție conexiuni…');
@@ -311,7 +530,7 @@ export async function finalizeMPDPlacements(
     updatedAt: now,
     scene: {
       parts: partInstances,
-      groups: [],
+      groups,
       connections: mates.connections,
     },
   };

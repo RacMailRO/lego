@@ -41,6 +41,14 @@ export function App() {
     }
   }, [isOverlayLayout]);
 
+  // Boot screen (index.html): the UI is mounted; the viewport ends it on its first 3D frame.
+  // Fallback for browsers where WebGL never starts.
+  useEffect(() => {
+    window.__bootProgress?.(86, 'Pregătire scenă 3D…');
+    const fallback = window.setTimeout(() => window.__bootDone?.(), 12000);
+    return () => window.clearTimeout(fallback);
+  }, []);
+
   useEffect(() => {
     if (import.meta.env.DEV && window.location.search.includes('probe=1')) {
       runThumbnailProbe().then((res) => {

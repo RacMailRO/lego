@@ -109,6 +109,34 @@ export interface PartInstance {
     rpm?: number;
     direction?: 1 | -1;
   };
+  /**
+   * Member of a flexible element (hose, cable, flex axle, chain): where the part sits along the
+   * owning group's path (arc-length fraction `t`) and its 4x4 transform (column-major) relative
+   * to the path frame there. Lets the part follow when the path's control points are edited.
+   */
+  flexParam?: { t: number; local: number[] };
+}
+
+/** Control point of a flexible element's path (scene coordinates, studs). */
+export interface FlexPathPoint {
+  position: Vec3;
+  /** Unit direction the path leaves this point in */
+  tangent: Vec3;
+  /** Bezier handle lengths (studs) before / after the point */
+  prevDist: number;
+  nextDist: number;
+}
+
+export interface FlexPathData {
+  points: FlexPathPoint[];
+  /** Shape as imported, for "reset" */
+  originalPoints: FlexPathPoint[];
+  /** Reference normal at the first point (keeps the segments' roll stable while editing) */
+  up: Vec3;
+  originalUp: Vec3;
+  looped?: boolean;
+  /** Path length (studs) when the members were parametrized */
+  restLength: number;
 }
 
 export interface GroupInstance {
@@ -119,6 +147,8 @@ export interface GroupInstance {
   parentId?: string | null;
   /** Subassembly flag if saved/marked as reusable */
   isSubassembly?: boolean;
+  /** Flexible element (LDCad path: hose, cable, flex axle, chain) whose path can be edited */
+  flex?: FlexPathData;
 }
 
 export interface Connection {

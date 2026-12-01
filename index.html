@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="ro">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -8,8 +8,112 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Technic Studio 3D</title>
+    <style>
+      /* Boot screen: painted with the HTML, before any JavaScript arrives (no white flash) */
+      html, body { margin: 0; background: #15181d; }
+      #boot {
+        position: fixed; inset: 0; z-index: 9999;
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+        background: radial-gradient(ellipse at 50% 38%, #1f2530 0%, #15181d 62%);
+        color: #e5e7eb; font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        transition: opacity .35s ease;
+      }
+      #boot.boot-hide { opacity: 0; pointer-events: none; }
+      #boot .boot-logo { display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 700; letter-spacing: .02em; }
+      #boot .boot-bricks { display: grid; grid-template-columns: repeat(3, 10px); gap: 3px; }
+      #boot .boot-bricks i { width: 10px; height: 10px; border-radius: 2px; background: #2563eb; animation: boot-pulse 1.2s ease-in-out infinite; }
+      #boot .boot-bricks i:nth-child(2) { background: #f59e0b; animation-delay: .15s; }
+      #boot .boot-bricks i:nth-child(3) { background: #ef4444; animation-delay: .3s; }
+      #boot .boot-bricks i:nth-child(4) { background: #10b981; animation-delay: .45s; }
+      #boot .boot-bricks i:nth-child(5) { background: #e5e7eb; animation-delay: .6s; }
+      #boot .boot-bricks i:nth-child(6) { background: #a855f7; animation-delay: .75s; }
+      @keyframes boot-pulse { 0%, 100% { opacity: .35; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-2px); } }
+      #boot .boot-track { width: min(320px, 72vw); height: 6px; border-radius: 999px; background: #2a303a; overflow: hidden; }
+      #boot .boot-bar { height: 100%; width: 100%; transform-origin: left; transform: scaleX(0); border-radius: inherit;
+        background: linear-gradient(90deg, #2563eb, #38bdf8); }
+      #boot .boot-meta { display: flex; justify-content: space-between; gap: 16px; width: min(320px, 72vw); color: #9ca3af; font-size: 12px; }
+      #boot .boot-pct { font-variant-numeric: tabular-nums; color: #cbd5e1; }
+      #boot .boot-note { min-height: 1.4em; color: #fbbf24; font-size: 12px; text-align: center; max-width: 80vw; }
+      #boot .boot-note button { margin-left: 6px; padding: 2px 10px; border-radius: 6px; border: 1px solid #4b5563; background: #1f2937; color: #e5e7eb; font: inherit; cursor: pointer; }
+      @media (prefers-reduced-motion: reduce) { #boot .boot-bricks i { animation: none; opacity: .9; } #boot { transition: none; } }
+    </style>
   </head>
   <body>
+    <div id="boot" role="progressbar" aria-label="Se încarcă Technic Studio 3D" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="boot-logo">
+        <span class="boot-bricks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        Technic Studio 3D
+      </div>
+      <div class="boot-track"><div class="boot-bar"></div></div>
+      <div class="boot-meta"><span class="boot-label">Se încarcă aplicația…</span><span class="boot-pct">0%</span></div>
+      <div class="boot-note" aria-live="polite"></div>
+    </div>
+    <script>
+      // Boot progress. While the JavaScript downloads/compiles, progress follows the number of loaded
+      // resources (Vite dev serves hundreds of modules, a build only a few chunks); the app then reports
+      // its own stages through window.__bootProgress(pct, label) and ends with window.__bootDone().
+      (function () {
+        var root = document.getElementById('boot');
+        if (!root) return;
+        var bar = root.querySelector('.boot-bar');
+        var label = root.querySelector('.boot-label');
+        var pctEl = root.querySelector('.boot-pct');
+        var note = root.querySelector('.boot-note');
+        var target = 3, shown = 0, done = false, appStage = false, started = Date.now();
+
+        function set(p, text) {
+          if (done && p < 100) return;
+          if (p > target) target = Math.min(p, 100);
+          if (text) label.textContent = text;
+        }
+        try {
+          var count = 0;
+          new PerformanceObserver(function (list) {
+            if (appStage) return;
+            count += list.getEntries().length;
+            set(5 + 60 * (1 - Math.exp(-count / 140)), 'Se încarcă modulele (' + count + ')…');
+          }).observe({ type: 'resource', buffered: true });
+        } catch (e) { /* older browser: time-based creep only */ }
+
+        function frame() {
+          // Slow creep so the bar never looks frozen during one long step
+          if (!done && target < 92) target += appStage ? 0.02 : 0.05;
+          shown += (target - shown) * 0.12;
+          bar.style.transform = 'scaleX(' + (shown / 100).toFixed(4) + ')';
+          var rounded = Math.min(100, Math.round(shown));
+          pctEl.textContent = rounded + '%';
+          root.setAttribute('aria-valuenow', String(rounded));
+          if (!done && Date.now() - started > 45000 && !note.textContent) {
+            note.textContent = 'Durează mai mult decât de obicei (prima pornire compilează modulele)…';
+          }
+          if (!done || shown < 99.5) requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+
+        window.__bootProgress = function (p, text) { appStage = true; set(p, text); };
+        window.__bootDone = function () {
+          if (done) return;
+          done = true;
+          set(100, 'Gata');
+          setTimeout(function () {
+            root.classList.add('boot-hide');
+            setTimeout(function () { root.remove(); }, 400);
+          }, 220);
+        };
+        window.addEventListener('error', function (ev) {
+          if (done) return;
+          var el = ev && ev.target;
+          var isScript = el && el.tagName === 'SCRIPT';
+          note.textContent = isScript
+            ? 'Un fișier al aplicației nu s-a încărcat.'
+            : 'Eroare la pornire: ' + (ev.message || 'necunoscută');
+          var retry = document.createElement('button');
+          retry.textContent = 'Reîncarcă';
+          retry.onclick = function () { location.reload(); };
+          note.appendChild(retry);
+        }, true);
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

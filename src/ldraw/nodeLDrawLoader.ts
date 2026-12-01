@@ -10,7 +10,7 @@ import {
 } from './connectorRegistry';
 import hires48 from './hires48.json';
 import { getCachedLDrawGeometry, setCachedLDrawGeometry } from './ldrawLoader';
-import { extractPartScale, finalizeMPDPlacements, parseMPDText } from './mpdImporter';
+import { extractPartScale, finalizeMPDPlacements, parseMPDText, toSceneFlexPaths } from './mpdImporter';
 import pFiles from './pFiles.json';
 
 const LDU_TO_STUD = 0.05;
@@ -287,7 +287,7 @@ export async function importMPDNode(
   mpdText: string,
   fallbackName = 'Model LDraw Node'
 ): Promise<ProjectData> {
-  const { title, placements, embeddedDatFiles } = parseMPDText(mpdText);
+  const { title, placements, embeddedDatFiles, flexPaths } = parseMPDText(mpdText);
   const normalizedExtra = new Map(
     Array.from(embeddedDatFiles.entries(), ([k, v]) => [k.replace(/\\/g, '/').toLowerCase(), v])
   );
@@ -351,5 +351,11 @@ export async function importMPDNode(
     });
   }
 
-  return finalizeMPDPlacements(resolvedPlacements, title || fallbackName);
+  return finalizeMPDPlacements(
+    resolvedPlacements,
+    title || fallbackName,
+    undefined,
+    undefined,
+    toSceneFlexPaths(flexPaths)
+  );
 }

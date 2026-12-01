@@ -25,6 +25,7 @@ import type { GroupInstance, Quat, Vec3 } from '../../core/types';
 import { MechanismMapPanel } from '../viewport/MechanismMapPanel';
 import { ConnectAlignPanel } from '../viewport/ConnectAlignPanel';
 import { ProblemsPanel } from './ProblemsPanel';
+import { FlexPathInspector } from './FlexPathInspector';
 
 export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = false }) => {
   const parts = useStudioStore((s) => s.parts);
@@ -178,6 +179,8 @@ export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fa
                 {primaryDef?.category} • {primaryDef?.massGrams ?? 0}g
               </div>
             </div>
+
+            {editorMode === 'edit' && <FlexPathInspector />}
 
             {/* Numeric Position */}
             <div>
