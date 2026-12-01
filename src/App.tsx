@@ -9,6 +9,7 @@ import { StatusBar } from './components/layout/StatusBar';
 import { MobileBottomBar } from './components/layout/MobileBottomBar';
 import { Viewport3D, getViewportCamera } from './components/viewport/Viewport3D';
 import { useViewportMode } from './hooks/useViewportMode';
+import { useSwipeToClose } from './hooks/useSwipeToClose';
 import { useStudioStore } from './store/useStudioStore';
 import { saveProjectToDB } from './storage/projectStorage';
 import { runThumbnailProbe } from './geometry/thumbnailExporter';
@@ -26,6 +27,8 @@ export function App() {
   const viewportMaximized = useStudioStore((s) => s.viewportMaximized);
   const setLeftSidebarOpen = useStudioStore((s) => s.setLeftSidebarOpen);
   const setRightSidebarOpen = useStudioStore((s) => s.setRightSidebarOpen);
+  const leftDrawerSwipe = useSwipeToClose('left', () => setLeftSidebarOpen(false));
+  const rightDrawerSwipe = useSwipeToClose('right', () => setRightSidebarOpen(false));
 
   const prevOverlayRef = useRef(isOverlayLayout);
   useEffect(() => {
@@ -386,7 +389,10 @@ export function App() {
         )}
         {!viewportMaximized && !isOverlayLayout && leftSidebarOpen && <PartsSidebar />}
         {!viewportMaximized && isOverlayLayout && leftSidebarOpen && (
-          <div className="absolute inset-y-0 left-0 z-40 w-[min(88vw,22rem)] max-w-full shadow-2xl">
+          <div
+            className="absolute inset-y-0 left-0 z-40 w-[min(88vw,22rem)] max-w-full shadow-2xl"
+            {...leftDrawerSwipe}
+          >
             <PartsSidebar isDrawer />
           </div>
         )}
@@ -395,7 +401,10 @@ export function App() {
         </div>
         {!viewportMaximized && !isOverlayLayout && rightSidebarOpen && <InspectorPanel />}
         {!viewportMaximized && isOverlayLayout && rightSidebarOpen && (
-          <div className="absolute inset-y-0 right-0 z-40 w-[min(88vw,21rem)] max-w-full shadow-2xl">
+          <div
+            className="absolute inset-y-0 right-0 z-40 w-[min(88vw,21rem)] max-w-full shadow-2xl"
+            {...rightDrawerSwipe}
+          >
             <InspectorPanel isDrawer />
           </div>
         )}

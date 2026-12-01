@@ -51,6 +51,7 @@ import {
 import { importMPDToProject } from '../../ldraw/mpdImporter';
 import { ProjectModal } from './ProjectModal';
 import { ChangelogModal } from './ChangelogModal';
+import { ProjectMenu, type ProjectMenuAction } from './ProjectMenu';
 
 export const TopToolbar: React.FC = () => {
   const { isMobile, isOverlayLayout } = useViewportMode();
@@ -71,6 +72,7 @@ export const TopToolbar: React.FC = () => {
   const loadModelWithProgress = useStudioStore((s) => s.loadModelWithProgress);
   const toProjectData = useStudioStore((s) => s.toProjectData);
   const markSaved = useStudioStore((s) => s.markSaved);
+  const isDirty = useStudioStore((s) => s.isDirty);
 
   const leftSidebarOpen = useStudioStore((s) => s.leftSidebarOpen);
   const rightSidebarOpen = useStudioStore((s) => s.rightSidebarOpen);
@@ -128,6 +130,31 @@ export const TopToolbar: React.FC = () => {
     const data = toProjectData();
     await saveProjectToDB(data, 'Salvare manuală');
     markSaved();
+  };
+
+  const handleProjectAction = (action: ProjectMenuAction) => {
+    switch (action) {
+      case 'new':
+        newProject();
+        break;
+      case 'save':
+        void handleSave();
+        break;
+      case 'saveas':
+      case 'open':
+      case 'versions':
+        setModalState({ open: true, tab: action });
+        break;
+      case 'myModels':
+        openLeftSidebarWithTab('models', isOverlayLayout);
+        break;
+      case 'import':
+        fileInputRef.current?.click();
+        break;
+      case 'export':
+        exportProjectToJSON(toProjectData());
+        break;
+    }
   };
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -291,40 +318,7 @@ export const TopToolbar: React.FC = () => {
                 title="Nume proiect"
               />
 
-              <button onClick={newProject} className={iconBtn(false)} title="Proiect nou">
-                <FilePlus className="w-3.5 h-3.5" />
-              </button>
-              <button onClick={handleSave} className={iconBtn(false)} title="Salvează (Ctrl+S)">
-                <Save className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => setModalState({ open: true, tab: 'open' })}
-                className={iconBtn(false)}
-                title="Deschide / Save As"
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => setModalState({ open: true, tab: 'versions' })}
-                className={iconBtn(false)}
-                title="Istoric versiuni"
-              >
-                <History className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => exportProjectToJSON(toProjectData())}
-                className={iconBtn(false)}
-                title="Export JSON"
-              >
-                <Download className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                className={iconBtn(false)}
-                title="Import JSON / MPD / LDR"
-              >
-                <Upload className="w-3.5 h-3.5" />
-              </button>
+              <ProjectMenu onAction={handleProjectAction} isDirty={isDirty} />
               <button
                 onClick={() => {
                   if (pdfTabOpen) useStudioStore.getState().setLeftSidebarTab('all');
@@ -918,10 +912,21 @@ export const TopToolbar: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
+                    setMoreMenuOpen(false);
+                    setModalState({ open: true, tab: 'versions' });
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-[#15181d] border border-neutral-800 text-neutral-200 text-[11px]"
+                >
+                  <History className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Istoric versiuni</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     newProject();
                     setMoreMenuOpen(false);
                   }}
-                  className="col-span-2 flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-[#15181d] border border-neutral-800 text-neutral-300 text-[11px]"
+                  className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-[#15181d] border border-neutral-800 text-neutral-300 text-[11px]"
                 >
                   <FilePlus className="w-3.5 h-3.5 shrink-0" />
                   <span>Proiect Nou</span>

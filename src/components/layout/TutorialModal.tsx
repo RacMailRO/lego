@@ -4,16 +4,19 @@ import {
   ChevronRight,
   Compass,
   Crosshair,
+  FolderOpen,
   HelpCircle,
   Layers,
   Link2,
   MousePointerClick,
   Play,
+  Smartphone,
   Sparkles,
   Wrench,
   X,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
+import { useViewportMode } from '../../hooks/useViewportMode';
 
 const ONBOARDING_SEEN_KEY = 'technic_studio_onboarding_seen_v1';
 
@@ -191,6 +194,70 @@ const TUTORIAL_STEPS: TutorialStep[] = [
     ],
   },
   {
+    id: 'project',
+    title: 'Proiect: salvare, import & export',
+    subtitle: 'Toate acțiunile despre proiect sunt grupate în meniul „Proiect ▾” din bara de sus',
+    icon: FolderOpen,
+    accentClass: 'text-amber-400',
+    whenToUse: 'Când începi un proiect nou, salvezi o versiune, deschizi un proiect vechi sau schimbi fișiere cu alte aplicații.',
+    bullets: [
+      {
+        label: 'Proiect nou / Deschide / Modelele mele',
+        detail: 'Din „Proiect ▾” pornești de la zero, deschizi un proiect salvat în browser sau sari direct în tab-ul „Modele” → „Proiectele Mele”.',
+      },
+      {
+        label: 'Salvează, Salvează ca… și Istoric versiuni',
+        keys: ['Ctrl+S'],
+        detail: 'Salvarea rapidă păstrează o versiune nouă; „Salvează ca…” creează o copie cu alt nume. Istoricul îți permite să revii la orice versiune anterioară. Autosave rulează la 30 s.',
+      },
+      {
+        label: 'Import & Export',
+        detail: 'Import acceptă JSON (proiect Technic Studio), MPD și LDR (LDraw / Studio). Export JSON descarcă proiectul ca fișier ca să-l muți pe alt dispozitiv.',
+      },
+      {
+        label: 'Indicator modificări nesalvate',
+        detail: 'Un punct portocaliu lângă „Proiect” arată că ai modificări care nu au fost încă salvate. Meniul se navighează și din tastatură (↑ / ↓, Enter, Esc).',
+      },
+    ],
+    tip: 'Pe telefon, aceleași acțiuni sunt în meniul ⋮ din dreapta sus, secțiunea „Proiect”.',
+  },
+  {
+    id: 'mobile',
+    title: 'Pe telefon & tabletă',
+    subtitle: 'Construiește și editează doar cu degetul — fără tastatură',
+    icon: Smartphone,
+    accentClass: 'text-pink-400',
+    whenToUse: 'Când folosești aplicația pe un telefon (sub 768 px lățime) sau pe o tabletă cu ecran tactil.',
+    bullets: [
+      {
+        label: 'Bara de jos',
+        detail: 'Modele, Piese, Cameră (încadrare, reset, vederi Izometric/Față/Lateral/Sus), Pași de construcție și Inspector / Mecanisme (în Preview). Același buton închide panoul deschis.',
+      },
+      {
+        label: 'Bara de unelte din stânga (mod Editare)',
+        detail: 'Selectează, Mută, Rotește, Conectează și Măsoară, plus Undo / Redo. Când ai piese ascunse apare un ochi cu numărul lor — atinge-l ca să le arăți pe toate.',
+      },
+      {
+        label: 'Bara de acțiuni pentru selecție',
+        detail: 'Atinge o piesă: jos apare numele ei și butoane pentru Rotire 90° pe Y / X / Z, Ansamblu (tot subansamblul conectat), Încadrează, Duplică, Ascunde și Șterge. Derulează lateral pentru toate; X deselectează.',
+      },
+      {
+        label: 'Gesturi în scena 3D',
+        keys: ['1 deget', '2 degete'],
+        detail: 'Un deget rotește camera, două degete apropie / depărtează și deplasează vederea. Săgețile gizmo-ului sunt mai mari pe ecran tactil, ca să le prinzi ușor.',
+      },
+      {
+        label: 'Panouri laterale',
+        detail: 'Biblioteca și Inspectorul se deschid ca sertare; închide-le cu X, atingând zona întunecată sau glisând spre margine (stânga pentru bibliotecă, dreapta pentru inspector).',
+      },
+      {
+        label: 'Ecran complet & meniul ⋮',
+        detail: 'Butonul ⤢ ascunde barele pentru mai mult spațiu (unealta de editare rămâne disponibilă). Meniul ⋮ conține vizualizarea (fundal, muchii, stil, conectori), Snap, Proiect și Ghidul.',
+      },
+    ],
+    tip: 'Pe telefon, Preview → „Telecomandă” îți dă glisoare pentru fiecare mecanism, iar Terenul se alege tot de acolo.',
+  },
+  {
     id: 'preview',
     title: 'Validare, Preview & Simulare',
     subtitle: 'Verificare suprapuneri OBB și testare live a mecanismelor construite',
@@ -219,6 +286,15 @@ export const TutorialModal: React.FC = () => {
   const setOpen = useStudioStore((s) => s.setTutorialOpen);
   const [stepIdx, setStepIdx] = useState(0);
   const [dontShowAgain, setDontShowAgain] = useState(true);
+  const { isMobile } = useViewportMode();
+
+  // On phones, open the guide directly on the touch-controls step.
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    const mobileIdx = TUTORIAL_STEPS.findIndex((st) => st.id === 'mobile');
+    if (open && isMobile && mobileIdx >= 0) setStepIdx(mobileIdx);
+  }
 
   useEffect(() => {
     try {
@@ -312,6 +388,7 @@ export const TutorialModal: React.FC = () => {
               return (
                 <button
                   key={s.id}
+                  ref={active ? (el) => el?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) : undefined}
                   type="button"
                   onClick={() => setStepIdx(idx)}
                   className={`flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-[11px] transition shrink-0 sm:shrink ${

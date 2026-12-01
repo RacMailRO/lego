@@ -39,6 +39,7 @@ import { ConnectToolOverlay } from './ConnectToolOverlay';
 import { CollisionXRayOverlay } from './CollisionXRayOverlay';
 import { MarqueeSelectionController, type MarqueeRect } from './MarqueeSelectionController';
 import { BuildStepsBar } from './BuildStepsBar';
+import { MobileEditHud, useMobileSelectionBarVisible } from './MobileEditHud';
 import { RemoteControlPanel } from './RemoteControlPanel';
 import { PreviewEnvironmentScene } from './PreviewEnvironmentScene';
 import {
@@ -269,6 +270,7 @@ export const Viewport3D: React.FC = () => {
   const setEditorMode = useStudioStore((s) => s.setEditorMode);
   const triggerCamera = useStudioStore((s) => s.triggerCamera);
   const clearSelection = useStudioStore((s) => s.clearSelection);
+  const mobileSelectionBarVisible = useMobileSelectionBarVisible(isMobile);
   const orbitRef = useRef<OrbitControlsImpl | null>(null);
   const vehicleGroupRef = useRef<THREE.Group | null>(null);
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -571,7 +573,7 @@ export const Viewport3D: React.FC = () => {
           onMarqueeChange={setMarqueeRect}
         />
 
-        {!(isMobile && buildStepsOpen) && (
+        {!(isMobile && (buildStepsOpen || mobileSelectionBarVisible)) && (
           <GizmoHelper alignment="bottom-right" margin={isMobile ? [44, 44] : [72, 72]}>
             <GizmoViewport
               axisColors={['#ef4444', '#22c55e', '#3b82f6']}
@@ -786,6 +788,7 @@ export const Viewport3D: React.FC = () => {
       )}
       <BuildStepsBar />
       <RemoteControlPanel />
+      {isMobile && <MobileEditHud />}
     </div>
   );
 };

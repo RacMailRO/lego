@@ -292,3 +292,23 @@ pip install -r requirements.txt
 python -m uvicorn server:app --host 127.0.0.1 --port 4790
 ```
 Then `npm run dev` and open the **PDF** button in the top toolbar.
+
+### Batch: a whole folder of manuals
+
+`pdf_service/batch_technic.py` (or `run_batch_technic.bat`) runs ingest → inventory → AI analysis →
+reconstruct for every set in `C:\temp\ai\lego pdf2mpd\technic_2025_instructions` (`--dir` for another
+folder). Each set becomes the project `set_<num>_<variant>` in the service workspace, with the set's model
+name, piece count and a box-photo thumbnail (`box.jpg`) from the folder's `manifest.json`; the PDF tab lists
+them with the photo, the name and the AI progress.
+
+* A set with several booklets and a unified `<set>_combined.pdf`: only the largest PDF (the unified one) is processed.
+* Sets sharing a folder but being different models (42233-1..8) stay separate.
+* Cached stages are skipped, so the script can be re-run after an interruption; `--force` redoes them.
+* Without Ollama it runs only ingest + inventory. Status: `workspace/technic_batch_status.json`, errors in
+  `workspace/technic_batch_errors.log`.
+
+```powershell
+python batch_technic.py --list                      # plan only
+python batch_technic.py --only 42211 --steps 1-5    # one set, first steps
+python batch_technic.py                             # everything (small sets first)
+```

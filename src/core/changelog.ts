@@ -6,11 +6,26 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.13.2';
+export const APP_VERSION = '0.14.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.14.0',
+    date: '2026-12-01',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Editare pe telefon, meniul „Proiect” și procesarea în lot a manualelor Technic',
+    changes: [
+      'Pe telefon, în modul Editare: bară de unelte în stânga (Selectează, Mută, Rotește, Conectează, Măsoară, Undo / Redo) și buton pentru reafișarea pieselor ascunse.',
+      'Pe telefon, la selecția unei piese apare jos o bară cu numele ei și acțiunile Rotire 90° pe Y / X / Z, Ansamblu, Încadrează, Duplică, Ascunde și Șterge — fără tastatură.',
+      'Pe ecrane tactile săgețile gizmo-ului sunt mai mari, sertarele Bibliotecă / Inspector se închid glisând spre margine, iar câmpurile de text nu mai fac zoom pe iPhone.',
+      'Pe desktop, acțiunile de proiect (nou, deschide, Modelele mele, salvează, salvează ca, istoric versiuni, import, export) sunt grupate în meniul „Proiect ▾”, cu indicator de modificări nesalvate.',
+      'Ghidul rapid are pași noi: „Proiect: salvare, import & export” și „Pe telefon & tabletă” (deschis direct pe telefon); meniul ⋮ de pe telefon are și Istoric versiuni.',
+      'Serviciul PDF: scriptul pdf_service/batch_technic.py procesează în lot un folder întreg de manuale Technic (ingest, inventar, analiză AI, reconstrucție); tab-ul PDF arată poza cutiei, numele modelului și progresul AI.',
+      'run_pdf_service.bat oprește mai întâi o copie veche a serviciului care ține portul ocupat.',
+    ],
+  },
   {
     version: '0.13.2',
     date: '2026-12-01',

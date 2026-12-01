@@ -8,6 +8,7 @@ import { getRotationPivotForSelection } from '../../snap/pivotSolver';
 import { solveRelativeConstraint } from '../../simulation/relativeConstraintSolver';
 import type { PartInstance, Quat, Vec3 } from '../../core/types';
 import { ViewRotateGizmo } from './ViewRotateGizmo';
+import { useViewportMode } from '../../hooks/useViewportMode';
 
 interface TransformGizmoProps {
   orbitRef: React.RefObject<OrbitControlsImpl | null>;
@@ -18,6 +19,8 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
   orbitRef,
   isGizmoDraggingRef,
 }) => {
+  // Fingers need a bigger grab area than a mouse cursor.
+  const { isCoarsePointer } = useViewportMode();
   const selectedIds = useStudioStore((s) => s.selectedIds);
   const activeTool = useStudioStore((s) => s.activeTool);
   const connectGizmoMode = useStudioStore((s) => s.connectGizmoMode);
@@ -325,7 +328,7 @@ export const TransformGizmo: React.FC<TransformGizmoProps> = ({
           object={pivotObj}
           mode={mode}
           space={selectedParts.length === 1 ? 'local' : 'world'}
-          size={0.85}
+          size={isCoarsePointer ? 1.25 : 0.85}
           showX={!lockedAxes.x}
           showY={!lockedAxes.y}
           showZ={!lockedAxes.z}

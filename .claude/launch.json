@@ -1,6 +1,8 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "lego-dev", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev", "--", "--port", "5183", "--strictPort"], "port": 5183 }
+    { "name": "lego-dev", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev", "--", "--port", "5183", "--strictPort"], "port": 5183 },
+    { "name": "pdf-service-4795", "runtimeExecutable": "C:\\Users\\Greuceanu\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe", "runtimeArgs": ["-m", "uvicorn", "server:app", "--app-dir", "pdf_service", "--host", "127.0.0.1", "--port", "4795"], "port": 4795, "autoPort": false },
+    { "name": "lego-dev-pdf4795", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev", "--", "--port", "5185", "--strictPort"], "port": 5185, "env": { "PDF_SERVICE_PORT": "4795" } }
   ]
 }

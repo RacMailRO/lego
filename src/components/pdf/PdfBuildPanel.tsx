@@ -17,7 +17,12 @@ import {
   Upload,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
-import { partImageUrl, projectFileUrl, type PdfInventoryRow } from '../../pdf/pdfServiceClient';
+import {
+  partImageUrl,
+  projectFileUrl,
+  type PdfInventoryRow,
+  type PdfProjectSummary,
+} from '../../pdf/pdfServiceClient';
 import { buildTray, countPlaced, suggestForCurrentStep, usePdfBuildStore } from '../../pdf/usePdfBuildStore';
 import { usePlacementSuggestions } from '../../pdf/usePlacementSuggestions';
 
@@ -112,6 +117,14 @@ const ProjectPicker: React.FC = () => {
   const fileRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [setNum, setSetNum] = useState('');
+  const [query, setQuery] = useState('');
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return projects;
+    return projects.filter((p) =>
+      [p.model_name, p.title, p.set_num, p.pdf_name].some((v) => v?.toLowerCase().includes(q))
+    );
+  }, [projects, query]);
 
   return (
     <div className="p-3 space-y-4">
@@ -153,23 +166,84 @@ const ProjectPicker: React.FC = () => {
 
       {projects.length > 0 && (
         <section className="space-y-1.5">
-          <h3 className="text-[11px] uppercase tracking-wide text-neutral-400">Manuale procesate</h3>
-          {projects.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => void openProject(p.id)}
-              className="w-full text-left px-2.5 py-2 rounded-md border border-neutral-800 bg-[#1a1d22] hover:border-blue-500/50"
-            >
-              <div className="font-medium truncate">{p.title}</div>
-              <div className="text-[10px] text-neutral-400 truncate">
-                {p.pdf_name ?? p.id} · {p.steps} pași{p.set_num ? ` · set ${p.set_num}` : ''}
-              </div>
-            </button>
+          <h3 className="text-[11px] uppercase tracking-wide text-neutral-400">
+            Manuale procesate <span className="normal-case text-neutral-500">({projects.length})</span>
+          </h3>
+          {projects.length > 6 && (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-neutral-500" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Caută set sau model…"
+                className="w-full bg-[#1e2228] border border-neutral-700 rounded pl-7 pr-2 py-1.5 text-xs outline-none focus:border-blue-500"
+              />
+            </div>
+          )}
+          {shown.map((p) => (
+            <ProjectCard key={p.id} p={p} onOpen={() => void openProject(p.id)} />
           ))}
+          {shown.length === 0 && <p className="text-[11px] text-neutral-500">Niciun manual nu se potrivește.</p>}
         </section>
       )}
     </div>
+  );
+};
+
+/** One processed manual: box photo + model name per set (batch_technic.py), plain row for uploads. */
+const ProjectCard: React.FC<{ p: PdfProjectSummary; onOpen: () => void }> = ({ p, onOpen }) => {
+  const name = p.model_name ?? p.title;
+  const analyzed = p.analyzed_steps ?? 0;
+  const status =
+    p.batch_status === 'running'
+      ? `în lucru: ${STAGE_LABEL[p.batch_stage ?? ''] ?? '…'}`
+      : p.batch_status === 'error'
+        ? 'eroare la procesare'
+        : p.steps > 0
+          ? `${analyzed}/${p.steps} pași analizați AI`
+          : 'neprocesat';
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="w-full flex items-center gap-2.5 text-left p-1.5 rounded-md border border-neutral-800 bg-[#1a1d22] hover:border-blue-500/50"
+    >
+      <div className="w-14 h-14 shrink-0 rounded bg-white/95 overflow-hidden flex items-center justify-center">
+        {p.box_image ? (
+          <img
+            src={projectFileUrl(p.id, p.box_image)}
+            alt={`Cutia setului ${p.set_num ?? ''}`}
+            loading="lazy"
+            className="max-w-full max-h-full object-contain"
+          />
+        ) : (
+          <FileText className="w-5 h-5 text-neutral-500" />
+        )}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="font-medium truncate" title={name}>
+          {name}
+        </div>
+        <div className="text-[10px] text-neutral-400 truncate">
+          {p.set_num ? `set ${p.set_num}` : (p.pdf_name ?? p.id)}
+          {p.num_parts ? ` · ${p.num_parts} piese` : ''}
+          {p.year ? ` · ${p.year}` : ''}
+        </div>
+        <div
+          className={`text-[10px] truncate ${
+            p.batch_status === 'error'
+              ? 'text-red-300'
+              : p.batch_status === 'running'
+                ? 'text-blue-300'
+                : p.steps > 0 && analyzed >= p.steps
+                  ? 'text-emerald-300'
+                  : 'text-neutral-500'
+          }`}
+        >
+          {status}
+        </div>
+      </div>
+    </button>
   );
 };
 
@@ -287,8 +361,17 @@ const ProjectView: React.FC = () => {
         <button type="button" className="text-neutral-400 hover:text-white" onClick={closeProject} title="Alt manual">
           <ChevronLeft className="w-4 h-4" />
         </button>
+        {project.box_image && (
+          <img
+            src={projectFileUrl(project.id, project.box_image)}
+            alt={`Cutia setului ${project.set_num ?? ''}`}
+            className="w-10 h-10 shrink-0 rounded bg-white/95 object-contain"
+          />
+        )}
         <div className="min-w-0 flex-1">
-          <div className="font-medium truncate">{project.title}</div>
+          <div className="font-medium truncate" title={project.model_name ?? project.title}>
+            {project.model_name ?? project.title}
+          </div>
           <div className="text-[10px] text-neutral-400 truncate">
             {project.set_num ? `set ${project.set_num} · ` : ''}
             {steps.length} pași · {doneCount} terminați · {project.records ?? 0} înregistrați

@@ -227,6 +227,7 @@ def project_view(project_id: str) -> dict:
         "title": meta.get("title") or inv.get("name") or project_id,
         "set_num": inv.get("set_num") or meta.get("set_num") or report.get("set_number_guess"),
         "pdf_name": meta.get("pdf_name"),
+        **_set_info(meta, layout.root),
         "stages": {
             "ingest": layout.steps_index.exists(),
             "inventory": layout.set_inventory.exists(),
@@ -275,9 +276,27 @@ def list_projects() -> list[dict]:
             pid = d.name.removeprefix("project_")
             meta = read_json(d / "project.json", {}) or {}
             steps = read_json(d / "steps_index.json") or []
+            batch = meta.get("batch") or {}
+            analyzed = sum(1 for _ in (d / "steps").glob("*/ai_analysis.json")) if (d / "steps").exists() else 0
             out.append({"id": pid, "title": meta.get("title") or pid, "pdf_name": meta.get("pdf_name"),
-                        "steps": len(steps), "set_num": meta.get("set_num")})
+                        "steps": len(steps), "set_num": meta.get("set_num"),
+                        **_set_info(meta, d),
+                        "analyzed_steps": analyzed,
+                        "batch_status": batch.get("status"), "batch_stage": batch.get("current")})
+    # batch-processed sets (with a known set number) first, ordered by set number
+    out.sort(key=lambda p: (p["set_num"] is None, p["set_num"] or ""))
     return out
+
+
+def _set_info(meta: dict, root: Path) -> dict:
+    """Model name, box photo and piece count written by batch_technic.py (absent for uploads)."""
+    box = meta.get("box_image")
+    return {
+        "model_name": meta.get("model_name"),
+        "box_image": box if box and (root / box).is_file() else None,
+        "num_parts": meta.get("num_parts"),
+        "year": meta.get("year"),
+    }
 
 
 def _project_id_for(filename: str) -> str:

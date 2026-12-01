@@ -64,7 +64,7 @@ export interface PdfJob {
   elapsed_s: number;
 }
 
-export interface PdfProject {
+export interface PdfProject extends Partial<PdfSetInfo> {
   id: string;
   title: string;
   set_num: string | null;
@@ -77,12 +77,24 @@ export interface PdfProject {
   job: PdfJob | null;
 }
 
-export interface PdfProjectSummary {
+/** Set details written by pdf_service/batch_technic.py; null for manuals uploaded from the app. */
+export interface PdfSetInfo {
+  model_name: string | null;
+  /** project-relative path of the box photo (serve with projectFileUrl) */
+  box_image: string | null;
+  num_parts: number | null;
+  year: number | null;
+}
+
+export interface PdfProjectSummary extends Partial<PdfSetInfo> {
   id: string;
   title: string;
   pdf_name: string | null;
   steps: number;
   set_num: string | null;
+  analyzed_steps?: number;
+  batch_status?: 'running' | 'ok' | 'error' | null;
+  batch_stage?: string | null;
 }
 
 async function json<T>(resp: Response): Promise<T> {
