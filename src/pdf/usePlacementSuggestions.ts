@@ -35,7 +35,7 @@ export interface StepTargets {
 
 const SHOWN = 5;
 /** candidates kept by connection score before the picture re-ranks them */
-const POOL = 60;
+const POOL = 150;
 
 const offeredPoses = (pool: RankedSuggestion[]): NonNullable<SuggestionLogEntry['offered_poses']> =>
   pool.slice(0, SHOWN).map((s) => ({

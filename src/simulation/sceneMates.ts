@@ -63,7 +63,7 @@ export function getPartLocalConnectors(part: PartInstance): ExtractedConnector[]
     }));
 }
 
-const toMatePart = (part: PartInstance): MatePart => ({
+export const toMatePart = (part: PartInstance): MatePart => ({
   id: part.id,
   position: part.position,
   quaternion: part.quaternion,

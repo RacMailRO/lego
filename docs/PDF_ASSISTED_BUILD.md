@@ -1,6 +1,6 @@
 # PDF Assisted Build — scope, architecture and plan
 
-Branch: `feat/pdf-assisted-build` · Status: M1 done; M2 done (learned ranking); M3 picture ranking + automatic view done, stronger VLM still open; M4 recording + ranker trained on reference models done; §7 benchmark in place · Owner: Technic Studio 3D
+Branch: `feat/pdf-assisted-build` · Status: M1 done; M2 done (learned ranking); M3 picture ranking + automatic view done, VLM compared (gemma4:12b kept); M4 recording + ranker trained on reference models done; §7 benchmark in place · Owner: Technic Studio 3D
 
 ## 1. Goal
 
@@ -164,14 +164,20 @@ the user edit them.
   the 24 standard instruction views (8 azimuths × 20/35/50° elevation) and keeps the one whose
   model outline has the picture's proportions and where the best candidate scores highest. The
   first ranking uses it; "↻ Reordonează după vederea curentă" still re-ranks from the user's view.
-  The 60 best candidates by connections are re-ranked by the picture (was 20).
+  The 150 best candidates by connections are re-ranked by the picture (was 20, then 60).
 - **Parts drawn apart from the model (done, v1).** The layout hint (cache version 3) also has
   `body_bbox`: the model without drawn pieces that lie inside an outlined new-part box. Picture
   targets are taken relative to the body and kept on its border, so a part drawn beside the model
   counts as "goes on that side". Long thin separator rules are no longer part of the model box.
   The red insertion arrows themselves are not traced.
-- Still open: a stronger VLM for grounding / part ID (needs downloading Qwen2.5-VL / Qwen3-VL in
-  Ollama, ~5–9 GB — the user decides), and following insertion arrows to their tip.
+- **Stronger VLM: compared, not adopted.** `pdf_service/compare_vlm.py` runs models on the steps
+  confirmed in the app (ground truth = the parts actually placed) in temporary project copies.
+  On 18 confirmed steps (42225, 6633108, 6658271): gemma4:12b 16 steps exactly right, part
+  precision/recall 0.85, 5.2 s/step; qwen3-vl:8b 11 steps, precision 0.71 / recall 0.63,
+  62.5 s/step, 2 steps without valid JSON. The Ollama `qwen3-vl:8b` tag is the *thinking*
+  variant: `think: false` does not stop its reasoning, which needs `--num-predict 6144` and is
+  what makes it slow. gemma4:12b stays the default; `qwen3-vl:8b-instruct` was not tried.
+- Still open: following insertion arrows to their tip.
 
 ### M4 — Learn from the user
 - **Recording: implemented.** Every "Pas terminat" stores the confirmed step as a training record
@@ -243,15 +249,28 @@ Held-out models (23 models, 1 424 parts, from the training run):
 | learned weights | 83 % | 22 % | 40 % | 49 % |
 | learned + ideal picture (pool 60) | 83 % | **56 %** | **74 %** | 78 % |
 
-Benchmark set (6 models, 379 attachable parts): connections only 26 % / 40 %; picture with the
-manual's view 64 % / 78 %; picture with the automatic view 60 % / 73 % (top-1 / top-3); estimated
-key presses per part 1.69; 30 ms per part.
+Benchmark set (6 models, 379 attachable parts, `PLACEMENT_EVAL_POOL` / `_OUT` pick the pool and
+report file):
 
-What is left: ~13 % of true poses are not generated at all (half-stud offsets along axles and a few
-false collisions; offering half-stud slides recovered only 1 % and cost 7 pp of top-1, so it was
-left out), and the picture numbers assume the outline detector finds the new part. Clicks per
-part (< 1.5) and time per step (< 20 s) are now logged in the step records and can be measured on
-real use.
+| Version | in pool | top-1 / top-3 | picture, manual's view | picture, auto view | key presses / part |
+|---|---|---|---|---|---|
+| v0.13.0 (pool 60) | 87 % | 26 % / 40 % | 64 % / 78 % | 60 % / 73 % | 1.69 |
+| + stud clutch is not a collision, pool 150 | **92 %** | 26 % / 40 % | **67 % / 81 %** | **61 % / 75 %** | **1.64** |
+
+29 ms per part. Why true poses were missing (`PLACEMENT_DIAG=1 npx vitest run
+scripts/diagPlacement.spec.ts`, 4 models, 230 attachable parts, report
+`scripts/data/placement-diag.json`): 12 generated but ranked after 60 → fixed by the larger
+pool (the picture re-ranking costs almost nothing per candidate); 3 rejected as collisions — 2 were
+Technic bricks pushed onto the studs of plates (stud clutch is now recognised with the
+simulation's `studLinks`), 1 a gear next to a meshing gear; 8 not generated (axles and bushes half
+a stud off the connector grid); 5 only with a larger evaluated-pose budget (5 000 instead of 2 500
+gained nothing in the pool and cost 25 % time).
+
+Half-stud slides along axles were tried again, this time with their own ranker feature (learned
+weight −15): in pool 92 → 95 %, but picture top-1 67 → 65 % and more key presses, so they stay
+out. What is left: those half-stud poses (~2 %), and the picture numbers assume the outline
+detector finds the new part. Clicks per part (< 1.5) and time per step (< 20 s) are logged in the
+step records and can be measured on real use.
 
 
 ## 8. Risks

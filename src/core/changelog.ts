@@ -6,11 +6,22 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.13.1';
+export const APP_VERSION = '0.13.2';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.13.2',
+    date: '2026-12-01',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Construire din PDF: mai multe poziții corecte printre sugestiile de plasare',
+    changes: [
+      'O cărămidă Technic apăsată pe stud-urile unei plăci nu mai e respinsă ca o coliziune: sugestiile recunosc prinderea pe stud-uri, ca simularea.',
+      'Imaginea pasului reordonează primii 150 de candidați (în loc de 60); pe cele 6 modele de referință poziția corectă e printre sugestii în 92% din cazuri (față de 87%), pe primul loc cu imaginea în 67% (față de 64%), 1,64 click-uri pe piesă.',
+      'Scriptul nou scripts/diagPlacement.spec.ts explică de ce lipsește fiecare poziție corectă (generată prea târziu, buget, coliziune, slot ocupat, negenerată).',
+    ],
+  },
   {
     version: '0.13.1',
     date: '2026-12-01',

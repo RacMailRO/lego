@@ -46,7 +46,7 @@ export interface PartEvalResult {
 }
 
 export interface PlacementEvalOptions {
-  /** candidates kept before re-ranking (the app uses 60) */
+  /** candidates kept before re-ranking (the app uses 150) */
   pool?: number;
   /** evaluate at most this many parts (after `skip`) */
   maxParts?: number;
@@ -128,7 +128,7 @@ export function evaluatePlacements(
   steps: number[],
   options: PlacementEvalOptions = {}
 ): PartEvalResult[] {
-  const pool = options.pool ?? 60;
+  const pool = options.pool ?? 150;
   const skip = options.skip ?? 0;
   const maxParts = options.maxParts ?? Infinity;
   const withImage = options.withImage ?? true;

@@ -1,0 +1,231 @@
+{
+ "attachable": 230,
+ "counts": {
+  "not_generated": 8,
+  "collision": 1,
+  "dedup": 1,
+  "budget": 5
+ },
+ "missing": [
+  {
+   "model": "42021-1_Snow-Motorcycle",
+   "index": 41,
+   "part": "3706",
+   "reason": "not_generated",
+   "rank": null,
+   "partners": [
+    "32184:prismatic"
+   ],
+   "slotConflicts": 0,
+   "overlaps": 0,
+   "collidingWith": [],
+   "generated": false,
+   "posOnly": false,
+   "nearest": 0.5
+  },
+  {
+   "model": "42021-1_Snow-Motorcycle",
+   "index": 52,
+   "part": "32316",
+   "reason": "not_generated",
+   "rank": null,
+   "partners": [
+    "6558:revolute",
+    "3706:cylindrical"
+   ],
+   "slotConflicts": 0,
+   "overlaps": 0,
+   "collidingWith": [],
+   "generated": false,
+   "posOnly": false,
+   "nearest": 0.477
+  },
+  {
+   "model": "42021-1_Snow-Motorcycle",
+   "index": 53,
+   "part": "32316",
+   "reason": "not_generated",
+   "rank": null,
+   "partners": [
+    "6558:revolute",
+    "3706:cylindrical"
+   ],
+   "slotConflicts": 0,
+   "overlaps": 0,
+   "collidingWith": [],
+   "generated": false,
+   "posOnly": false,
+   "nearest": 0.477
+  },
+  {
+   "model": "42021-1_Snow-Motorcycle",
+   "index": 54,
+   "part": "32140",
+   "reason": "not_generated",
+   "rank": null,
+   "partners": [
+    "6558:revolute"
+   ],
+   "slotConflicts": 0,
+   "overlaps": 0,
+   "collidingWith": [],
+   "generated": false,
+   "posOnly": false,
+   "nearest": 0.629
+  },
+  {
+   "model": "42021-1_Snow-Motorcycle",
+   "index": 55,
+   "part": "32062",
+   "reason": "not_generated",
+   "rank": null,
+   "partners": [
+    "32140:prismatic"
+   ],
+   "slotConflicts": 0,
+   "overlaps": 0,
+   "collidingWith": [],
+   "generated": false,
+   "posOnly": false,
+   "nearest": 0.5
+  },
+  {
+   "model": "42021-1_Snow-Motorcycle",
+   "index": 56,
+   "part": "32062",
+   "reason": "not_generated",
+   "rank": null,
+   "partners": [
+    "32316:cylindrical"
+   ],
+   "slotConflicts": 0,
+   "overlaps": 0,
+   "collidingWith": [],
+   "generated": false,
+   "posOnly": false,
+   "nearest": 0.5
+  },
+  {
+   "model": "1972-1",
+   "index": 15,
+   "part": "3651",
+   "reason": "not_generated",
+   "rank": null,
+   "partners": [
+    "3707:cylindrical"
+   ],
+   "slotConflicts": 0,
+   "overlaps": 0,
+   "collidingWith": [],
+   "generated": false,
+   "posOnly": false,
+   "nearest": 0.677
+  },
+  {
+   "model": "42004-1",
+   "index": 20,
+   "part": "32269",
+   "reason": "collision",
+   "rank": null,
+   "partners": [
+    "87083:prismatic"
+   ],
+   "slotConflicts": 0,
+   "overlaps": 1,
+   "collidingWith": [
+    "99010 d=(0.00,0.00,3.00)"
+   ],
+   "generated": true,
+   "posOnly": true,
+   "nearest": 0.05
+  },
+  {
+   "model": "42004-1",
+   "index": 51,
+   "part": "10928",
+   "reason": "dedup",
+   "rank": null,
+   "partners": [
+    "44294:prismatic",
+    "4716:gear"
+   ],
+   "slotConflicts": 0,
+   "overlaps": 0,
+   "collidingWith": [],
+   "generated": true,
+   "posOnly": true,
+   "nearest": 0
+  },
+  {
+   "model": "42004-1",
+   "index": 52,
+   "part": "32250",
+   "reason": "budget",
+   "rank": null,
+   "partners": [
+    "6558:revolute",
+    "44294:cylindrical",
+    "4519:prismatic"
+   ]
+  },
+  {
+   "model": "42004-1",
+   "index": 53,
+   "part": "32250",
+   "reason": "budget",
+   "rank": null,
+   "partners": [
+    "6558:revolute",
+    "44294:cylindrical",
+    "4519:prismatic"
+   ]
+  },
+  {
+   "model": "42004-1",
+   "index": 79,
+   "part": "2780",
+   "reason": "budget",
+   "rank": null,
+   "partners": [
+    "32525:revolute"
+   ]
+  },
+  {
+   "model": "42004-1",
+   "index": 80,
+   "part": "2780",
+   "reason": "budget",
+   "rank": null,
+   "partners": [
+    "32525:revolute"
+   ]
+  },
+  {
+   "model": "42022-1",
+   "index": 56,
+   "part": "3713",
+   "reason": "not_generated",
+   "rank": null,
+   "partners": [
+    "44294:prismatic"
+   ],
+   "slotConflicts": 0,
+   "overlaps": 0,
+   "collidingWith": [],
+   "generated": false,
+   "posOnly": false,
+   "nearest": 0.5
+  },
+  {
+   "model": "42022-1",
+   "index": 58,
+   "part": "60484",
+   "reason": "budget",
+   "rank": null,
+   "partners": [
+    "43093:revolute",
+    "99008:cylindrical"
+   ]
+  }
+ ]
+}

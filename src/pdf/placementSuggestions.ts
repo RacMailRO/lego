@@ -8,7 +8,8 @@ import {
   buildStaticMateIndex,
   detectCandidateMates,
 } from '../simulation/candidateMates';
-import { detectSceneMatesCached, getPartLocalConnectors } from '../simulation/sceneMates';
+import { detectSceneMatesCached, getPartLocalConnectors, toMatePart } from '../simulation/sceneMates';
+import { studLinks } from '../simulation/sceneMobility';
 import {
   computeSnapForSpecificPoints,
   getCompatibleSourcePoints,
@@ -134,6 +135,25 @@ export function suggestPlacements(
   const allParts = [...staticParts, far];
   const colCtx = buildCollisionContext(allParts, baseMates, { checkRestOverlaps: false });
 
+  // A part pushed onto studs (a Technic brick on a plate) overlaps the studs it grips: that
+  // contact is a clutch connection, not a collision.
+  const staticById = new Map(staticParts.map((p) => [p.id, p]));
+  const mateParts = detectSceneMatesCached(staticParts).mateParts;
+  const staticMatePart = new Map(mateParts.map((mp) => [mp.id, mp]));
+  const overlapsAreStudClutch = (candPart: PartInstance, pairs: Set<string>): boolean => {
+    const others: PartInstance[] = [];
+    for (const key of pairs) {
+      const [a, b] = key.split('|');
+      const other = staticById.get(a === candPart.id ? b : a);
+      if (!other) return false;
+      others.push(other);
+    }
+    const map = new Map(others.map((p) => [p.id, staticMatePart.get(p.id)!]));
+    map.set(candPart.id, toMatePart(candPart));
+    const linked = new Set(studLinks([candPart, ...others], map, []).map(([a, b]) => (a === candPart.id ? b : a)));
+    return others.every((p) => linked.has(p.id));
+  };
+
   const modelBox = new THREE.Box3();
   for (const p of staticParts) modelBox.union(boxOf(p));
   const newest = staticParts.reduce((a, b) => (ageOf(b.id) < ageOf(a.id) ? b : a));
@@ -184,7 +204,7 @@ export function suggestPlacements(
               { skipUnchanged: false }
             );
             const overlaps = col.collidingPairs ? col.collidingPairs.size : col.count;
-            if (overlaps > 0) continue;
+            if (overlaps > 0 && !(col.collidingPairs && overlapsAreStudClutch(candPart, col.collidingPairs))) continue;
 
             const partnerIds = Array.from(new Set(mates.map((m) => m.partnerId))).sort();
             const minAge = Math.min(...partnerIds.map(ageOf));

@@ -47,4 +47,22 @@ describe('placement evaluation on a stepped reference model', () => {
     // the ideal picture hint can only help
     expect(s.top1Image).toBeGreaterThanOrEqual(s.top1);
   }, 120000);
+
+  it('offers a Technic brick pushed onto the studs of a plate (clutch is not a collision)', async () => {
+    const text = fs.readFileSync(path.resolve(process.cwd(), 'modele', '1972-1.mpd'), 'utf8');
+    const { placements } = parseMPDText(text);
+    const parts = (await importMPDNode(text, '1972')).scene.parts;
+    await preloadNodeProjectGeometries(parts);
+    // parts 21 (3894) and 22 (3702) slide onto an axle and sit on the studs of the plates below
+    const results = evaluatePlacements(
+      parts,
+      placements.map((p) => p.step),
+      { skip: 21, maxParts: 2, withImage: false }
+    );
+    expect(results.map((r) => r.ldrawPart)).toEqual(['3894', '3702']);
+    for (const r of results) {
+      expect(r.attachable).toBe(true);
+      expect(r.rank).not.toBeNull();
+    }
+  }, 120000);
 });
