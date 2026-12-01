@@ -6,11 +6,21 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.13.0';
+export const APP_VERSION = '0.13.1';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.13.1',
+    date: '2026-12-01',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Serviciul PDF: comparație între modelele de recunoaștere a pieselor',
+    changes: [
+      'Scriptul nou pdf_service/compare_vlm.py compară modelele de recunoaștere (gemma4:12b, qwen3-vl:8b) pe pașii confirmați cu „Pas terminat”: pași cu lista de piese exactă, precizie, recall și secunde pe pas, fără să atingă proiectele reale.',
+      'Rezultat pe 18 pași confirmați: gemma4:12b nimerește 16 pași (precizie 0,85, 5,2 s/pas), qwen3-vl:8b 11 pași (precizie 0,71, 62,5 s/pas, raționează înainte de răspuns); gemma rămâne modelul implicit.',
+    ],
+  },
   {
     version: '0.13.0',
     date: '2026-11-30',
