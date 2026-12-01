@@ -6,11 +6,24 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.15.0';
+export const APP_VERSION = '0.16.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.16.0',
+    date: '2026-12-01',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Actualizare automată a bibliotecii de piese LDraw',
+    changes: [
+      'La `npm run dev`, biblioteca LDraw se verifică cel mult o dată pe zi pe library.ldraw.org și actualizările lunare oficiale se aplică automat (fără internet, aplicația pornește oricum).',
+      'Comandă manuală `npm run ldraw:sync` cu opțiunile --check, --dry-run și --rebuild-derived.',
+      'După actualizare se regenerează lista de primitive, indexul pieselor Technic (piese noi și renumerotate) și conectorii.',
+      'Fișierele suprascrise se păstrează în .ldraw-backup/ pentru revenire, iar scripts/data/ldraw-last-sync.txt listează fișierele de urcat pe server.',
+      'Biblioteca a fost adusă la versiunea oficială 2026-11 (piese noi: 5794 Axle Pin Hard Snap, 7791 Axle 1 with Oval Panel).',
+    ],
+  },
   {
     version: '0.15.0',
     date: '2026-12-01',

@@ -66,6 +66,19 @@ Directorul `public/ldraw/` (~528 MB, 37.449 fișiere) nu este inclus în Git. Pe
 2. Extrageți conținutul în `public/ldraw/` (`LDConfig.ldr`, `parts/`, `p/`).
 3. Modelele `.mpd` demo (ex. `42122-1.mpd`) se pun în `public/ldraw/models/`.
 
+### Actualizarea automată a bibliotecii (`scripts/syncLDrawLibrary.ts`)
+- `npm run dev` verifică, cel mult o dată la 24 h, pagina oficială `https://library.ldraw.org/updates`
+  și aplică automat arhivele lunare `lcadYYMM.zip` mai noi decât biblioteca locală (fără conexiune:
+  doar un mesaj, serverul de dev pornește oricum).
+- Manual: `npm run ldraw:sync` (aplică acum), `-- --check` (doar raportează), `-- --dry-run`
+  (listează fișierele), `-- --rebuild-derived` (regenerează datele derivate pentru ultima sincronizare).
+- Versiunea locală e în `public/ldraw/library-version.json`; după o actualizare se regenerează
+  `src/ldraw/pFiles.json`, `hires48.json`, `technicPartsIndex.json` (piese Technic noi, piese renumerotate
+  „~Moved to”) și `connectors.json`.
+- Fișierele suprascrise se păstrează în `.ldraw-backup/<release>/` (rollback: copiere înapoi în `public/ldraw/`).
+- Deploy: `scripts/data/ldraw-last-sync.txt` listează fișierele `ldraw/...` de urcat pe server, plus un
+  `npm run build` nou (datele derivate sunt în bundle).
+
 ## PDF Assisted Build (branch feat/pdf-assisted-build)
 
 Build a model from an official LEGO instructions PDF with a local Python sidecar (`pdf_service/`) and a

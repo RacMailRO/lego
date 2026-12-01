@@ -25,3 +25,7 @@ modele/
 *.njsproj
 *.sln
 *.sw?
+
+# LDraw sync: backups of overwritten library files
+.ldraw-backup/
+scripts/data/ldraw-last-sync.txt
