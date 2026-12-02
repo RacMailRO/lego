@@ -18,6 +18,11 @@ export type ExtractedConnectorKind =
   | 'ball_stud'
   | 'ball_socket'
   | 'stud'
+  /** Stud receptacle on the underside of a System part (from its footprint). */
+  | 'anti_stud'
+  /** A tyre and the wheel rim it is pulled onto. */
+  | 'tyre'
+  | 'rim'
   | 'gear'
   /** Smooth sliding fit: a piston (slider) in its cylinder (slider_bore). Declared by overrides. */
   | 'slider'
@@ -127,6 +132,8 @@ interface ParsedFile {
   refs: Array<{ m: Mat; name: string; invert: boolean }>;
   /** Bounding box of this file's own polygons, or null when it has none. */
   ownBox: number[] | null;
+  /** This file's own polygon vertices, flat x,y,z. */
+  verts: number[];
 }
 
 function normalizeName(name: string): string {
@@ -150,6 +157,7 @@ function parseFile(text: string): ParsedFile {
   let sawFirstLine = false;
   let invertNext = false;
   let box: number[] | null = null;
+  const verts: number[] = [];
 
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -189,6 +197,7 @@ function parseFile(text: string): ParsedFile {
         const py = Number(k[3 + v * 3]);
         const pz = Number(k[4 + v * 3]);
         if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) continue;
+        verts.push(px, py, pz);
         if (!box) box = [px, py, pz, px, py, pz];
         else {
           box[0] = Math.min(box[0], px);
@@ -202,7 +211,7 @@ function parseFile(text: string): ParsedFile {
       invertNext = false;
     }
   }
-  return { description, refs, ownBox: box };
+  return { description, refs, ownBox: box, verts };
 }
 
 type SegmentKind = 'pin_hole' | 'axle_bore' | 'axle_shaft' | 'pin_male';
@@ -278,10 +287,48 @@ interface RawCollected {
   teeth: RawTooth[];
   balls: Array<{ kind: 'ball_stud' | 'ball_socket'; p: V3; r: number }>;
   studs: Array<{ p: V3; d: V3 }>;
+  /** "Type 2" pins (2025+) are drawn from plain cylinders: these primitives mark their tips... */
+  pinTips: V3[];
+  /** ...and the radius-8 rings of their centre collar. */
+  collarRings: V3[];
+  frictionRibs: number;
   missing: Set<string>;
 }
 
 const HOLE_RADIUS_LDU = 6;
+
+/**
+ * "Type 2" Technic pins carry no connect*.dat shaft primitive: their tips end in
+ * connectcollar*.dat and their centre collar is a radius-8 3-16cylo/3-16ring3 band.
+ * Each pair of tips on one line becomes two pin_male segments, collar -> tip.
+ */
+function addType2PinSegments(out: RawCollected): void {
+  if (out.pinTips.length < 2 || out.segments.some((s) => s.kind === 'pin_male')) return;
+  const tips: V3[] = [];
+  for (const p of out.pinTips) if (!tips.some((q) => len(sub(p, q)) < 0.5)) tips.push(p);
+  const used = new Set<number>();
+  for (let i = 0; i < tips.length; i++) {
+    for (let j = i + 1; j < tips.length; j++) {
+      if (used.has(i) || used.has(j)) continue;
+      const span = sub(tips[j], tips[i]);
+      const l = len(span);
+      if (l < 20 || l > 200) continue;
+      const d = scl(span, 1 / l);
+      // The collar: rings lying on the pin axis between the tips; else the middle
+      const ts = out.collarRings
+        .map((r) => ({ t: dot(sub(r, tips[i]), d), off: len(sub(sub(r, tips[i]), scl(d, dot(sub(r, tips[i]), d)))) }))
+        .filter((r) => r.off < 1 && r.t > 4 && r.t < l - 4)
+        .map((r) => r.t);
+      const tc = ts.length ? (Math.min(...ts) + Math.max(...ts)) / 2 : l / 2;
+      const collar = add(tips[i], scl(d, tc));
+      const friction = out.frictionRibs > 0;
+      out.segments.push({ kind: 'pin_male', a: collar, b: tips[i], source: 'primitive', friction, collar: true });
+      out.segments.push({ kind: 'pin_male', a: collar, b: tips[j], source: 'primitive', friction, collar: true });
+      used.add(i);
+      used.add(j);
+    }
+  }
+}
 
 export interface ConnectorExtractor {
   extract(fileName: string): Promise<PartConnectors>;
@@ -331,6 +378,28 @@ export function createConnectorExtractor(readFile: LDrawFileReader): ConnectorEx
     })();
     boxCache.set(key, p);
     return p;
+  }
+
+  /** Exact bounding box of every vertex of `name`, all sub-files transformed. */
+  async function vertexBox(name: string): Promise<number[] | null> {
+    let box: number[] | null = null;
+    const visit = async (n: string, M: Mat, depth: number): Promise<void> => {
+      const file = await load(n);
+      if (!file || depth > 12) return;
+      for (let v = 0; v < file.verts.length; v += 3) {
+        const w = tp(M, [file.verts[v], file.verts[v + 1], file.verts[v + 2]]);
+        if (!box) box = [w[0], w[1], w[2], w[0], w[1], w[2]];
+        else {
+          for (let ax = 0; ax < 3; ax++) {
+            box[ax] = Math.min(box[ax], w[ax]);
+            box[ax + 3] = Math.max(box[ax + 3], w[ax]);
+          }
+        }
+      }
+      for (const ref of file.refs) await visit(ref.name, mul(M, ref.m), depth + 1);
+    };
+    await visit(name, IDENTITY, 0);
+    return box;
   }
 
   async function emitPrimitive(
@@ -453,6 +522,10 @@ export function createConnectorExtractor(readFile: LDrawFileReader): ConnectorEx
         continue;
       }
 
+      if (/^connectcollar\d*$/.test(base)) out.pinTips.push(tp(W, [0, 0, 0]));
+      else if (base === '3-16cylo' || base === '3-16ring3') out.collarRings.push(tp(W, [0, 0, 0]));
+      else if (/^confricrib\d*$/.test(base)) out.frictionRibs++;
+
       if (isLeafPrimitive(base)) continue;
       await walk(ref.name, W, inv, depth + 1, out);
     }
@@ -466,6 +539,9 @@ export function createConnectorExtractor(readFile: LDrawFileReader): ConnectorEx
         teeth: [],
         balls: [],
         studs: [],
+        pinTips: [],
+        collarRings: [],
+        frictionRibs: 0,
         missing: new Set(),
       };
       const root = await load(fileName);
@@ -480,10 +556,13 @@ export function createConnectorExtractor(readFile: LDrawFileReader): ConnectorEx
         if (cur?.description) description = cur.description;
       }
       await walk(fileName, IDENTITY, false, 0, out);
+      addType2PinSegments(out);
       const partBox = await boundingBox(fileName);
+      // Footprints and tyre seats need the exact box: transformed child boxes over-estimate it
+      const exactBox = NEEDS_EXACT_BOX_RE.test(description) ? await vertexBox(fileName) : null;
       return {
         description,
-        connectors: buildConnectors(out, description, partBox),
+        connectors: buildConnectors(out, description, partBox, exactBox),
         missing: Array.from(out.missing).sort(),
       };
     },
@@ -726,10 +805,109 @@ const KIND_ORDER: ExtractedConnectorKind[] = [
   'slider_bore',
 ];
 
+/**
+ * System parts (plates, tiles, bricks, slopes, panels, Technic bricks and plates) take studs
+ * under every cell of their footprint. The footprint is read from the part's bounding box,
+ * so it does not depend on how the description words the size: one receptacle per 20 LDU
+ * cell on the bottom face, facing down. Parts whose bottom is not their full footprint
+ * (inverted slopes, brackets, hinges) or whose box is not whole studs are skipped.
+ */
+const NEEDS_EXACT_BOX_RE = /^~?(?:Technic\s+)?(?:Plate|Tile|Brick|Slope|Panel|Wedge|Tyre|Wheel|Bar)\b/i;
+const SYSTEM_FAMILY_RE = /^~?(?:Technic\s+(?:Brick|Plate|Tile)|Plate|Tile|Brick|Slope Brick|Panel|Wedge Plate|Wedge)\b/i;
+function footprintAntiStuds(description: string, box: number[]): Array<Omit<ExtractedConnector, 'id'>> {
+  if (!SYSTEM_FAMILY_RE.test(description)) return [];
+  if (/Inverted|Bracket|Hinge|Turntable|Rotation|Swivel/i.test(description)) return [];
+  // A cut-out or notch may trim one side (a curved slope "with Cutout"): anchor the grid on
+  // the side that still lies on the 10 LDU stud grid
+  const grid = (lo: number, hi: number): [number, number] | null => {
+    const n = Math.round((hi - lo) / 20);
+    if (n < 1 || Math.abs(hi - lo - n * 20) > 4) return null;
+    const onGrid = (v: number) => Math.abs(v - Math.round(v / 10) * 10) < 0.5;
+    if (Math.abs(hi - lo - n * 20) <= 1.5) return [lo, n];
+    if (onGrid(lo)) return [lo, n];
+    if (onGrid(hi)) return [hi - n * 20, n];
+    return null;
+  };
+  const gx = grid(box[0], box[3]);
+  const gz = grid(box[2], box[5]);
+  if (!gx || !gz || gx[1] * gz[1] > 64) return [];
+  const [x0, nx] = gx;
+  const [z0, nz] = gz;
+  const bottom = box[4];
+  const out: Array<Omit<ExtractedConnector, 'id'>> = [];
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < nz; j++) {
+      out.push({
+        kind: 'anti_stud',
+        origin: toStudioPoint([x0 + 10 + 20 * i, bottom, z0 + 10 + 20 * j]),
+        axis: [0, -1, 0],
+        length: 0,
+        source: 'geometry',
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * A tyre sits on a wheel rim: both get one seat at the centre of their box, on the axis
+ * of their thinnest extent (a tyre is always wider across than it is thick).
+ */
+function tyreSeat(description: string, box: number[]): Array<Omit<ExtractedConnector, 'id'>> {
+  const isTyre = /^~?(?:Technic\s+)?Tyre\b/i.test(description);
+  const isRim = !isTyre && /^~?(?:Technic\s+)?(?:Wheel|Wheel Rim)\b/i.test(description) && !/Hub|Tread|Arch|Cover|Holder|Bearing/i.test(description);
+  if (!isTyre && !isRim) return [];
+  const ext = [box[3] - box[0], box[4] - box[1], box[5] - box[2]];
+  const ax = ext.indexOf(Math.min(...ext));
+  const others = ext.filter((_, i) => i !== ax);
+  if (Math.abs(others[0] - others[1]) > 2 || others[0] < ext[ax] * 1.2) return [];
+  const c: V3 = [(box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2];
+  const dir: V3 = [0, 0, 0];
+  dir[ax] = 1;
+  return [
+    {
+      kind: isTyre ? 'tyre' : 'rim',
+      origin: toStudioPoint(c),
+      axis: canonicalAxis(toStudioDir(dir)),
+      length: round(ext[ax] * LDU_TO_STUD),
+      radius: round((others[0] / 2) * LDU_TO_STUD),
+      source: 'geometry',
+    },
+  ];
+}
+
+/**
+ * A plain bar (3.2 mm) plugs into the same receptacles as a stud (the hollow under a round
+ * plate or a headlight): each end becomes a stud, pointing outwards along the bar.
+ */
+function barEnds(description: string, box: number[]): Array<Omit<ExtractedConnector, 'id'>> {
+  if (!/^~?Bar\s+[\d.]+L\b/i.test(description) || /Clip|Tube|Holder|Handle/i.test(description)) return [];
+  const ext = [box[3] - box[0], box[4] - box[1], box[5] - box[2]];
+  const ax = ext.indexOf(Math.max(...ext));
+  if (ext[ax] < 20) return [];
+  const c: V3 = [(box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2];
+  const out: Array<Omit<ExtractedConnector, 'id'>> = [];
+  for (const sign of [-1, 1]) {
+    const d: V3 = [0, 0, 0];
+    d[ax] = sign;
+    const end: V3 = [c[0], c[1], c[2]];
+    end[ax] = sign < 0 ? box[ax] : box[ax + 3];
+    out.push({
+      kind: 'stud',
+      origin: toStudioPoint(sub(end, scl(d, 2))),
+      axis: toStudioDir(d),
+      length: round(4 * LDU_TO_STUD),
+      source: 'geometry',
+    });
+  }
+  return out;
+}
+
 function buildConnectors(
   raw: RawCollected,
   description: string,
-  partBox: number[] | null
+  partBox: number[] | null,
+  exactBox: number[] | null = null
 ): ExtractedConnector[] {
   const all: Array<Omit<ExtractedConnector, 'id'>> = [];
   const segments = raw.segments.concat(pairHoleEnds(raw.holeEnds));
@@ -770,7 +948,7 @@ function buildConnectors(
     raw.balls.push({ kind: 'ball_socket', p: [0, -20, 0], r: 8 });
     raw.balls.push({ kind: 'ball_socket', p: [0, 20, 0], r: 8 });
   }
-  if (/Technic Engine Piston/i.test(description)) {
+  if (/Technic Engine Piston/i.test(description) && !/with Stud/i.test(description)) {
     raw.balls.push({ kind: 'ball_socket', p: [0, 0, 0], r: 8 });
   }
 
@@ -797,6 +975,10 @@ function buildConnectors(
       source: 'primitive',
     });
   }
+
+  if (exactBox) all.push(...footprintAntiStuds(description, exactBox));
+  if (exactBox) all.push(...tyreSeat(description, exactBox));
+  if (exactBox) all.push(...barEnds(description, exactBox));
 
   const gears = buildGears(raw.teeth, description);
   for (const g of gears) {

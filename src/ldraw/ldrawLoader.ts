@@ -311,7 +311,17 @@ function scheduleCoalescedBatchPreload(key: string): Promise<void> {
   });
 }
 
+/**
+ * Official library paths first, then the same paths in the LDraw unofficial library
+ * (public/ldraw/unofficial, the Parts Tracker's ldrawunf.zip): new parts not yet released
+ * (e.g. 4368 Technic Engine Crank Disk) render with real geometry instead of a placeholder.
+ */
 function getDatFetchCandidates(key: string): string[] {
+  const official = getOfficialDatFetchCandidates(key);
+  return [...official, ...official.map((u) => u.replace(/^\/ldraw\//, '/ldraw/unofficial/'))];
+}
+
+function getOfficialDatFetchCandidates(key: string): string[] {
   if (key.startsWith('s/')) return [`/ldraw/parts/${key}`];
   if (key.startsWith('48/') || key.startsWith('8/')) {
     return [`/ldraw/p/${key}`, `/ldraw/p/${key.replace(/^(48|8)\//, '')}`];
@@ -739,6 +749,15 @@ export async function findLDrawColorCodeByHex(hex: string): Promise<string> {
  * Compiles an LDraw part from cached/batched .dat files, welds smooth curved surfaces
  * via toCreasedNormals(36°), normalizes to 1 stud pitch = 1.0 unit (Y-up, LDraw origin), and caches it.
  */
+/**
+ * A printed variant ("3069bpr9905", "2457pr0001") that LDraw does not have falls back to its
+ * plain base part, which has the same shape. Returns null when the id is not such a variant.
+ */
+export function printedVariantBase(ldrawId: string): string | null {
+  const base = ldrawId.replace(/\.dat$/i, '').replace(/pr\d+[a-z]?$/i, '');
+  return base && base !== ldrawId.replace(/\.dat$/i, '') ? base : null;
+}
+
 export function loadLDrawPartGeometry(ldrawId: string): Promise<THREE.BufferGeometry> {
   if (ldrawId.endsWith(MIRROR_SUFFIX)) {
     return getMirroredLDrawPartGeometry(ldrawId.slice(0, -MIRROR_SUFFIX.length));
@@ -760,6 +779,12 @@ export function loadLDrawPartGeometry(ldrawId: string): Promise<THREE.BufferGeom
 
       const { compiled } = await compileDatLdu(partKey, '', 0);
       if (compiled.main.length === 0 && compiled.printed.length === 0) {
+        const base = printedVariantBase(ldrawId);
+        if (base) {
+          const geom = await loadLDrawPartGeometry(base);
+          ldrawGeometryCache.set(ldrawId, geom);
+          return geom;
+        }
         const fallback = new THREE.BoxGeometry(0.8, 0.8, 0.8);
         ldrawGeometryCache.set(ldrawId, fallback);
         return fallback;

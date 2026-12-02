@@ -41,6 +41,18 @@ const COMPATIBILITY_MATRIX: Partial<Record<ConnectorKind, Partial<Record<Connect
   ball_socket: {
     ball_stud: { connectionType: 'ball' },
   },
+  stud: {
+    anti_stud: { connectionType: 'rigid' },
+  },
+  anti_stud: {
+    stud: { connectionType: 'rigid' },
+  },
+  tyre: {
+    rim: { connectionType: 'rigid' },
+  },
+  rim: {
+    tyre: { connectionType: 'rigid' },
+  },
 };
 
 export function areConnectorsCompatible(
@@ -251,6 +263,10 @@ const ANCHORABLE_CONNECTOR_KINDS = new Set<ConnectorKind>([
   'axle_bore',
   'ball_stud',
   'ball_socket',
+  'stud',
+  'anti_stud',
+  'tyre',
+  'rim',
 ]);
 
 /**

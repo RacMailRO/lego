@@ -29,7 +29,14 @@ export type ConnectorKind =
   | 'axle_shaft'    // Cross-shaped axle shaft
   | 'gear_mesh'     // Gear tooth pitch circle (for future Faza 3)
   | 'ball_socket'
-  | 'ball_stud';
+  | 'ball_stud'
+  /** System stud (top of a plate/brick) or a Technic pin tip, which fits the same receptacles */
+  | 'stud'
+  /** Stud receptacle on the underside of a System plate, tile or brick */
+  | 'anti_stud'
+  /** A tyre, and the wheel rim it is pulled onto */
+  | 'tyre'
+  | 'rim';
 
 export interface ConnectionPoint {
   id: string;

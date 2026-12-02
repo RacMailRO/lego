@@ -4,6 +4,7 @@
  */
 
 import type { StepLayoutHint } from './imageRanking';
+import type { StoredStepRecord } from './rebuildFromRecords';
 
 export const PDF_SERVICE_BASE = '/__pdf';
 
@@ -170,6 +171,11 @@ export async function postStepRecord(id: string, record: unknown): Promise<{ ok:
       body: JSON.stringify(record),
     })
   );
+}
+
+/** The confirmed steps of a project, oldest first (for rebuilding the model from them). */
+export async function getStepRecords(id: string): Promise<{ records: StoredStepRecord[] }> {
+  return json(await fetch(`${PDF_SERVICE_BASE}/projects/${encodeURIComponent(id)}/records`));
 }
 
 /** Where the step picture draws the new parts relative to the model (M3 ranking hint). */

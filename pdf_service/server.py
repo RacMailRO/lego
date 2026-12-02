@@ -557,6 +557,34 @@ async def add_step_record(project_id: str, request: Request) -> dict:
     return {"ok": True, "records": _count_records(project_id)}
 
 
+REBUILD_KEYS = ("step", "added_parts", "model_before", "connections", "recorded_at", "server_received_at")
+
+
+@app.get("/projects/{project_id}/records")
+def list_step_records(project_id: str) -> dict:
+    """The confirmed steps, oldest first, with what a rebuild needs (poses, colours, step links).
+
+    The app rebuilds the model and its part-to-step links from these (src/pdf/rebuildFromRecords.ts).
+    """
+    layout = _layout(project_id)
+    if not layout.root.exists():
+        raise HTTPException(404, "project not found")
+    path = _records_path(project_id)
+    records: list[dict] = []
+    if path.exists():
+        with path.open("r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(rec, dict) and isinstance(rec.get("step"), dict):
+                    records.append({k: rec[k] for k in REBUILD_KEYS if k in rec})
+    return {"records": records}
+
+
 @app.get("/projects/{project_id}/part-image/{ref}")
 def get_part_image(project_id: str, ref: str) -> FileResponse:
     """Reference photo of an inventory row (Rebrickable), cached under workspace/_cache."""

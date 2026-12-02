@@ -77,6 +77,8 @@ function resolveDatEntry(
     candidates.push(path.join(root, 'parts', 's', rel));
     candidates.push(path.join(root, 'p', rel));
   }
+  // Fallback: the LDraw unofficial library (parts not released officially yet)
+  candidates.push(...candidates.map((c) => path.join(root, 'unofficial', path.relative(root, c))));
 
   for (const filePath of candidates) {
     const entry = readDiskEntry(filePath, filePath);

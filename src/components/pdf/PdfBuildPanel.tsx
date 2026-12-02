@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Download,
   FileText,
+  History,
   Loader2,
   MousePointerClick,
   Link2,
@@ -23,7 +24,14 @@ import {
   type PdfInventoryRow,
   type PdfProjectSummary,
 } from '../../pdf/pdfServiceClient';
-import { buildTray, countPlaced, suggestForCurrentStep, usePdfBuildStore } from '../../pdf/usePdfBuildStore';
+import {
+  buildTray,
+  countPlaced,
+  remainingOf,
+  suggestForCurrentStep,
+  usedByKey,
+  usePdfBuildStore,
+} from '../../pdf/usePdfBuildStore';
 import { usePlacementSuggestions } from '../../pdf/usePlacementSuggestions';
 
 const btn =
@@ -295,6 +303,27 @@ const ProjectView: React.FC = () => {
   const setStepDone = usePdfBuildStore((s) => s.setStepDone);
   const selectStepParts = usePdfBuildStore((s) => s.selectStepParts);
   const exportMpd = usePdfBuildStore((s) => s.exportMpd);
+  const rebuild = usePdfBuildStore((s) => s.rebuildFromRecords);
+  const [rebuildMsg, setRebuildMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [rebuilding, setRebuilding] = useState(false);
+  const onRebuild = async () => {
+    const n = useStudioStore.getState().parts.length;
+    if (
+      n > 0 &&
+      !window.confirm(
+        `Reconstruiesc modelul din pașii terminați salvați. Scena actuală (${n} piese) va fi înlocuită; salveaz-o înainte dacă vrei s-o păstrezi. Continui?`
+      )
+    )
+      return;
+    setRebuilding(true);
+    try {
+      setRebuildMsg({ ok: true, text: await rebuild() });
+    } catch (err) {
+      setRebuildMsg({ ok: false, text: String((err as Error).message ?? err) });
+    } finally {
+      setRebuilding(false);
+    }
+  };
   const recordStatus = usePdfBuildStore((s) => s.recordStatus);
   const retryRecord = usePdfBuildStore((s) => s.retryRecord);
   const closeProject = usePdfBuildStore((s) => s.closeProject);
@@ -315,6 +344,9 @@ const ProjectView: React.FC = () => {
     () => buildTray(step, step ? manual[step.key] : [], step ? rejected[step.key] : []),
     [step, manual, rejected]
   );
+  // Pieces of each part+colour already built in (all steps), for the "left in the set" counts
+  const used = useMemo(() => usedByKey(placed, colors, sceneParts), [placed, colors, sceneParts]);
+  const leftOf = (part: string, color: number | null) => remainingOf(project.inventory, used, part, color);
   const rejectedCount = step ? (rejected[step.key] ?? []).length : 0;
   const doneCount = steps.filter((s) => done[s.key]).length;
   const missing = step
@@ -377,10 +409,31 @@ const ProjectView: React.FC = () => {
             {steps.length} pași · {doneCount} terminați · {project.records ?? 0} înregistrați
           </div>
         </div>
+        {(project.records ?? 0) > 0 && (
+          <button
+            type="button"
+            className={btnGhost}
+            disabled={rebuilding}
+            onClick={() => void onRebuild()}
+            title="Reconstruiește modelul din pașii terminați salvați: pune piesele la loc și le leagă de pașii din manual"
+          >
+            {rebuilding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <History className="w-3.5 h-3.5" />}
+            Reconstruiește
+          </button>
+        )}
         <button type="button" className={btnGhost} onClick={() => void exportMpd()} title="Export LDraw .mpd cu pași">
           <Download className="w-3.5 h-3.5" /> MPD
         </button>
       </div>
+      {rebuildMsg && (
+        <div
+          className={`mx-3 mt-1.5 px-2 py-1 rounded text-[10px] ${
+            rebuildMsg.ok ? 'bg-emerald-900/30 text-emerald-300' : 'bg-red-900/30 text-red-300'
+          }`}
+        >
+          {rebuildMsg.text}
+        </div>
+      )}
 
       <JobStatus />
 
@@ -450,6 +503,8 @@ const ProjectView: React.FC = () => {
         {tray.map((entry) => {
           const n = countPlaced(entry, placed[step.key], colors, sceneParts);
           const complete = n >= entry.required;
+          const left = leftOf(entry.ldrawPart, entry.ldrawColor);
+          const exhausted = left !== null && left <= 0;
           return (
             <div
               key={entry.key}
@@ -471,6 +526,12 @@ const ProjectView: React.FC = () => {
                   {entry.ldrawPart}
                   {entry.ref ? ` · ${entry.ref}` : ''}
                   {entry.source === 'manual' ? ' · manual' : ''}
+                  {left !== null && (
+                    <span className={exhausted ? 'text-amber-400' : ''}>
+                      {' · '}
+                      {exhausted ? 'nu mai sunt în set' : `${left} rămase în set`}
+                    </span>
+                  )}
                 </div>
               </div>
               <span className={`tabular-nums ${complete ? 'text-emerald-300' : 'text-neutral-300'}`}>
@@ -480,8 +541,12 @@ const ProjectView: React.FC = () => {
                 type="button"
                 className={btnPrimary}
                 onClick={() => void addTrayPart(entry)}
-                disabled={addingKey !== null}
-                title="Adaugă piesa în scenă, apoi plaseaz-o cu Snap / Conectare"
+                disabled={addingKey !== null || exhausted}
+                title={
+                  exhausted
+                    ? 'Toate bucățile din set sunt deja folosite în model'
+                    : 'Adaugă piesa în scenă, apoi plaseaz-o cu Snap / Conectare'
+                }
                 aria-label={`Adaugă ${entry.name || entry.ldrawPart}`}
               >
                 {addingKey === entry.key ? (
@@ -593,6 +658,7 @@ const ProjectView: React.FC = () => {
               <InventoryGrid
                 projectId={project.id}
                 rows={project.inventory}
+                leftOf={leftOf}
                 query={invQuery}
                 onQuery={setInvQuery}
                 onPick={(row) => addManualEntry(row)}
@@ -703,10 +769,12 @@ const PartThumb: React.FC<{
 const InventoryGrid: React.FC<{
   projectId: string;
   rows: PdfInventoryRow[];
+  /** Pieces of a part+colour still free in the set (null: not in the inventory) */
+  leftOf: (part: string, color: number | null) => number | null;
   query: string;
   onQuery: (q: string) => void;
   onPick: (row: PdfInventoryRow) => void;
-}> = ({ projectId, rows, query, onQuery, onPick }) => {
+}> = ({ projectId, rows, leftOf, query, onQuery, onPick }) => {
   const q = query.trim().toLowerCase();
   const visible = rows.filter(
     (r) =>
@@ -730,35 +798,45 @@ const InventoryGrid: React.FC<{
         />
       </label>
       <p className="text-[10px] text-neutral-500">
-        Click pe o piesă o adaugă în lista pasului curent; click din nou pentru încă o bucată.
+        Click pe o piesă o adaugă în lista pasului curent; click din nou pentru încă o bucată. Numărul arată
+        câte bucăți mai sunt libere în set (gri: toate sunt deja în model).
       </p>
       <div className="grid grid-cols-3 gap-1.5">
-        {visible.map((r) => (
-          <button
-            key={r.ref}
-            type="button"
-            onClick={() => onPick(r)}
-            className="text-left rounded-md border border-neutral-800 bg-[#1a1d22] hover:border-blue-500/60 p-1"
-            title={`${r.name}${r.color_name ? ` (${r.color_name})` : ''} · ${r.ldraw_part} · ${r.quantity}× în set`}
-          >
-            <PartThumb
-              src={partImageUrl(projectId, r.ref)}
-              color={r.rgb ? `#${r.rgb}` : '#a0a5a9'}
-              alt={r.name}
-              size="lg"
-            />
-            <div className="mt-1 flex items-center gap-1">
-              <span
-                className="w-2.5 h-2.5 rounded-sm border border-black/40 shrink-0"
-                style={{ background: r.rgb ? `#${r.rgb}` : '#a0a5a9' }}
+        {visible.map((r) => {
+          const left = leftOf(r.ldraw_part!, r.ldraw_color) ?? r.quantity;
+          const exhausted = left <= 0;
+          return (
+            <button
+              key={r.ref}
+              type="button"
+              onClick={() => onPick(r)}
+              disabled={exhausted}
+              className={`text-left rounded-md border border-neutral-800 bg-[#1a1d22] p-1 ${
+                exhausted ? 'opacity-45 grayscale cursor-not-allowed' : 'hover:border-blue-500/60'
+              }`}
+              title={`${r.name}${r.color_name ? ` (${r.color_name})` : ''} · ${r.ldraw_part} · ${
+                exhausted ? 'toate cele' : `${left} rămase din`
+              } ${r.quantity} din set${exhausted ? ' sunt folosite' : ''}`}
+            >
+              <PartThumb
+                src={partImageUrl(projectId, r.ref)}
+                color={r.rgb ? `#${r.rgb}` : '#a0a5a9'}
+                alt={r.name}
+                size="lg"
               />
-              <span className="text-[10px] text-neutral-300 truncate">
-                {r.quantity}× {r.ldraw_part}
-              </span>
-            </div>
-            <div className="text-[9px] text-neutral-500 truncate">{r.name}</div>
-          </button>
-        ))}
+              <div className="mt-1 flex items-center gap-1">
+                <span
+                  className="w-2.5 h-2.5 rounded-sm border border-black/40 shrink-0"
+                  style={{ background: r.rgb ? `#${r.rgb}` : '#a0a5a9' }}
+                />
+                <span className={`text-[10px] truncate tabular-nums ${exhausted ? 'text-neutral-500' : 'text-neutral-300'}`}>
+                  {Math.max(0, left)}/{r.quantity} · {r.ldraw_part}
+                </span>
+              </div>
+              <div className="text-[9px] text-neutral-500 truncate">{r.name}</div>
+            </button>
+          );
+        })}
       </div>
       {visible.length === 0 && <p className="text-[10px] text-neutral-500">Nicio piesă găsită.</p>}
     </div>

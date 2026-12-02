@@ -106,9 +106,11 @@ function readDatFromDisk(refName: string): { rel: string; clean: string; content
   const clean = refName.replace(/\\/g, '/').trim().toLowerCase();
   const rel = clean.replace(/^(?:(?:parts|p|models)\/)+/, '');
   const root = path.resolve(process.cwd(), 'public', 'ldraw');
-  const candidates = rel.startsWith('s/')
+  const official = rel.startsWith('s/')
     ? [path.join(root, 'parts', rel)]
     : [path.join(root, 'parts', rel), path.join(root, 'parts', 's', rel), path.join(root, 'p', rel)];
+  // Fallback: the LDraw unofficial library (parts not released officially yet)
+  const candidates = [...official, ...official.map((c) => path.join(root, 'unofficial', path.relative(root, c)))];
 
   for (const fullPath of candidates) {
     let text = diskTextCache.get(fullPath);

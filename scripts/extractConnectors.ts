@@ -22,7 +22,9 @@ function readLDrawFile(name: string): string | null {
     : name.startsWith('48/') || name.startsWith('8/')
       ? [path.join(ldrawRoot, 'p', name)]
       : [path.join(ldrawRoot, 'parts', name), path.join(ldrawRoot, 'p', name)];
-  for (const file of candidates) {
+  // Fallback: the LDraw unofficial library, for parts not released officially yet
+  const all = [...candidates, ...candidates.map((c) => path.join(ldrawRoot, 'unofficial', path.relative(ldrawRoot, c)))];
+  for (const file of all) {
     if (fs.existsSync(file)) return fs.readFileSync(file, 'latin1');
   }
   return null;

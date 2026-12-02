@@ -27,6 +27,10 @@ const SOURCE_PICKABLE_KINDS = new Set<ConnectorKind>([
   'axle_bore',
   'ball_stud',
   'ball_socket',
+  'stud',
+  'anti_stud',
+  'tyre',
+  'rim',
 ]);
 
 interface FirstAnchorState {

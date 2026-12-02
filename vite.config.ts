@@ -73,6 +73,14 @@ function readLDrawDatCached(key: string): string | null {
     ];
   }
 
+  // Fallback: the LDraw unofficial library (parts not released officially yet)
+  if (key !== 'ldconfig.ldr') {
+    candidates = [
+      ...candidates,
+      ...candidates.map((c) => path.join(ldrawRoot, 'unofficial', path.relative(ldrawRoot, c))),
+    ];
+  }
+
   for (const candidate of candidates) {
     const resolved = path.resolve(candidate);
     if (!resolved.startsWith(ldrawRoot + path.sep)) continue;

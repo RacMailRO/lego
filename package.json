@@ -1,7 +1,7 @@
 {
   "name": "lego",
   "private": true,
-  "version": "0.17.0",
+  "version": "0.18.0",
   "type": "module",
   "scripts": {
     "predev": "node --disable-warning=ExperimentalWarning scripts/syncLDrawLibrary.ts --if-stale",
@@ -12,6 +12,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "extract:connectors": "node --disable-warning=ExperimentalWarning scripts/extractConnectors.ts",
+    "audit:snap": "node --disable-warning=ExperimentalWarning scripts/auditSnap.ts",
     "download:models": "node --disable-warning=ExperimentalWarning scripts/downloadModels.ts",
     "index:models": "node --disable-warning=ExperimentalWarning scripts/modelIndex.ts",
     "update:sets": "node --disable-warning=ExperimentalWarning scripts/updateSetCatalog.ts",

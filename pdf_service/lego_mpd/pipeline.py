@@ -20,7 +20,7 @@ from .step_detector import (find_step_anchors, check_sequence, segment_page, sav
 import numpy as np
 from PIL import Image
 
-INGEST_VERSION = "9"   # bump when step/inventory extraction changes, so batch re-ingests
+INGEST_VERSION = "10"  # bump when step/inventory extraction changes, so batch re-ingests
 
 ELEMENT_ID_RE = re.compile(r"^\d{6,7}$")
 

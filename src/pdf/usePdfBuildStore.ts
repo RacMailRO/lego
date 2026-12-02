@@ -4,6 +4,8 @@ import { findLDrawColorCodeByHex, getLDrawColorInfo, loadLDrawPartGeometry } fro
 import { useStudioStore } from '../store/useStudioStore';
 import { exportPartsToSteppedMPD } from './mpdExport';
 import { buildStepRecord } from './stepRecord';
+import { rebuildFromRecords } from './rebuildFromRecords';
+import { ensureLDrawPartRegistered, getPartDefinition } from '../parts/library';
 import { usePlacementSuggestions } from './usePlacementSuggestions';
 import type { StepLayoutHint } from './imageRanking';
 import { getViewportCamera } from '../components/viewport/Viewport3D';
@@ -12,6 +14,7 @@ import {
   getJob,
   getProject,
   getStepLayout,
+  getStepRecords,
   listProjects,
   postStepRecord,
   runStages,
@@ -151,6 +154,12 @@ interface PdfBuildState extends PersistedBuild {
   setStepDone: (done: boolean) => void;
   selectStepParts: () => void;
   exportMpd: () => Promise<void>;
+  /**
+   * Rebuilds the model from the steps confirmed with "Pas terminat" (their training records
+   * on the service): the scene as at the last confirmed step, each part linked to its step.
+   * Replaces the current scene; returns a short report, or throws.
+   */
+  rebuildFromRecords: () => Promise<string>;
 }
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -395,6 +404,17 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
       const { project, stepIndex } = get();
       const step = project?.steps[stepIndex];
       if (!step || get().addingKey) return;
+      const { placed, colors } = get();
+      const left = remainingOf(
+        project?.inventory ?? [],
+        usedByKey(placed, colors, useStudioStore.getState().parts),
+        entry.ldrawPart,
+        entry.ldrawColor
+      );
+      if (left !== null && left <= 0) {
+        set({ error: `Nu mai sunt bucăți libere din ${entry.name || entry.ldrawPart} în inventarul setului.` });
+        return;
+      }
       set({ error: null, addingKey: entry.key });
       try {
         await Promise.all([
@@ -554,10 +574,85 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     },
+
+    rebuildFromRecords: async () => {
+      const { project } = get();
+      if (!project) throw new Error('Niciun proiect PDF deschis');
+      const { records } = await getStepRecords(project.id);
+      const keys = project.steps.map((st) => st.key);
+      const built = rebuildFromRecords(records, keys, (partId) => {
+        const def = getPartDefinition(partId) ?? ensureLDrawPartRegistered(partId.slice('ldraw-'.length));
+        return def.name;
+      });
+      if (!built) throw new Error('Proiectul nu are niciun pas terminat salvat');
+      const studio = useStudioStore.getState();
+      const now = new Date().toISOString();
+      await studio.loadModelWithProgress({
+        version: '1',
+        id: crypto.randomUUID(),
+        name: `${project.title || project.id} (reconstruit din pași)`,
+        createdAt: now,
+        updatedAt: now,
+        scene: { parts: built.parts, groups: [], connections: built.connections },
+      });
+      useStudioStore.getState().setEditorMode('edit');
+      void ensureConnectorsExtracted(built.parts.map((p) => p.partId.slice('ldraw-'.length)));
+      update({
+        placed: built.placed,
+        colors: built.colors,
+        done: { ...get().done, ...built.done },
+        stepIndex: built.stepIndex,
+      });
+      const steps = Object.keys(built.done).length;
+      return (
+        `Reconstruit: ${built.parts.length} piese din ${steps} pași terminați` +
+        (built.unassigned ? ` (${built.unassigned} piese din pași neconfirmați, legate de pasul anterior)` : '')
+      );
+    },
   };
 });
 
 /** Number of scene parts still present for a tray line in a step. */
+/**
+ * Pieces of each part+colour (tray key) already built into the model, over all steps: the
+ * scene parts recorded as placed in any step that are still in the scene.
+ */
+export function usedByKey(
+  placed: Record<string, string[]>,
+  colors: Record<string, number>,
+  sceneParts: { id: string; partId: string }[]
+): Map<string, number> {
+  const inScene = new Map(sceneParts.map((p) => [p.id, p]));
+  const seen = new Set<string>();
+  const used = new Map<string, number>();
+  for (const ids of Object.values(placed)) {
+    for (const id of ids) {
+      const p = inScene.get(id);
+      if (!p || seen.has(id)) continue;
+      seen.add(id);
+      const part = p.partId.replace(/^ldraw-/i, '').replace(/__mirror_x$/i, '');
+      const key = trayKey(part, colors[id] ?? null);
+      used.set(key, (used.get(key) ?? 0) + 1);
+    }
+  }
+  return used;
+}
+
+/** Pieces of an inventory line still free: set quantity minus pieces already built in. */
+export function remainingOf(
+  inventory: Array<{ ldraw_part: string | null; ldraw_color: number | null; quantity: number }>,
+  used: Map<string, number>,
+  part: string,
+  color: number | null
+): number | null {
+  const key = trayKey(part, color);
+  const total = inventory
+    .filter((r) => r.ldraw_part && trayKey(r.ldraw_part, r.ldraw_color) === key)
+    .reduce((n, r) => n + r.quantity, 0);
+  if (total === 0) return null; // not in the set's inventory: no limit known
+  return total - (used.get(key) ?? 0);
+}
+
 export function countPlaced(
   entry: TrayEntry,
   placedIds: string[] | undefined,

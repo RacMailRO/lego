@@ -17,7 +17,7 @@ import {
   type ExtractedConnector,
   type ExtractedConnectorKind,
 } from './connectorExtractor';
-import { fetchLDrawDatText, preloadLDrawDatBatch } from './ldrawLoader';
+import { fetchLDrawDatText, preloadLDrawDatBatch, printedVariantBase } from './ldrawLoader';
 
 interface StoredPart {
   description: string;
@@ -114,6 +114,71 @@ const SNAP_KINDS: Partial<
 
 const HALF_STEP_KINDS = new Set<ExtractedConnectorKind>(['axle_shaft', 'pin_male', 'axle_bore', 'pin_hole']);
 
+/** Stud height in studs (4 LDU): how far a stud, or a pin tip used as one, enters a receptacle. */
+const STUD_HEIGHT = 0.2;
+
+/**
+ * A Technic pin's free end has a stud's diameter, so it also takes a plate's underside (a 1x1
+ * round plate as a headlight on a pin). The tip is the segment end farther from the part's origin.
+ */
+function pinTipStud(c: ExtractedConnector): ConnectionPoint | null {
+  const h = c.length / 2;
+  const e1: Vec3 = [c.origin[0] + c.axis[0] * h, c.origin[1] + c.axis[1] * h, c.origin[2] + c.axis[2] * h];
+  const e2: Vec3 = [c.origin[0] - c.axis[0] * h, c.origin[1] - c.axis[1] * h, c.origin[2] - c.axis[2] * h];
+  const n1 = Math.hypot(...e1);
+  const n2 = Math.hypot(...e2);
+  if (Math.abs(n1 - n2) < 0.05) return null; // no free end (a pin centred on its part's origin)
+  const sign = n1 > n2 ? 1 : -1;
+  const out: Vec3 = [c.axis[0] * sign, c.axis[1] * sign, c.axis[2] * sign];
+  const tip = n1 > n2 ? e1 : e2;
+  return {
+    id: `${c.id}@tip`,
+    label: 'Vârf pin (știft)',
+    kind: 'stud',
+    defaultConnectionType: 'rigid',
+    position: [tip[0] - out[0] * STUD_HEIGHT, tip[1] - out[1] * STUD_HEIGHT, tip[2] - out[2] * STUD_HEIGHT],
+    axis: out,
+    up: perpendicular(out),
+    bidirectional: false,
+  };
+}
+
+/** Height (studs) of System parts by description prefix: plates and tiles 8 LDU, bricks 24 LDU. */
+const SYSTEM_PART_HEIGHT: Record<string, number> = { Plate: 0.4, Tile: 0.4, Brick: 1.2 };
+
+/**
+ * Stud receptacles under a System plate, tile or brick, from its LDraw description
+ * ("Plate  2 x  2", "Tile  1 x  2 Grille with Groove", "Plate  1 x  1 Round"): one per stud
+ * cell, on the bottom face, facing down. "W x L" runs L along LDraw X and W along LDraw Z.
+ * Studio frame is (x, -y, -z) of LDraw in studs, with the LDraw origin on the top face.
+ */
+export function antiStudPoints(description: string | undefined): ConnectionPoint[] {
+  const m = description?.match(/^~?(Plate|Tile|Brick)\b[^\d]*?(\d+)\s*x\s*(\d+)/);
+  if (!m) return [];
+  const height = SYSTEM_PART_HEIGHT[m[1]];
+  const w = Number(m[2]);
+  const l = Number(m[3]);
+  if (!(w >= 1 && l >= 1 && w * l <= 64)) return [];
+  const points: ConnectionPoint[] = [];
+  for (let i = 0; i < l; i++) {
+    for (let j = 0; j < w; j++) {
+      const x = i - (l - 1) / 2;
+      const z = -(j - (w - 1) / 2);
+      points.push({
+        id: `anti_stud-${i}-${j}`,
+        label: 'Locaș știft',
+        kind: 'anti_stud',
+        defaultConnectionType: 'rigid',
+        position: [x, -height, z],
+        axis: [0, -1, 0],
+        up: [1, 0, 0],
+        bidirectional: false,
+      });
+    }
+  }
+  return points;
+}
+
 function perpendicular(axis: Vec3): Vec3 {
   const ref: Vec3 = Math.abs(axis[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
   const d = ref[0] * axis[0] + ref[1] * axis[1] + ref[2] * axis[2];
@@ -129,6 +194,52 @@ function perpendicular(axis: Vec3): Vec3 {
 export function connectorsToConnectionPoints(connectors: ExtractedConnector[]): ConnectionPoint[] {
   const points: ConnectionPoint[] = [];
   for (const c of connectors) {
+    if (c.kind === 'stud') {
+      // Snap point at the stud's base (the surface a plate's underside rests on), facing out
+      const h = c.length / 2;
+      points.push({
+        id: c.id,
+        label: 'Știft',
+        kind: 'stud',
+        defaultConnectionType: 'rigid',
+        position: [c.origin[0] - c.axis[0] * h, c.origin[1] - c.axis[1] * h, c.origin[2] - c.axis[2] * h],
+        axis: c.axis,
+        up: perpendicular(c.axis),
+        bidirectional: false,
+      });
+      continue;
+    }
+    if (c.kind === 'anti_stud') {
+      points.push({
+        id: c.id,
+        label: 'Locaș știft',
+        kind: 'anti_stud',
+        defaultConnectionType: 'rigid',
+        position: c.origin,
+        axis: c.axis,
+        up: perpendicular(c.axis),
+        bidirectional: false,
+      });
+      continue;
+    }
+    if (c.kind === 'tyre' || c.kind === 'rim') {
+      // One seat at the centre: a tyre goes onto its rim from either side
+      points.push({
+        id: c.id,
+        label: c.kind === 'tyre' ? 'Anvelopă' : 'Jantă',
+        kind: c.kind,
+        defaultConnectionType: 'rigid',
+        position: c.origin,
+        axis: c.axis,
+        up: perpendicular(c.axis),
+        bidirectional: true,
+      });
+      continue;
+    }
+    if (c.kind === 'pin_male') {
+      const tip = pinTipStud(c);
+      if (tip) points.push(tip);
+    }
     const spec = SNAP_KINDS[c.kind];
     if (!spec) continue;
     const count = Math.max(1, Math.round(c.length));
@@ -191,8 +302,13 @@ export function resolveConnectionPoints(def: PartDefinition): ConnectionPoint[] 
   if (cached) return cached;
 
   const connectors = getPartConnectors(ldrawId);
-  if (connectors.length === 0) return def.connectionPoints;
-  const points = connectorsToConnectionPoints(connectors);
+  const description = getPartDescription(ldrawId);
+  // Footprint anti-studs from the geometry win; the description rule covers older connector data
+  const antiStuds = connectors.some((c) => c.kind === 'anti_stud') ? [] : antiStudPoints(description);
+  if (ldrawId.endsWith(MIRROR_SUFFIX)) for (const p of antiStuds) p.position = [-p.position[0], p.position[1], p.position[2]];
+  // Runtime extraction may still be pending: keep the definition's points until it is known
+  if (connectors.length === 0 && antiStuds.length === 0) return def.connectionPoints;
+  const points = [...connectorsToConnectionPoints(connectors), ...antiStuds];
   const resolved = points.length > 0 ? points : def.connectionPoints;
   pointsCache.set(ldrawId, resolved);
   return resolved;
@@ -245,7 +361,12 @@ export async function ensureConnectorsExtracted(ldrawIds: string[]): Promise<str
     await Promise.all(
       missingIds.map(async (id) => {
         try {
-          const result = await runtimeExtractor!.extract(`${id}.dat`);
+          let result = await runtimeExtractor!.extract(`${id}.dat`);
+          const base = printedVariantBase(id);
+          if (base && !result.description && result.connectors.length === 0) {
+            await preloadLDrawDatBatch([base]);
+            result = await runtimeExtractor!.extract(`${base}.dat`);
+          }
           runtimeParts.set(id, { description: result.description, connectors: result.connectors });
         } catch {
           runtimeParts.set(id, { description: '', connectors: [] });

@@ -6,11 +6,26 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.17.0';
+export const APP_VERSION = '0.18.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.18.0',
+    date: '2026-12-03',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Piese neoficiale LDraw, snap pentru plăci/pante/pini Type 2, reconstruire model din pașii PDF',
+    changes: [
+      'Piesele care nu au încă variantă oficială se încarcă din biblioteca neoficială LDraw (public/ldraw/unofficial) în loc de un cub; piesele imprimate lipsă folosesc piesa simplă de bază.',
+      'Snap știft–locaș pentru plăci, țigle și cărămizi: știfturile de sus și locașurile de dedesubt se potrivesc (placa 2x2, farul 1x1 rotund); vârful unui pin Technic primește și el un far.',
+      'Locașurile de dedesubt se calculează din forma piesei: pante, pante curbe (și cu decupaj), panouri, cărămizi și plăci Technic.',
+      'Pinii noi „Type 2” (61332, 42924, 39888) au puncte de snap ca pinii clasici; anvelopele se montează pe jante, iar barele intră cu capetele în locașuri.',
+      'Pistonul cu știft 4369 nu mai primește o cupă de bilă falsă; `npm run audit:snap` listează piesele din seturi fără niciun punct de snap.',
+      'PDF: pasul 11 din 30735 (cifre suprapuse în PDF) este detectat; inventarul arată câte piese mai sunt în set, iar piesele epuizate sunt gri și nu se mai pot adăuga.',
+      'PDF: butonul „Reconstruiește” reface modelul din pașii terminați salvați și leagă fiecare piesă de pasul ei din manual.',
+    ],
+  },
   {
     version: '0.17.0',
     date: '2026-12-03',
