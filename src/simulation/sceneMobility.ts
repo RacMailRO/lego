@@ -7,7 +7,7 @@ import type { PartInstance, Quat, Vec3 } from '../core/types';
 import type { ExtractedConnector } from '../ldraw/connectorExtractor';
 import { getCachedLDrawGeometry } from '../ldraw/ldrawLoader';
 import { getPartDefinition } from '../parts/library';
-import { type Mate, type MatePart, type MateWarning } from './mateDetector';
+import { MATE_TOLERANCE, type Mate, type MatePart, type MateWarning } from './mateDetector';
 import type {
   AssemblyMode,
   ChainLoop,
@@ -23,6 +23,8 @@ import { detectSceneMatesCached, findClosedLinkLoops } from './sceneMates';
 const SLENDER_MAX_WIDTH = 1.3;
 /** A part with no mate is taken to ride on the part whose centre is this close (tyre on rim). */
 const PROXIMITY_LINK_DISTANCE = 0.75;
+/** A rack carriage larger than this is assumed to have leaked into the chassis. */
+const CLOSED_CARRIAGE_MAX_PARTS = 48;
 
 /** Bounding dimensions of a part, largest first, in studs. */
 function sortedDimensions(part: PartInstance): [number, number, number] {
@@ -399,6 +401,73 @@ export function rackGuideMates(
     });
   }
   return guides;
+}
+
+/**
+ * A driving ring always rides on a splined hub (6538 / 6538b) that joins the two axle ends it
+ * covers. Some models leave that hub out (8466: two of the three rings sit straight on the axle
+ * ends): such a ring is taken to hold every axle it covers, so the shafts it joins and the clutch
+ * gears it engages when shifted still turn together.
+ */
+export function impliedRingHubMates(
+  parts: PartInstance[],
+  matePartById: Map<string, MatePart>,
+  mates: Mate[]
+): Mate[] {
+  // A ring already on a real hub (a clutch_female part that is not itself a clutch gear) needs none
+  const isHub = (id: string) => {
+    const conns = matePartById.get(id)?.connectors ?? [];
+    return conns.some((c) => c.kind === 'clutch_female') && !conns.some((c) => c.kind === 'gear');
+  };
+  const hubbed = new Set<string>();
+  for (const m of mates) {
+    if (isHub(m.partAId)) hubbed.add(m.partBId);
+    if (isHub(m.partBId)) hubbed.add(m.partAId);
+  }
+  const world = (mp: MatePart, c: ExtractedConnector) => {
+    const q = new THREE.Quaternion(...mp.quaternion);
+    return {
+      o: new THREE.Vector3(...c.origin).applyQuaternion(q).add(new THREE.Vector3(...mp.position)),
+      a: new THREE.Vector3(...c.axis).applyQuaternion(q).normalize(),
+    };
+  };
+  const hubs: Mate[] = [];
+  for (const ring of parts) {
+    if (hubbed.has(ring.id)) continue;
+    const rmp = matePartById.get(ring.id);
+    const ringConn = rmp?.connectors.find((c) => c.kind === 'clutch_male');
+    if (!rmp || !ringConn) continue;
+    const { o: ro, a: ra } = world(rmp, ringConn);
+    const half = ringConn.length / 2;
+    for (const p of parts) {
+      if (p.id === ring.id) continue;
+      const mp = matePartById.get(p.id);
+      for (const c of mp?.connectors ?? []) {
+        if (c.kind !== 'axle_shaft') continue;
+        const { o, a } = world(mp!, c);
+        if (Math.abs(a.dot(ra)) < MATE_TOLERANCE.parallelCos) continue;
+        const d = o.clone().sub(ro);
+        const t = d.dot(ra);
+        if (d.addScaledVector(ra, -t).length() > MATE_TOLERANCE.axisDistance) continue;
+        const lo = Math.max(t - c.length / 2, -half);
+        const hi = Math.min(t + c.length / 2, half);
+        if (hi - lo < MATE_TOLERANCE.minOverlap) continue;
+        const point = ro.clone().addScaledVector(ra, (lo + hi) / 2);
+        hubs.push({
+          id: `ring-hub-${hubs.length}`,
+          joint: 'prismatic',
+          partAId: p.id,
+          connectorAId: c.id,
+          partBId: ring.id,
+          connectorBId: ringConn.id,
+          point: [point.x, point.y, point.z],
+          axis: [ra.x, ra.y, ra.z],
+          overlap: hi - lo,
+        });
+      }
+    }
+  }
+  return hubs;
 }
 
 /**
@@ -1038,6 +1107,7 @@ export function analyzeSceneMobility(
       : m
   );
   mates.push(...rackGuideMates(parts, matePartById, mates));
+  mates.push(...impliedRingHubMates(parts, matePartById, mates));
   // Allow linear guide rails on rack carriages to slide freely along the rack tangent
   const rackTangents: Vec3[] = [];
   const rackSeeds = new Set<string>();
@@ -1073,7 +1143,21 @@ export function analyzeSceneMobility(
         (adj.get(m.partBId) ?? (adj.set(m.partBId, []), adj.get(m.partBId)!)).push(m.partAId);
       }
     }
-    const queue = [...rackSeeds];
+    // A carriage that closes off by itself (bounded only by slides along the rack, gears and ball
+    // joints) is taken whole, however deep its guide axle sits (8466: rack -> pins -> beams ->
+    // guide axle in a round hole). If the search leaks into the chassis, fall back to the
+    // near neighbourhood of the rack.
+    const closedCarriage = new Set<string>(rackSeeds);
+    const fullQueue = [...rackSeeds];
+    while (fullQueue.length > 0 && closedCarriage.size <= CLOSED_CARRIAGE_MAX_PARTS) {
+      for (const nxt of adj.get(fullQueue.shift()!) ?? []) {
+        if (closedCarriage.has(nxt)) continue;
+        closedCarriage.add(nxt);
+        fullQueue.push(nxt);
+      }
+    }
+    const queue = closedCarriage.size <= CLOSED_CARRIAGE_MAX_PARTS ? [] : [...rackSeeds];
+    if (queue.length === 0) for (const id of closedCarriage) carriage.add(id);
     while (queue.length > 0 && carriage.size < 12) {
       const cur = queue.shift()!;
       const curDepth = depthByPart.get(cur) ?? 0;

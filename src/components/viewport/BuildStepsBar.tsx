@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -14,6 +14,36 @@ import {
 } from 'lucide-react';
 import { getPartDefinition } from '../../parts/library';
 import { useStudioStore } from '../../store/useStudioStore';
+import { computeBuildSteps, stepIndexForCount, submodelLabel, type BuildStepRange } from '../../core/buildSteps';
+import type { PartInstance } from '../../core/types';
+
+/** Part count shown after moving one unit forward (a whole instruction step, or one part). */
+function nextCount(cur: number, total: number, steps: BuildStepRange[] | null): number {
+  if (!steps) return Math.min(total, cur + 1);
+  const next = steps.find((st) => st.end > cur);
+  return next ? next.end : total;
+}
+
+/** Part count shown after moving one unit back. */
+function prevCount(cur: number, steps: BuildStepRange[] | null): number {
+  if (!steps) return Math.max(0, cur - 1);
+  for (let i = steps.length - 1; i >= 0; i--) if (steps[i].end < cur) return steps[i].end;
+  return 0;
+}
+
+/** Parts of one step grouped by kind and colour, for a manual-style parts callout. */
+function stepCallout(parts: PartInstance[]): Array<{ key: string; name: string; color: string; count: number }> {
+  const byKey = new Map<string, { key: string; name: string; color: string; count: number }>();
+  for (const p of parts) {
+    const key = `${p.partId}|${p.color}`;
+    const entry = byKey.get(key);
+    if (entry) entry.count++;
+    else byKey.set(key, { key, name: getPartDefinition(p.partId)?.name ?? p.name, color: p.color, count: 1 });
+  }
+  return Array.from(byKey.values()).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+const CALLOUT_MAX = 14;
 
 export const BuildStepsBar: React.FC = () => {
   const buildStepsOpen = useStudioStore((s) => s.buildStepsOpen);
@@ -24,16 +54,34 @@ export const BuildStepsBar: React.FC = () => {
   const past = useStudioStore((s) => s.past);
   const future = useStudioStore((s) => s.future);
   const selectPart = useStudioStore((s) => s.selectPart);
+  const setSelectedIds = useStudioStore((s) => s.setSelectedIds);
   const jumpToHistoryIndex = useStudioStore((s) => s.jumpToHistoryIndex);
   const truncatePartsToStep = useStudioStore((s) => s.truncatePartsToStep);
 
   const [mode, setMode] = useState<'steps' | 'history'>('steps');
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<1 | 2 | 4>(1);
+  /** Page through whole instruction steps (imported LDraw models) or one part at a time */
+  const [unit, setUnit] = useState<'step' | 'part'>('step');
 
   const totalParts = parts.length;
   const currentStep =
     buildStepLimit === null ? totalParts : Math.max(0, Math.min(buildStepLimit, totalParts));
+
+  const allSteps = useMemo(() => computeBuildSteps(parts), [parts]);
+  // Instruction steps exist when some step groups several parts
+  const hasSteps = allSteps.length > 0 && allSteps.length < totalParts;
+  const steps = hasSteps && unit === 'step' ? allSteps : null;
+  const stepIdx = steps ? stepIndexForCount(steps, currentStep) : -1;
+  const unitPos = steps ? stepIdx + 1 : currentStep;
+  const unitMax = steps ? steps.length : totalParts;
+  const countForUnit = (u: number) => (steps ? (u <= 0 ? 0 : steps[Math.min(u, steps.length) - 1].end) : u);
+  const stepRange = steps && stepIdx >= 0 ? steps[stepIdx] : null;
+  const stepParts = useMemo(
+    () => (stepRange ? parts.slice(stepRange.start, Math.min(stepRange.end, currentStep)) : []),
+    [parts, stepRange, currentStep]
+  );
+  const callout = useMemo(() => stepCallout(stepParts), [stepParts]);
 
   useEffect(() => {
     if (!buildStepsOpen || mode !== 'steps' || !playing) return;
@@ -46,10 +94,10 @@ export const BuildStepsBar: React.FC = () => {
         setPlaying(false);
         return;
       }
-      s.setBuildStepLimit(cur + 1);
-    }, intervalMs);
+      s.setBuildStepLimit(nextCount(cur, max, steps));
+    }, steps ? intervalMs * 3 : intervalMs);
     return () => window.clearInterval(id);
-  }, [buildStepsOpen, mode, playing, speed]);
+  }, [buildStepsOpen, mode, playing, speed, steps]);
 
   if (!buildStepsOpen) return null;
 
@@ -127,7 +175,7 @@ export const BuildStepsBar: React.FC = () => {
               type="button"
               onClick={() => {
                 setPlaying(false);
-                setBuildStepLimit(Math.max(0, currentStep - 1));
+                setBuildStepLimit(prevCount(currentStep, steps));
               }}
               className="p-2 sm:p-1.5 rounded bg-[#1e2228] hover:bg-neutral-700 text-neutral-300 transition"
               title="Pasul anterior"
@@ -151,7 +199,7 @@ export const BuildStepsBar: React.FC = () => {
               type="button"
               onClick={() => {
                 setPlaying(false);
-                setBuildStepLimit(Math.min(totalParts, currentStep + 1));
+                setBuildStepLimit(nextCount(currentStep, totalParts, steps));
               }}
               className="p-2 sm:p-1.5 rounded bg-[#1e2228] hover:bg-neutral-700 text-neutral-300 transition"
               title="Pasul următor"
@@ -173,11 +221,11 @@ export const BuildStepsBar: React.FC = () => {
             <input
               type="range"
               min={0}
-              max={totalParts}
-              value={currentStep}
+              max={unitMax}
+              value={unitPos}
               onChange={(e) => {
                 setPlaying(false);
-                setBuildStepLimit(Number(e.target.value));
+                setBuildStepLimit(countForUnit(Number(e.target.value)));
               }}
               className="order-first w-full sm:order-none sm:w-auto sm:flex-1 accent-blue-500 sm:mx-1.5 cursor-pointer"
             />
@@ -191,14 +239,38 @@ export const BuildStepsBar: React.FC = () => {
               {speed}×
             </button>
 
+            {hasSteps && (
+              <button
+                type="button"
+                onClick={() => setUnit((u) => (u === 'step' ? 'part' : 'step'))}
+                className="px-2 py-1.5 sm:px-1.5 sm:py-1 rounded bg-[#1e2228] hover:bg-neutral-700 text-[11px] text-neutral-300"
+                title={
+                  unit === 'step'
+                    ? 'Avansează câte o piesă'
+                    : 'Avansează câte un pas din instrucțiuni (ca în manual)'
+                }
+              >
+                {unit === 'step' ? 'Pași' : 'Piese'}
+              </button>
+            )}
+
             <span className="ml-auto sm:ml-0 font-mono text-[11px] text-neutral-300 min-w-[60px] text-right">
-              {currentStep} / {totalParts}
+              {unitPos} / {unitMax}
+              {steps && <span className="text-neutral-500"> · {currentStep}p</span>}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-neutral-800/80 text-[11px]">
             <div className="flex items-center gap-2 min-w-0">
-              {currentPart ? (
+              {stepRange ? (
+                <>
+                  <span className="text-neutral-400 shrink-0">Pas {stepIdx + 1}:</span>
+                  <span className="text-neutral-100 font-medium truncate">
+                    {submodelLabel(stepRange.submodel) || 'model principal'}
+                  </span>
+                  <span className="text-neutral-500 shrink-0">· {stepParts.length} piese</span>
+                </>
+              ) : currentPart ? (
                 <>
                   <span
                     className="w-3 h-3 rounded-sm border border-white/20 shrink-0"
@@ -218,9 +290,11 @@ export const BuildStepsBar: React.FC = () => {
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => selectPart(currentPart.id, false, true)}
+                  onClick={() =>
+                    stepRange ? setSelectedIds(stepParts.map((p) => p.id)) : selectPart(currentPart.id, false, true)
+                  }
                   className="px-2 py-1 rounded bg-[#1e2228] hover:bg-neutral-700 text-neutral-200 flex items-center gap-1 transition"
-                  title="Selectează piesa din acest pas"
+                  title={stepRange ? 'Selectează piesele din acest pas' : 'Selectează piesa din acest pas'}
                 >
                   <Crosshair className="w-3 h-3 text-blue-400" />
                   Selectează
@@ -247,6 +321,25 @@ export const BuildStepsBar: React.FC = () => {
               </div>
             )}
           </div>
+
+          {callout.length > 0 && (
+            <div className="flex flex-wrap gap-1 max-h-[4.5rem] overflow-y-auto text-[10.5px]">
+              {callout.slice(0, CALLOUT_MAX).map((c) => (
+                <span
+                  key={c.key}
+                  className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#1e2228] border border-neutral-700/60 max-w-[13rem]"
+                  title={c.name}
+                >
+                  <span className="w-2.5 h-2.5 rounded-sm border border-white/20 shrink-0" style={{ backgroundColor: c.color }} />
+                  <span className="font-mono text-neutral-300 shrink-0">{c.count}×</span>
+                  <span className="text-neutral-200 truncate">{c.name}</span>
+                </span>
+              ))}
+              {callout.length > CALLOUT_MAX && (
+                <span className="px-1.5 py-0.5 text-neutral-500">+{callout.length - CALLOUT_MAX} tipuri</span>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-2">

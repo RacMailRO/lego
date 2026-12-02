@@ -406,6 +406,8 @@ export async function importMPDToProject(
       pos,
       quat,
       ...(partScale ? { scale: partScale } : {}),
+      step: pl.step,
+      submodel: pl.submodel,
     };
   });
 
@@ -465,7 +467,15 @@ export const FLEX_MAX_MEAN_OFFSET = 0.6;
  * used by both browser importMPDToProject and Node test importMPDNode.
  */
 export async function finalizeMPDPlacements(
-  placements: Array<{ ldrawId: string; colorCode: string; pos: THREE.Vector3; quat: THREE.Quaternion; scale?: Vec3 }>,
+  placements: Array<{
+    ldrawId: string;
+    colorCode: string;
+    pos: THREE.Vector3;
+    quat: THREE.Quaternion;
+    scale?: Vec3;
+    step?: number;
+    submodel?: string;
+  }>,
   name: string,
   colorMap?: Map<string, { hex: string; opacity: number }>,
   onProgress?: (loaded: number, total: number, stage?: string) => void,
@@ -492,6 +502,8 @@ export async function finalizeMPDPlacements(
       opacity: colorInfo.opacity < 1.0 ? colorInfo.opacity : undefined,
       groupId: null,
       lockedAxes: { x: false, y: false, z: false },
+      ...(pl.step !== undefined ? { buildStep: pl.step } : {}),
+      ...(pl.submodel ? { submodel: pl.submodel } : {}),
     };
     partInstances.push(instance);
 

@@ -6,11 +6,24 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.16.0';
+export const APP_VERSION = '0.17.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.17.0',
+    date: '2026-12-03',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Mecanismele lui 8466 complete, fără săritură la antrenare, pași de construcție ca în manual',
+    changes: [
+      '8466 4x4 Off Roader: diferențialele vechi (6573) au sateliții, iar toate cele 4 roți sunt antrenate prin fuzete și cupele CV.',
+      'Direcția lui 8466 merge de la volan prin cele două cardane, pinioane și cremalieră până la fuzetele din față; un cardan ușor dezaxat în model nu mai blochează lanțul.',
+      'Cele 3 selectoare ale cutiei de viteze din 8466 sunt detectate (butucii lipsă din model se deduc din ax): în neutru motorul se învârte liber, cu treapta cuplată antrenează roțile.',
+      'La antrenarea roților modelul nu mai „topăie” pe sol: contactul cu solul se calculează din punctul cel mai de jos real al piesei, nu din cutia ei rotită.',
+      'Bara „Pași construcție” avansează pe pași întregi (marcaje STEP sau subansamble din fișierul LDraw), cu numele subansamblului și lista pieselor adăugate în pas; butonul „Pași / Piese” comută la avans câte o piesă.',
+    ],
+  },
   {
     version: '0.16.0',
     date: '2026-12-01',

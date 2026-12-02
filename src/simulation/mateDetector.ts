@@ -88,6 +88,8 @@ export interface WorldConnector {
   o: V3;
   a: V3;
   up?: V3;
+  /** World shaft axis of a `looseFit` fork. */
+  shaft?: V3;
 }
 
 /** Tolerances in studs / radians; LEGO play and LDraw placement errors are well inside them. */
@@ -100,6 +102,10 @@ export const MATE_TOLERANCE = {
   minOverlap: 0.2,
   /** Maximum distance between a ball centre and its socket centre. */
   ballDistance: 0.15,
+  /** cos(20 deg): axis angle accepted when either connector is a `looseFit` fork. */
+  looseFitCos: 0.9397,
+  /** Axis-line distance accepted when either connector is a `looseFit` fork. */
+  looseFitAxisDistance: 0.3,
   /** Gear centre-distance error accepted as meshing. */
   gearDistance: 0.08,
   /** Gear centre-distance error reported as "almost meshing". */
@@ -142,6 +148,7 @@ export function toWorldConnectors(part: MatePart): WorldConnector[] {
     o: add(rotateByQuaternion(part.quaternion, c.origin), part.position),
     a: normalize(rotateByQuaternion(part.quaternion, c.axis)),
     ...(c.up ? { up: normalize(rotateByQuaternion(part.quaternion, c.up)) } : {}),
+    ...(c.shaftAxis ? { shaft: normalize(rotateByQuaternion(part.quaternion, c.shaftAxis)) } : {}),
   }));
 }
 
@@ -193,10 +200,14 @@ export function matchConnectors(male: WorldConnector, female: WorldConnector): C
     };
   }
 
-  if (Math.abs(dot(male.a, female.a)) < MATE_TOLERANCE.parallelCos) return null;
+  const loose = Boolean(male.connector.looseFit || female.connector.looseFit);
+  const minCos = loose ? MATE_TOLERANCE.looseFitCos : MATE_TOLERANCE.parallelCos;
+  if (Math.abs(dot(male.a, female.a)) < minCos) return null;
   const w = sub(male.o, female.o);
   const t = dot(w, female.a);
-  if (len(sub(w, scl(female.a, t))) > MATE_TOLERANCE.axisDistance) return null;
+  const maxAxisDistance = loose ? MATE_TOLERANCE.looseFitAxisDistance : MATE_TOLERANCE.axisDistance;
+  const axisDistance = len(sub(w, scl(female.a, t)));
+  if (axisDistance > maxAxisDistance) return null;
 
   const halfM = male.connector.length / 2;
   const halfF = female.connector.length / 2;
@@ -204,6 +215,16 @@ export function matchConnectors(male: WorldConnector, female: WorldConnector): C
   const hi = Math.min(t + halfM, halfF);
   const overlap = hi - lo;
   if (overlap < MATE_TOLERANCE.minOverlap) return null;
+
+  // A fork that only roughly holds its cross: an exact revolute would over-constrain the
+  // shaft / cross / shaft loop and lock it. Keep the cross on the fork's shaft axis and pass
+  // the shaft's spin across it (homokinetic row), leaving the small tilt free.
+  const fork = female.connector.looseFit ? female : male.connector.looseFit ? male : null;
+  const inexact =
+    Math.abs(dot(male.a, female.a)) < MATE_TOLERANCE.parallelCos || axisDistance > MATE_TOLERANCE.axisDistance;
+  if (fork?.shaft && inexact) {
+    return { joint: 'spherical', point: fork.o, axis: fork.a, overlap, cv: true, cvAxisA: fork.shaft, cvAxisB: fork.shaft };
+  }
 
   // Project onto the male shaft/pin axis so every hole on the same straight shaft is strictly collinear.
   const pointOnFemale = add(female.o, scl(female.a, (lo + hi) / 2));

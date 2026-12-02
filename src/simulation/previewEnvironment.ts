@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { PartInstance, Quat, Vec3 } from '../core/types';
 import { getPartDefinition } from '../parts/library';
-import { getPartWorldBounds } from '../parts/partBounds';
+import { getPartWorldBounds, getPartWorldMinY } from '../parts/partBounds';
 import type { ChainLoop, MechanismAnalysis } from './mechanismGraph';
 import type { RemoteControlLayout } from './remoteControl';
 
@@ -274,6 +274,27 @@ export function inferForwardSignAlongAxis(
 }
 
 /**
+ * Height of the model's lowest point, from the mesh vertices of the parts near the bottom
+ * (a rotated part's bounding box reaches lower than the part itself). 0 for an empty model.
+ */
+export function computeModelFloorY(parts: PartInstance[]): number {
+  let boxMin = Infinity;
+  const boxes = parts.map((p) => {
+    const y = getPartWorldBounds(p, getPartDefinition(p.partId)).min.y;
+    if (y < boxMin) boxMin = y;
+    return y;
+  });
+  let minY = Infinity;
+  parts.forEach((p, i) => {
+    // The exact bottom is never below the box bottom, so far-up parts cannot be the lowest
+    if (boxes[i] >= minY) return;
+    const y = getPartWorldMinY(p, getPartDefinition(p.partId));
+    if (y < minY) minY = y;
+  });
+  return Number.isFinite(minY) ? minY : Number.isFinite(boxMin) ? boxMin : 0;
+}
+
+/**
  * Infers ground-contact footprint, heading axis, track width / wheelbase, and locomotion channels
  * purely from part bounds, detected tread chain loops, and mechanism topology.
  */
@@ -284,13 +305,8 @@ export function computeVehicleFootprint(
 ): VehicleFootprint | null {
   if (parts.length === 0) return null;
 
-  let minY = Infinity;
-  const boundsList = parts.map((p) => {
-    const b = getPartWorldBounds(p, getPartDefinition(p.partId));
-    if (b.min.y < minY) minY = b.min.y;
-    return { p, b };
-  });
-  const baseY = Number.isFinite(minY) ? minY : 0;
+  const boundsList = parts.map((p) => ({ p, b: getPartWorldBounds(p, getPartDefinition(p.partId)) }));
+  const baseY = computeModelFloorY(parts);
 
   // Prefer ground-touching / undercarriage parts so wide elevated booms don't skew contact points
   const groundParts = boundsList.filter(({ b }) => b.min.y <= baseY + 3.2);
@@ -660,12 +676,13 @@ const SETTLE_BAND = 3;
  * (the lower supporting plane right below its centre of mass, through three contact points such
  * as the wheels), then the pitch / roll / height that lay that plane on the floor at `baseY`.
  *
- * Contact points are the bottom centres of each part's world bounds, which is exact for wheels.
+ * Contact points sit under the centre of each part's world bounds, at the height of its lowest mesh vertex
+ * (a rotated bounding box would dip as a tyre spins and make the model hop).
  * When the centre of mass lies outside every support triangle the model only lifts, without tilting.
  */
 export function computeGroundSettle(parts: PartInstance[], footprint: VehicleFootprint): GroundSettle {
   if (parts.length === 0) return { ...ZERO_GROUND_SETTLE };
-  const bottoms: Array<{ x: number; y: number; z: number }> = [];
+  const bottoms: Array<{ x: number; y: number; z: number; part: PartInstance }> = [];
   let mass = 0;
   let comX = 0;
   let comZ = 0;
@@ -678,13 +695,15 @@ export function computeGroundSettle(parts: PartInstance[], footprint: VehicleFoo
     mass += w;
     comX += cx * w;
     comZ += cz * w;
-    bottoms.push({ x: cx, y: b.min.y, z: cz });
-    if (b.min.y < minY) minY = b.min.y;
+    // Exact lowest point: a spinning tyre's rotated bounding box would dip and make the model hop
+    const bottom = b.min.y <= minY + SETTLE_BAND + 2 ? getPartWorldMinY(p, getPartDefinition(p.partId)) : b.min.y;
+    bottoms.push({ x: cx, y: bottom, z: cz, part: p });
+    if (bottom < minY) minY = bottom;
   }
   comX /= mass;
   comZ /= mass;
 
-  const cells = new Map<string, { x: number; y: number; z: number }>();
+  const cells = new Map<string, (typeof bottoms)[number]>();
   for (const pt of bottoms) {
     if (pt.y > minY + SETTLE_BAND) continue;
     const key = `${Math.floor(pt.x / SETTLE_CELL)},${Math.floor(pt.z / SETTLE_CELL)}`;
@@ -753,9 +772,16 @@ export function computeGroundSettle(parts: PartInstance[], footprint: VehicleFoo
   const offset = new THREE.Vector3(...tf.position);
   let lowest = Infinity;
   const v = new THREE.Vector3();
+  const pq = new THREE.Quaternion();
   for (const pt of pts) {
-    v.set(pt.x, pt.y, pt.z).applyQuaternion(q).add(offset);
-    if (v.y < lowest) lowest = v.y;
+    // Exact lowest vertex of the tilted part (its lowest point shifts as the model tilts)
+    v.set(...pt.part.position).applyQuaternion(q).add(offset);
+    pq.set(...pt.part.quaternion).premultiply(q);
+    const y = getPartWorldMinY(
+      { position: [v.x, v.y, v.z], quaternion: [pq.x, pq.y, pq.z, pq.w], scale: pt.part.scale },
+      getPartDefinition(pt.part.partId)
+    );
+    if (y < lowest) lowest = y;
   }
   const dy = Number.isFinite(lowest) ? footprint.baseY - lowest : 0;
   return { dy, pitch, roll };

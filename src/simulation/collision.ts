@@ -713,6 +713,29 @@ function addTopologyClearancePairs(
     }
   }
 
+  // 1b'. The socket a steering knuckle's kingpin ball sits in also clears the hub turning in that
+  //      knuckle right beside the ball (8466: suspension arm cup vs the wheel spindle in 32495).
+  for (const ballMate of mates) {
+    if (ballMate.joint !== 'spherical' || !ballMate.point) continue;
+    for (const host of mates) {
+      if (host === ballMate || !host.point) continue;
+      if (host.joint !== 'revolute' && host.joint !== 'cylindrical') continue;
+      const inner =
+        host.partAId === ballMate.partAId
+          ? host.partBId
+          : host.partBId === ballMate.partAId
+          ? host.partAId
+          : null;
+      if (!inner || inner === ballMate.partBId) continue;
+      const d = Math.hypot(
+        host.point[0] - ballMate.point[0],
+        host.point[1] - ballMate.point[1],
+        host.point[2] - ballMate.point[2]
+      );
+      if (d < 1.6) matedPairs.add(pairKey(ballMate.partBId, inner));
+    }
+  }
+
   // 1c. Differential cage clearance: side bevel gears (L, R) meshing with a spider gear S
   //     mounted inside a differential housing H sit inside H's hollow cage OBB.
   for (const rev of mates) {

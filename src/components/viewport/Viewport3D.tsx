@@ -47,7 +47,7 @@ import {
   registerVehicleGroup,
   resetLiveVehicleTransform,
 } from '../../simulation/livePreviewBridge';
-import { ATMOSPHERE_PRESETS } from '../../simulation/previewEnvironment';
+import { ATMOSPHERE_PRESETS, computeModelFloorY } from '../../simulation/previewEnvironment';
 
 let activeViewportCamera: THREE.Camera | null = null;
 export function getViewportCamera(): THREE.Camera | null {
@@ -343,13 +343,7 @@ export const Viewport3D: React.FC = () => {
 
   const groundY = useMemo(() => {
     const source = editorMode === 'preview' && previewRestParts ? previewRestParts : parts;
-    if (source.length === 0) return 0;
-    let minY = Infinity;
-    for (const p of source) {
-      const bottom = getPartWorldBounds(p, getPartDefinition(p.partId)).min.y;
-      if (bottom < minY) minY = bottom;
-    }
-    return Number.isFinite(minY) ? minY : 0;
+    return computeModelFloorY(source);
   }, [parts, editorMode, previewRestParts]);
 
   return (

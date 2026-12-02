@@ -61,6 +61,14 @@ export interface ExtractedConnector {
   cv?: boolean;
   /** Lead-screw linear advance in studs per radian (for `lead_screw`). */
   leadPitch?: number;
+  /**
+   * Open fork (universal-joint ears): the cross is held by the fork, not centred by a bore, so
+   * hand-built models often leave it a few degrees / a fraction of a stud off. Mates accept it
+   * within MATE_TOLERANCE.looseFitCos / looseFitAxisDistance.
+   */
+  looseFit?: boolean;
+  /** `looseFit` forks: the fork's own shaft axis, along which it drives the cross. */
+  shaftAxis?: Vec3T;
   /** When true on `slider_bore`, enforces physical retraction/extension limits from slider & bore extents. */
   boundedStroke?: boolean;
   source: 'primitive' | 'geometry' | 'description' | 'override';

@@ -321,6 +321,8 @@ export async function importMPDNode(
     pos: THREE.Vector3;
     quat: THREE.Quaternion;
     scale?: [number, number, number];
+    step?: number;
+    submodel?: string;
   }> = [];
 
   for (const pl of placements) {
@@ -348,6 +350,8 @@ export async function importMPDNode(
       pos,
       quat,
       ...(partScale ? { scale: partScale } : {}),
+      step: pl.step,
+      submodel: pl.submodel,
     });
   }
 

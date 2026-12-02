@@ -1,4 +1,42 @@
 {
+  "6542a": {
+    "note": "Technic Gear 16 Tooth with Clutch (old type): same dog clutch as 6542b, engaged by driving ring 6539 when shifted +-0.5M.",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0.9 }
+    ]
+  },
+  "6538a": {
+    "note": "Technic Axle Joiner 2L (old type): like 6538b its outside carries driving ring 6539.",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 1.8 }
+    ]
+  },
+  "2738": {
+    "note": "Technic Suspension Arm 2 x 6.5 Type 1: the cup at the arm tip (LDraw z -60) takes a 32495 knuckle ball (radius 8 LDU).",
+    "add": [
+      { "kind": "ball_socket", "origin": [0, 0, 3], "axis": [0, 1, 0], "length": 0, "radius": 0.4 }
+    ]
+  },
+  "32495": {
+    "note": "Technic Wheel Spindle Steering Arm (knuckle): the wheel spindle 32496 turns in its central bore along local Z (LDraw z 0..-26).",
+    "add": [
+      { "kind": "pin_hole", "origin": [0, 0, 0.8], "axis": [0, 0, 1], "length": 1.0 }
+    ]
+  },
+  "32496": {
+    "note": "Technic Wheel Spindle (hub): its shaft turns in the 32495 knuckle bore, and the cup at the origin takes the CV ball of axle driver 32494.",
+    "add": [
+      { "kind": "pin_male", "origin": [0, 0, 0.8], "axis": [0, 0, 1], "length": 1.0, "friction": false },
+      { "kind": "ball_socket", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0, "radius": 0.3, "cv": true }
+    ]
+  },
+  "6573": {
+    "note": "Technic Differential with Gear 16 Tooth and 24 Tooth (old type): the 12T bevel planets turn on molded pins at +-0.75 across the axis (local Y); the side shafts run through the end holes on local Z.",
+    "add": [
+      { "kind": "pin_male", "origin": [0, -0.75, 0], "axis": [0, 1, 0], "length": 0.5, "friction": false },
+      { "kind": "pin_male", "origin": [0, 0.75, 0], "axis": [0, -1, 0], "length": 0.5, "friction": false }
+    ]
+  },
   "42924": {
     "note": "Technic Pin Long with Friction Type 2 (same 3L pin geometry as 6558 along local X).",
     "add": [
@@ -69,7 +107,7 @@
   "62520": {
     "note": "Universal Joint 3L End: the fork ears hold the centre cross on an axis through the part origin, perpendicular to the axle bore. Modelled with raw polygons, so not extracted.",
     "add": [
-      { "kind": "pin_hole", "origin": [0, 0, 0], "axis": [1, 0, 0], "length": 0.9 }
+      { "kind": "pin_hole", "origin": [0, 0, 0], "axis": [1, 0, 0], "length": 0.9, "looseFit": true, "shaftAxis": [0, 0, 1] }
     ]
   },
   "62519": {
@@ -84,7 +122,7 @@
   "3712": {
     "note": "Universal Joint 4L End with Bush End: fork ear pin holes sit at z = +1.5 studs in Studio frame along X axis.",
     "add": [
-      { "kind": "pin_hole", "origin": [0, 0, 1.5], "axis": [1, 0, 0], "length": 0.9 }
+      { "kind": "pin_hole", "origin": [0, 0, 1.5], "axis": [1, 0, 0], "length": 0.9, "looseFit": true, "shaftAxis": [0, 0, 1] }
     ]
   },
   "3326": {

@@ -72,3 +72,58 @@ export function getPartWorldBounds(
     max: new THREE.Vector3(worldCenter.x + worldHx, worldCenter.y + worldHy, worldCenter.z + worldHz),
   };
 }
+
+/** Unique vertex positions per geometry, for exact support queries (cached; geometries are immutable). */
+const _uniqueVerts = new WeakMap<THREE.BufferGeometry, Float32Array>();
+
+function uniqueVertices(geom: THREE.BufferGeometry): Float32Array | null {
+  const cached = _uniqueVerts.get(geom);
+  if (cached) return cached;
+  const attr = geom.getAttribute('position');
+  if (!attr || attr.count === 0) return null;
+  const seen = new Set<string>();
+  const out: number[] = [];
+  for (let i = 0; i < attr.count; i++) {
+    const x = attr.getX(i);
+    const y = attr.getY(i);
+    const z = attr.getZ(i);
+    const key = `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(x, y, z);
+  }
+  const arr = new Float32Array(out);
+  _uniqueVerts.set(geom, arr);
+  return arr;
+}
+
+/**
+ * Exact world height of a part's lowest point, from its mesh vertices. Unlike the rotated
+ * bounding box (`getPartWorldBounds().min.y`) it does not dip when a round part such as a tyre
+ * spins about its axle. Falls back to the bounding box when no geometry is cached.
+ */
+export function getPartWorldMinY(
+  part: Pick<PartInstance, 'position' | 'quaternion' | 'scale'>,
+  def: PartDefinition | undefined
+): number {
+  const geom =
+    def?.geometrySpec.kind === 'ldraw' ? getCachedLDrawGeometry(def.geometrySpec.ldrawId) : undefined;
+  const verts = geom ? uniqueVertices(geom) : null;
+  if (!verts) return getPartWorldBounds(part, def).min.y;
+  _quat.set(part.quaternion[0], part.quaternion[1], part.quaternion[2], part.quaternion[3]);
+  _mat.makeRotationFromQuaternion(_quat);
+  const e = _mat.elements;
+  // World y of a local vertex v is row 1 of R times (scale * v)
+  const sx = part.scale ? part.scale[0] : 1;
+  const sy = part.scale ? part.scale[1] : 1;
+  const sz = part.scale ? part.scale[2] : 1;
+  const ax = e[1] * sx;
+  const ay = e[5] * sy;
+  const az = e[9] * sz;
+  let min = Infinity;
+  for (let i = 0; i < verts.length; i += 3) {
+    const y = ax * verts[i] + ay * verts[i + 1] + az * verts[i + 2];
+    if (y < min) min = y;
+  }
+  return min + part.position[1];
+}

@@ -115,6 +115,13 @@ export interface PartInstance {
    * to the path frame there. Lets the part follow when the path's control points are edited.
    */
   flexParam?: { t: number; local: number[] };
+  /**
+   * Instruction step from an imported LDraw model (`0 STEP` lines; a submodel's start and end
+   * also close a step) and the submodel the part line belongs to. Parts keep instruction order,
+   * so the build-steps bar can page through whole steps like a printed manual.
+   */
+  buildStep?: number;
+  submodel?: string;
 }
 
 /** Control point of a flexible element's path (scene coordinates, studs). */

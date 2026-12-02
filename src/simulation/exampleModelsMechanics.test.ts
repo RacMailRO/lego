@@ -8,9 +8,10 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { importMPDNode, preloadNodeProjectGeometries } from '../ldraw/nodeLDrawLoader';
 import { getPartDefinition } from '../parts/library';
-import { getPartWorldBounds } from '../parts/partBounds';
+import { getPartWorldBounds, getPartWorldMinY } from '../parts/partBounds';
 import type { PartInstance } from '../core/types';
 import { analyzeMechanisms } from './mechanismGraph';
+import { applyGearboxSelectorStates } from './sceneMobility';
 import { composePreviewPosesWithMeta, getAssemblyModes } from './kinematicSolver';
 import { toWorldConnectors } from './mateDetector';
 import { getPartLocalConnectors } from './sceneMates';
@@ -137,7 +138,7 @@ describe('Library model mechanics', () => {
       for (const angle of [-0.4, 0.1]) {
         const res = composePreviewPosesWithMeta(analysis, rest, { [mode.id]: angle });
         const posed = posedParts(parts, res.updates);
-        const bottomOf = (p: PartInstance) => getPartWorldBounds(p, getPartDefinition(p.partId)).min.y;
+        const bottomOf = (p: PartInstance) => getPartWorldMinY(p, getPartDefinition(p.partId));
         // Without settling, a tyre is pushed below the floor or lifted off it
         const unsettledTyreGap = Math.min(...posed.filter((p) => tyres.some((t) => t.id === p.id)).map(bottomOf)) - footprint.baseY;
 
@@ -146,8 +147,9 @@ describe('Library model mechanics', () => {
         const q = new THREE.Quaternion(...tf.quaternion);
         const o = new THREE.Vector3(...tf.position);
         const contactHeight = (p: PartInstance) => {
-          const b = getPartWorldBounds(p, getPartDefinition(p.partId));
-          return new THREE.Vector3((b.min.x + b.max.x) / 2, b.min.y, (b.min.z + b.max.z) / 2).applyQuaternion(q).add(o).y - footprint.baseY;
+          const position = new THREE.Vector3(...p.position).applyQuaternion(q).add(o).toArray() as PartInstance['position'];
+          const quaternion = q.clone().multiply(new THREE.Quaternion(...p.quaternion)).toArray() as PartInstance['quaternion'];
+          return getPartWorldMinY({ ...p, position, quaternion }, getPartDefinition(p.partId)) - footprint.baseY;
         };
         const lowest = Math.min(...posed.map(contactHeight));
         const tyreHeights = posed.filter((p) => tyres.some((t) => t.id === p.id)).map(contactHeight);
@@ -158,6 +160,105 @@ describe('Library model mechanics', () => {
           expect(Math.abs(settle.dy - restSettle.dy) + Math.abs(settle.pitch) + Math.abs(settle.roll)).toBeGreaterThan(1e-3);
         }
       }
+    }
+  }, 120000);
+
+  it('42101 / 8466: spinning the wheels keeps the model at a steady height (no hopping)', async () => {
+    for (const id of ['42101-1', '8466-1']) {
+      const parts = await loadOmr(id);
+      const analysis = analyzeMechanisms(parts, []);
+      const layout = discoverRemoteControls(analysis, parts, analysis.gearboxSelectors ?? [], {}, false);
+      const footprint = computeVehicleFootprint(parts, layout, analysis)!;
+      const restSettle = computeGroundSettle(parts, footprint);
+      const rest = new Map(parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }]));
+      const tyres = parts.filter((p) => /tyre|tire/i.test(p.name));
+      expect(tyres.length).toBe(4);
+      const centreOf = (p: PartInstance) => getPartWorldBounds(p, getPartDefinition(p.partId)).center;
+      // Drive modes: the tyres turn but their centres stay put
+      const driveModes = analysis.assemblies.flatMap(getAssemblyModes).filter((m) => {
+        if (!tyres.some((t) => m.members.some((x) => x.partId === t.id))) return false;
+        const posed = posedParts(parts, composePreviewPosesWithMeta(analysis, rest, { [m.id]: 0.5 }).updates);
+        const turned = tyres.filter((t) => {
+          const p = posed.find((x) => x.id === t.id)!;
+          return new THREE.Quaternion(...p.quaternion).angleTo(new THREE.Quaternion(...t.quaternion)) > 0.1;
+        });
+        return turned.length > 0 && turned.every((t) => centreOf(posed.find((x) => x.id === t.id)!).distanceTo(centreOf(t)) < 0.05);
+      });
+      expect(driveModes.length).toBeGreaterThan(0);
+      for (const mode of driveModes) {
+        const member = mode.members.find((x) => tyres.some((t) => t.id === x.partId))!;
+        for (let k = 1; k <= 8; k++) {
+          // Sweep a quarter turn of the tyre (where a rotated bounding box dips most)
+          const angle = (k * Math.PI) / 16 / Math.max(0.05, Math.abs(member.ratio));
+          const posed = posedParts(parts, composePreviewPosesWithMeta(analysis, rest, { [mode.id]: angle }).updates);
+          const settle = computeGroundSettle(posed, footprint);
+          // Tread blocks may still bob the model a little (< 1 LDU); a rotated bounding box made it jump stud-high
+          expect(Math.abs(settle.dy - restSettle.dy)).toBeLessThan(0.06);
+          expect(Math.abs(settle.pitch - restSettle.pitch)).toBeLessThan(0.01);
+          expect(Math.abs(settle.roll - restSettle.roll)).toBeLessThan(0.01);
+        }
+      }
+    }
+  }, 180000);
+
+  it('8466 4x4 Off Roader: old differentials, wheel spindles, steering wheel through two UJs to the rack, gear selectors', async () => {
+    const parts = await loadOmr('8466-1');
+    const byId = new Map(parts.map((p) => [p.id, p]));
+    const analysis = analyzeMechanisms(parts, []);
+    const modes = analysis.assemblies.flatMap(getAssemblyModes);
+    const kindOf = (id: string) => byId.get(id)?.partId ?? '';
+    const ofKind = (kind: string) => parts.filter((p) => p.partId === kind);
+    const movesIn = (mode: (typeof modes)[number], id: string) => mode.members.some((m) => m.partId === id);
+
+    // 1. Drive: the 3 old differentials (6573) carry their 12T planets, so the wheels are driven
+    // through them (which modes span the drive depends on the basis the solver picks)
+    const diffs = ofKind('ldraw-6573');
+    expect(diffs).toHaveLength(3);
+    const hubs = ofKind('ldraw-32496');
+    expect(hubs).toHaveLength(4);
+    const driveModes = modes.filter((m) => hubs.some((h) => movesIn(m, h.id)) && diffs.some((d) => movesIn(m, d.id)));
+    for (const h of hubs) expect(driveModes.some((m) => movesIn(m, h.id)), `hub @ ${h.position} driven`).toBe(true);
+    for (const d of diffs) expect(driveModes.some((m) => movesIn(m, d.id)), `differential @ ${d.position} turns`).toBe(true);
+    // Every planet gear turns on its carrier's pin instead of being held still
+    for (const d of diffs) {
+      const planets = (analysis.mates ?? []).filter(
+        (m) =>
+          m.joint === 'revolute' &&
+          (m.partAId === d.id || m.partBId === d.id) &&
+          [m.partAId, m.partBId].some((id) => kindOf(id) === 'ldraw-6589')
+      );
+      expect(planets.length, `planet on differential @ ${d.position}`).toBe(1);
+    }
+    // Hubs turn in their knuckles, which do not spin with the wheels
+    const knuckles = ofKind('ldraw-32495');
+    for (const m of driveModes) expect(knuckles.some((k) => movesIn(m, k.id) && Math.abs(m.members.find((x) => x.partId === k.id)!.ratio) > 0.5)).toBe(false);
+
+    // 2. Steering: the steering wheel drives both UJ crosses, the rack and both front knuckles
+    const wheel = ofKind('ldraw-2741')[0];
+    const steer = modes.find((m) => movesIn(m, wheel.id));
+    expect(steer).toBeDefined();
+    for (const cross of ofKind('ldraw-3326b')) expect(movesIn(steer!, cross.id)).toBe(true);
+    const rack = ofKind('ldraw-6592').find((p) => p.position[1] < 10)!;
+    expect(steer!.members.find((m) => m.partId === rack.id)?.mode).toBe('translate');
+    const front = knuckles.filter((k) => k.position[2] > 0);
+    expect(front).toHaveLength(2);
+    for (const k of front) expect(movesIn(steer!, k.id)).toBe(true);
+    for (const k of knuckles.filter((x) => x.position[2] < 0)) expect(analysis.movableIds.has(k.id)).toBe(false);
+
+    // 3. The old clutch gears (6542a) and joiner (6538a) give the 3 driving rings selectors; two of
+    // the rings have no hub in the model, so it is implied. Neutral leaves the V8 on its own; any
+    // engaged gear couples it to the wheels.
+    const selectors = analysis.gearboxSelectors ?? [];
+    expect(selectors).toHaveLength(3);
+    const crank = ofKind('ldraw-2853').find((p) => modes.some((m) => movesIn(m, p.id) && m.members.length > 20))!;
+    expect(crank).toBeDefined();
+    const engineDrivesWheels = (ms: typeof modes) =>
+      ms.some((m) => movesIn(m, crank.id) && hubs.some((h) => movesIn(m, h.id)));
+    expect(engineDrivesWheels(modes)).toBe(false);
+    for (const sel of selectors) {
+      const shifted = applyGearboxSelectorStates(parts, selectors, { [sel.id]: sel.posGearPartId ? 1 : -1 });
+      const shiftedModes = analyzeMechanisms(shifted, []).assemblies.flatMap(getAssemblyModes);
+      expect(engineDrivesWheels(shiftedModes), sel.label).toBe(true);
     }
   }, 120000);
 });
