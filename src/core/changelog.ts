@@ -6,11 +6,23 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.21.0';
+export const APP_VERSION = '0.21.1';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.21.1',
+    date: '2026-12-03',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Export MPD compatibil Studio, știfturi în găuri de pin, pini în tuburile plăcilor, pistonul 4369',
+    changes: [
+      'Exportul MPD scrie pinii „Type 2” remodelați de LDraw (61332, 42924, 39888, 44874, 65304, 65487, 42135) cu numărul original, ca BrickLink Studio 2.0 să-i recunoască.',
+      'Orice știft (plăci 1x1 rotunde, plăci, cărămizi) se prinde într-o gaură de pin, cu baza la marginea găurii.',
+      'Plăcile și cărămizile de minim 2x2 primesc câte o gaură de pin în fiecare tub de dedesubt (ex. grila 30622 sub plăci 2x2).',
+      'Tija pistonului 4369 intră în găurile de pin; pistonul în discul 4368 nu mai apare ca suprapunere.',
+    ],
+  },
   {
     version: '0.21.0',
     date: '2026-12-03',

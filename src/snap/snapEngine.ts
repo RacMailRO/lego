@@ -26,6 +26,8 @@ const COMPATIBILITY_MATRIX: Partial<Record<ConnectorKind, Partial<Record<Connect
   pin_hole: {
     pin_male: { connectionType: 'pin' },
     axle_shaft: { connectionType: 'rotational' },
+    // A stud is as wide as a pin: round 1x1 plates, studs and pin tips go into pin holes
+    stud: { connectionType: 'rotational' },
   },
   axle_shaft: {
     axle_bore: { connectionType: 'axial' },
@@ -43,6 +45,7 @@ const COMPATIBILITY_MATRIX: Partial<Record<ConnectorKind, Partial<Record<Connect
   },
   stud: {
     anti_stud: { connectionType: 'rigid' },
+    pin_hole: { connectionType: 'rotational' },
   },
   anti_stud: {
     stud: { connectionType: 'rigid' },
@@ -72,6 +75,8 @@ const HALF_STEP_MAX_LENGTH = 0.6;
 export function arePointsCompatible(a: ConnectionPoint, b: ConnectionPoint): ConnectionType | null {
   const type = areConnectorsCompatible(a.kind, b.kind);
   if (!type) return null;
+  // A pin's tip stud is for stud receptacles: in a pin hole the whole pin goes in instead
+  if ((a.kind === 'pin_hole' && b.id.endsWith('@tip')) || (b.kind === 'pin_hole' && a.id.endsWith('@tip'))) return null;
   if (a.halfStep && !((b.segmentLength ?? Infinity) <= HALF_STEP_MAX_LENGTH)) return null;
   if (b.halfStep && !((a.segmentLength ?? Infinity) <= HALF_STEP_MAX_LENGTH)) return null;
   return type;
@@ -241,6 +246,17 @@ function buildSnapCandidate(
   // Compute exact world position so mPt lands on tPt.worldPos
   const localOffset = new THREE.Vector3(...mPt.point.position).applyQuaternion(finalQuat);
   const targetPos = tPt.worldPos.clone().sub(localOffset);
+  // A stud's point is its base: in a pin hole the base sits at the hole's mouth, not its middle
+  const studInHole =
+    mPt.point.kind === 'stud' && tPt.point.kind === 'pin_hole'
+      ? { studAxis: desiredAxis, sign: -1, hole: tPt.point }
+      : mPt.point.kind === 'pin_hole' && tPt.point.kind === 'stud'
+        ? { studAxis: tPt.worldAxis.clone().normalize(), sign: 1, hole: mPt.point }
+        : null;
+  if (studInHole) {
+    const depth = 0.5 * Math.min(1, studInHole.hole.segmentLength ?? 1);
+    targetPos.addScaledVector(studInHole.studAxis, studInHole.sign * depth);
+  }
 
   return {
     targetPosition: [targetPos.x, targetPos.y, targetPos.z] as Vec3,

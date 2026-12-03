@@ -196,6 +196,38 @@ export function antiStudPoints(description: string | undefined): ConnectionPoint
   return points;
 }
 
+/**
+ * The round tubes under a System plate or brick at least 2 x 2 take a Technic pin (and an
+ * axle): one pin hole per tube, in the middle of every 2 x 2 block of downward stud
+ * receptacles. The point sits half a stud above the bottom face, so a 1-stud pin segment
+ * centred on it leaves its part flush against the underside (as a Technic Grille with
+ * 2 Pins does).
+ */
+export function tubePinHolePoints(points: ConnectionPoint[]): ConnectionPoint[] {
+  const anti = points.filter((p) => p.kind === 'anti_stud' && p.axis[1] < -0.99);
+  const near = (x: number, y: number, z: number) =>
+    anti.some(
+      (a) => Math.abs(a.position[0] - x) < 0.05 && Math.abs(a.position[1] - y) < 0.05 && Math.abs(a.position[2] - z) < 0.05
+    );
+  const holes: ConnectionPoint[] = [];
+  for (const a of anti) {
+    const [x, y, z] = a.position;
+    if (!near(x + 1, y, z) || !near(x, y, z + 1) || !near(x + 1, y, z + 1)) continue;
+    holes.push({
+      id: `tube_pin_hole-${holes.length}`,
+      label: 'Tub (gaură pin)',
+      kind: 'pin_hole',
+      defaultConnectionType: 'rotational',
+      position: [x + 0.5, y + 0.5, z + 0.5],
+      axis: [0, -1, 0],
+      up: [1, 0, 0],
+      bidirectional: false,
+      segmentLength: 1,
+    });
+  }
+  return holes;
+}
+
 function perpendicular(axis: Vec3): Vec3 {
   const ref: Vec3 = Math.abs(axis[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
   const d = ref[0] * axis[0] + ref[1] * axis[1] + ref[2] * axis[2];
@@ -326,6 +358,7 @@ export function resolveConnectionPoints(def: PartDefinition): ConnectionPoint[] 
   // Runtime extraction may still be pending: keep the definition's points until it is known
   if (connectors.length === 0 && antiStuds.length === 0) return def.connectionPoints;
   const points = [...connectorsToConnectionPoints(connectors), ...antiStuds];
+  if (!connectors.some((c) => c.kind === 'pin_hole')) points.push(...tubePinHolePoints(points));
   const resolved = points.length > 0 ? points : def.connectionPoints;
   pointsCache.set(ldrawId, resolved);
   return resolved;

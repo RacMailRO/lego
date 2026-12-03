@@ -71,3 +71,18 @@ describe('exportPartsToSteppedMPD', () => {
     });
   });
 });
+
+describe('Studio-compatible part numbers', () => {
+  const q = new THREE.Quaternion();
+  const pins = [makePart('p', 'ldraw-61332', [0, 0, 0], q), makePart('n', 'ldraw-3713', [1, 0, 0], q)];
+  const opts = { title: 'Pins', steps: [], colorCodeFor: () => 0 };
+
+  it('writes the friction pin remodel 61332 as the original 2780 by default', () => {
+    const lines = exportPartsToSteppedMPD(pins, opts).split('\r\n').filter((l) => l.startsWith('1 '));
+    expect(lines.map((l) => l.split(' ').pop())).toEqual(['2780.dat', '3713.dat']);
+  });
+
+  it('keeps the LDraw remodel when asked to', () => {
+    expect(exportPartsToSteppedMPD(pins, { ...opts, legacyPartIds: false })).toContain(' 61332.dat');
+  });
+});

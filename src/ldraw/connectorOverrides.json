@@ -479,6 +479,12 @@
       { "kind": "pin_male", "origin": [-0.6495, -0.375, -1], "axis": [0.866, 0.5, 0], "length": 0.5, "friction": false }
     ]
   },
+  "4369": {
+    "note": "Technic Engine Piston with Stud: the stud is at the origin (+X); the pin-sized body (radius 6 LDU) runs from x -7.6 to the rounded tip at -46.5 LDU and slides in a pin hole.",
+    "add": [
+      { "kind": "pin_male", "origin": [-1.35, 0, 0], "axis": [-1, 0, 0], "length": 1.95, "friction": false }
+    ]
+  },
   "77765": {
     "note": "Technic Pin Long with End Stop (3L): besides the friction pin at -X, a smooth 2L shaft runs from x -10 to 28 LDU up to the stop collar.",
     "add": [

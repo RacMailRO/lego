@@ -31,6 +31,34 @@ export interface MpdExportOptions {
    * inline geometry from an imported .mpd), or null: such files are written into the .mpd.
    */
   embeddedFile?: (name: string) => string | null;
+  /**
+   * Write remodelled LDraw parts under their older file name (default true), so editors with
+   * an older parts library (BrickLink Studio 2.0) recognise them; see LEGACY_PART_FILES.
+   */
+  legacyPartIds?: boolean;
+}
+
+/**
+ * "Type 2" remodels LDraw added since 2022 → the original file of the same LEGO element
+ * (the BrickLink number in the remodel's !KEYWORDS). Same origin and axis, so the
+ * placement line stays valid. BrickLink Studio 2.0 ships none of the remodels and shows
+ * them as empty boxes.
+ */
+export const LEGACY_PART_FILES: Record<string, string> = {
+  '61332.dat': '2780.dat', // Technic Pin with Friction
+  '42924.dat': '6558.dat', // Technic Pin Long with Friction
+  '39888.dat': '32556.dat', // Technic Pin Long without Friction
+  '44874.dat': '87082.dat', // Technic Pin Long with Pin Hole
+  '65304.dat': '32054.dat', // Technic Pin Long with Stop Bush
+  '65487.dat': '15100.dat', // Technic Pin with Friction with Perpendicular Pin Hole
+  '42135.dat': '32039.dat', // Technic Connector (Axle/Bush)
+};
+
+function withLegacyPartFile(line: string | null, enabled: boolean): string | null {
+  if (!line || !enabled) return line;
+  const at = line.lastIndexOf(' ');
+  const legacy = LEGACY_PART_FILES[line.slice(at + 1).toLowerCase()];
+  return legacy ? line.slice(0, at + 1) + legacy : line;
 }
 
 function fmt(n: number): string {
@@ -91,7 +119,7 @@ export function exportPartsToSteppedMPD(parts: PartInstance[], opts: MpdExportOp
     for (const id of ids) {
       const p = byId.get(id);
       if (!p || used.has(id)) continue;
-      const line = partToLDrawLine(p, opts.colorCodeFor(p));
+      const line = withLegacyPartFile(partToLDrawLine(p, opts.colorCodeFor(p)), opts.legacyPartIds !== false);
       if (!line) continue;
       used.add(id);
       lines.push(line);

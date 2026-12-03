@@ -4,8 +4,8 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { extractConnectors } from './connectorExtractor';
 import { printedVariantBase } from './ldrawLoader';
-import { antiStudPoints, connectorsToConnectionPoints } from './connectorRegistry';
-import { areConnectorsCompatible } from '../snap/snapEngine';
+import { antiStudPoints, connectorsToConnectionPoints, getPartConnectors, tubePinHolePoints } from './connectorRegistry';
+import { areConnectorsCompatible, arePointsCompatible } from '../snap/snapEngine';
 import type { ConnectionPoint } from '../core/types';
 
 const root = path.resolve(process.cwd(), 'public', 'ldraw');
@@ -131,5 +131,45 @@ describe('stud snap points', () => {
     expect(printedVariantBase('3069bpr9905')).toBe('3069b');
     expect(printedVariantBase('2457pr0001.dat')).toBe('2457');
     expect(printedVariantBase('3022')).toBeNull();
+  });
+});
+
+describe('Technic pins into System tubes and piston bodies', () => {
+  it('a 2x2 plate takes a pin in its centre tube, flush under the plate', async () => {
+    const holes = tubePinHolePoints(antiStudPoints('Plate  2 x  2'));
+    expect(holes).toHaveLength(1);
+    expect(holes[0].kind).toBe('pin_hole');
+    expect(holes[0].position[0]).toBeCloseTo(0, 5);
+    expect(holes[0].position[2]).toBeCloseTo(0, 5);
+    // centre of a 1-stud pin whose base touches the bottom face (0.4 below the top)
+    expect(holes[0].position[1]).toBeCloseTo(0.1, 5);
+    expect(areConnectorsCompatible('pin_male', 'pin_hole')).not.toBeNull();
+    // the grille's two pins are 2 studs apart: they find tubes in a 2x4 plate or two 2x2 plates
+    expect(tubePinHolePoints(antiStudPoints('Plate  2 x  4')).map((p) => p.position[0]).sort()).toEqual([-1, 0, 1]);
+    expect(tubePinHolePoints(antiStudPoints('Brick  2 x  2'))).toHaveLength(1);
+    expect(tubePinHolePoints(antiStudPoints('Plate  1 x  4'))).toHaveLength(0);
+  });
+
+  it('the engine piston 4369 has a pin-sized body that goes into a pin hole', () => {
+    const body = getPartConnectors('4369').find((c) => c.kind === 'pin_male');
+    expect(body).toMatchObject({ axis: [-1, 0, 0], friction: false });
+    expect(connectorsToConnectionPoints(getPartConnectors('4369')).some((p) => p.kind === 'pin_male')).toBe(true);
+  });
+});
+
+describe('studs in pin holes', () => {
+  const hole: ConnectionPoint = {
+    id: 'pin_hole-0', label: '', kind: 'pin_hole', defaultConnectionType: 'pin',
+    position: [0, 0, 0], axis: [0, 0, 1], up: [1, 0, 0], bidirectional: true, segmentLength: 1,
+  };
+  it('a stud (round 1x1 plate, piston stud) goes into a pin hole, a pin tip stud does not', async () => {
+    const round = await pointsOf('6141');
+    const stud = round.points.find((p) => p.kind === 'stud')!;
+    expect(arePointsCompatible(stud, hole)).toBe('rotational');
+    expect(arePointsCompatible(hole, stud)).toBe('rotational');
+    const pin = connectorsToConnectionPoints(getPartConnectors('2780'));
+    const tip = pin.find((p) => p.id.endsWith('@tip'))!;
+    expect(tip.kind).toBe('stud');
+    expect(arePointsCompatible(tip, hole)).toBeNull();
   });
 });

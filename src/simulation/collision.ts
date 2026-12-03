@@ -1170,6 +1170,12 @@ export function addDesignedInsidePairs(
         if (/towball/i.test(nameOf(q))) matedPairs.add(pairKey(p.id, q.id));
       }
     }
+    // The engine pistons' rounded tips ride inside the crank disk's cam track (4369 in 4368)
+    if (/^Technic Engine Piston with Stud\b/i.test(nameOf(p))) {
+      for (const q of overlapping(p)) {
+        if (/^Technic Engine Crank Disk\b/i.test(nameOf(q))) matedPairs.add(pairKey(p.id, q.id));
+      }
+    }
     if (/^Technic Changeover Catch Fork\b/i.test(nameOf(p))) {
       for (const q of overlapping(p)) {
         if (getPartLocalConnectors(q).some((c) => c.kind === 'clutch_male')) matedPairs.add(pairKey(p.id, q.id));
