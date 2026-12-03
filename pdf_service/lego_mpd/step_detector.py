@@ -508,7 +508,9 @@ def segment_page(page_spans: dict, page_anchor_info: dict, page_image: Path, cfg
 
 def _save_crop(img, box, path: Path) -> str:
     H, W = img.shape[:2]
-    x0, y0, x1, y1 = max(0, box[0]), max(0, box[1]), min(W, box[2]), min(H, box[3])
+    x0, y0 = min(max(0, int(box[0])), W - 1), min(max(0, int(box[1])), H - 1)
+    # a box lying off the page (or collapsed) still gives a 1-pixel crop: an empty image cannot be saved
+    x1, y1 = max(x0 + 1, min(W, int(box[2]))), max(y0 + 1, min(H, int(box[3])))
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(img[y0:y1, x0:x1]).save(path)
     return path.as_posix()

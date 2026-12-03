@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Quat, Vec3 } from '../core/types';
 import type { AssemblyMode, GearboxSelectorSpec, MechanismAnalysis, MechanismAssembly } from './mechanismGraph';
 import { solveClosedLoopPoses } from './positionSolver';
+import { grooveOffsetAt } from './shiftDrums';
 import {
   findRigidCarrierDriverIds,
   needsNonlinearSolve,
@@ -122,6 +123,11 @@ export function composePreviewPosesWithMeta(
   for (const sel of selByCatchModeId.values()) {
     poseOf(sel.ringPartId);
   }
+  const drumSelectors = (analysis.gearboxSelectors ?? []).filter((sel) => sel.drum?.modeId);
+  for (const sel of drumSelectors) {
+    poseOf(sel.ringPartId);
+    for (const id of sel.drum!.followerPartIds) poseOf(id);
+  }
 
   const rigidCarrierModeIds = new Set<string>();
   for (const comp of analysis.kinematicComponents ?? []) {
@@ -160,7 +166,8 @@ export function composePreviewPosesWithMeta(
 
   if (selectorStates) {
     for (const sel of analysis.gearboxSelectors ?? []) {
-      if (sel.catchCluster?.modeId) continue;
+      // Lever- and drum-driven rings are placed by their lever or drum below
+      if (sel.catchCluster?.modeId || sel.drum?.modeId) continue;
       const st = selectorStates[sel.id] ?? 0;
       if (st === 0) continue;
       const ringPose = poseOf(sel.ringPartId);
@@ -213,6 +220,25 @@ export function composePreviewPosesWithMeta(
         activePartIds.add(sel.ringPartId);
         selectorDrivenRingIds.add(sel.ringPartId);
       }
+    }
+  }
+
+  // Changeover drums: the towball in the turning drum's groove slides its fork and ring along the
+  // drum axis by the groove's offset from where it sat at rest
+  for (const sel of drumSelectors) {
+    const drum = sel.drum!;
+    const value = values[drum.modeId!] ?? 0;
+    if (value === 0) continue;
+    const turn = value * (drum.modeAxisSign ?? 1);
+    const offset = grooveOffsetAt({ samples: drum.samples }, drum.followerAngle - turn) - drum.restOffset;
+    if (Math.abs(offset) < 1e-6) continue;
+    axis.set(...drum.axis).normalize();
+    for (const id of [sel.ringPartId, ...drum.followerPartIds]) {
+      const pose = poseOf(id);
+      if (!pose) continue;
+      pose.position.addScaledVector(axis, offset);
+      activePartIds.add(id);
+      selectorDrivenRingIds.add(id);
     }
   }
 

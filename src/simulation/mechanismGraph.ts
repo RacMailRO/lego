@@ -78,6 +78,26 @@ export interface GearboxSelectorSpec {
     modeId?: string;
     modeAxisSign?: number;
   };
+  /**
+   * A changeover drum drives this ring: a towball in the drum's cam groove drags a fork (and the
+   * ring) along the drum axis as the drum turns (shiftDrums.ts).
+   */
+  drum?: {
+    drumPartId: string;
+    /** Parts that slide with the ring: the towball in the groove and the fork carrying it. */
+    followerPartIds: string[];
+    /** World direction of the drum's local +Z, along which the groove offset is measured. */
+    axis: Vec3;
+    /** Angle of the towball about the drum axis, in the drum's local frame (from +X towards +Y). */
+    followerAngle: number;
+    /** Groove offset under the towball at rest. */
+    restOffset: number;
+    /** Groove centre along local +Z, sampled evenly over one turn. */
+    samples: number[];
+    modeId?: string;
+    /** Drum turn (radians about `axis`) per radian of the mode. */
+    modeAxisSign?: number;
+  };
 }
 
 export interface MechanismAnalysis {

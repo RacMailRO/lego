@@ -285,6 +285,7 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
       const uy = axisLen > 4 ? ay / axisLen : 0;
 
       onKinematicDragStart?.(matchedSel.label);
+      useStudioStore.getState().setPreviewHeldMode(catchModeId);
 
       let finished = false;
       let rafId = 0;
@@ -315,6 +316,7 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
         window.removeEventListener('pointercancel', onUp);
         window.removeEventListener('pointerdown', onSecondTouch);
         useStudioStore.getState().commitGearboxSelectorFromMode(catchModeId);
+        useStudioStore.getState().setPreviewHeldMode(null);
         onKinematicDragEnd?.();
       };
       const onUp = (ev: PointerEvent) => {
@@ -358,6 +360,8 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
 
     let gesture: 'slide' | 'rotate' | null = isSlidingPart ? null : 'rotate';
     onKinematicDragStart?.(isSlidingPart ? 'Ax culisant (glisare / rotire)' : picked!.mode.name);
+    // While held, a rubber band on this motion does not pull it back
+    useStudioStore.getState().setPreviewHeldMode(picked?.mode.id ?? null);
 
     let finished = false;
     let rafId = 0;
@@ -401,6 +405,9 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
       window.removeEventListener('pointerdown', onSecondTouch);
+      // A changeover drum engages the gears its grooves have pushed the rings onto
+      if (picked) useStudioStore.getState().commitGearboxSelectorFromMode(picked.mode.id);
+      useStudioStore.getState().setPreviewHeldMode(null);
       onKinematicDragEnd?.();
     };
     const onUp = (ev: PointerEvent) => {

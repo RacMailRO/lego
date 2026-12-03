@@ -147,9 +147,15 @@ function collectLDrawBatch(ids: string[]): { files: Record<string, string>; miss
 
 function attachLDrawMiddlewares(middlewares: Connect.Server): void {
   middlewares.use('/ldraw', (req, res, next) => {
-    const cleanUrl = (req.url || '/').split('?')[0].replace(/^\/+/, '');
+    let cleanUrl = (req.url || '/').split('?')[0].replace(/^\/+/, '');
+    try {
+      // "42232 - Koenigsegg.mpd" arrives as "42232%20-%20Koenigsegg.mpd"
+      cleanUrl = decodeURIComponent(cleanUrl);
+    } catch {
+      // Malformed escape: look the name up as it came
+    }
     const filePath = path.resolve(ldrawRoot, cleanUrl);
-    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    if (!filePath.startsWith(ldrawRoot + path.sep) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
       res.statusCode = 404;
       res.end('Not found');
       return;

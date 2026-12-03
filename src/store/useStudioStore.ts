@@ -56,6 +56,7 @@ import {
   applyLiveVehicleTransform,
   clearLivePreviewPoses,
   getLivePreviewMovedIds,
+  getLivePreviewPose,
   hasLivePreviewSlots,
   resetLiveVehicleTransform,
 } from '../simulation/livePreviewBridge';
@@ -76,6 +77,15 @@ import {
 } from '../simulation/previewEnvironment';
 import { discoverRemoteControls, type RemoteControlLayout } from '../simulation/remoteControl';
 import { detectSceneMatesCached, type MisalignedConnector } from '../simulation/sceneMates';
+import {
+  bandPose,
+  bandStretch,
+  detectRubberBands,
+  isRubberBandPart,
+  type PoseLookup,
+  type RubberBandSpec,
+} from '../simulation/rubberBands';
+import { grooveOffsetAt } from '../simulation/shiftDrums';
 import { alignSmallMisalignments, solveSubassemblyAlignment } from '../snap/dofConnectSolver';
 import { pruneBrokenConnections } from '../snap/snapEngine';
 import { deformFlexMembers, syncFlexToMembers } from '../flex/flexPath';
@@ -146,6 +156,8 @@ export interface StudioState {
   previewSession: PreviewSession | null;
   /** Current value of each motion, keyed by mode id (radians, or studs for sliding motions) */
   previewModeValues: Record<string, number>;
+  /** Motion the user is holding (dragging): rubber bands do not pull it back meanwhile */
+  previewHeldModeId: string | null;
   /** Exact colliding parts & ghost pose when a simulation motion hits a collision or limit */
   previewCollisionDebug: BoundaryCollisionProbe | null;
   previewCollisionCount: number;
@@ -205,6 +217,9 @@ export interface StudioState {
   /** Rebuilds the preview snapshot if the scene changed while in preview */
   syncPreviewSession: () => void;
   setPreviewModeValue: (modeId: string, value: number) => void;
+  setPreviewHeldMode: (modeId: string | null) => void;
+  /** Lets stretched rubber bands pull their motions back toward rest (one frame of dtSec) */
+  relaxRubberBands: (dtSec: number) => void;
   setPreviewModesBatch: (
     nextValues: Record<string, number>,
     options?: { skipLimits?: boolean; checkCollisions?: boolean }
@@ -364,6 +379,64 @@ export interface PreviewSession {
   vehicleSettle: GroundSettle;
   /** Settle of the rest pose; settles are applied relative to it so the rest pose never jumps. */
   restSettle: GroundSettle | null;
+  /** Rubber bands with the motions that stretch them (springs back toward rest) */
+  rubberBands: RubberBandSpec[];
+  bandModes: BandModeLoad[];
+}
+
+/** A motion that stretches a rubber band, and which way: value > 0, value < 0 or both. */
+export interface BandModeLoad {
+  band: number;
+  modeId: string;
+  stretchesPos: boolean;
+  stretchesNeg: boolean;
+}
+
+/** The bands of the current preview session, posed whenever motion poses are applied */
+let activeBands: { specs: RubberBandSpec[]; rest: Map<string, RestPose> } | null = null;
+
+/** Pose updates plus the pose (and stretch) of every rubber band whose anchors they move. */
+function withRubberBandPoses<T extends { id: string; position: Vec3; quaternion: Quat }>(
+  updates: T[]
+): Array<T | { id: string; position: Vec3; quaternion: Quat; scale: Vec3 }> {
+  if (!activeBands || activeBands.specs.length === 0) return updates;
+  const byId = new Map<string, { position: Vec3; quaternion: Quat }>(updates.map((u) => [u.id, u]));
+  const rest = activeBands.rest;
+  const restOf: PoseLookup = (id) => rest.get(id);
+  const nowOf: PoseLookup = (id) => byId.get(id) ?? rest.get(id);
+  const out: Array<T | { id: string; position: Vec3; quaternion: Quat; scale: Vec3 }> = [...updates];
+  for (const spec of activeBands.specs) {
+    const pose = bandPose(spec, nowOf, restOf);
+    if (pose) out.push(pose);
+  }
+  return out;
+}
+
+const BAND_PROBE_STEP = 0.1;
+/** Time constant (s) of a rubber band pulling its motion back to rest */
+const BAND_RETURN_TIME = 0.12;
+
+/** Which motions stretch which band: probed one motion at a time from the rest pose. */
+function findBandModes(analysis: MechanismAnalysis, rest: Map<string, RestPose>, bands: RubberBandSpec[]): BandModeLoad[] {
+  if (bands.length === 0) return [];
+  const loads: BandModeLoad[] = [];
+  const modes = analysis.assemblies.flatMap(getAssemblyModes);
+  bands.forEach((spec, band) => {
+    const anchorIds = new Set(spec.anchors.map((a) => a.partId));
+    for (const mode of modes) {
+      if (!mode.members.some((m) => anchorIds.has(m.partId))) continue;
+      const stretchAt = (value: number) => {
+        const byId = new Map(composePreviewPoses(analysis, rest, { [mode.id]: value }).map((u) => [u.id, u]));
+        return bandStretch(spec, (id) => byId.get(id) ?? rest.get(id));
+      };
+      const pos = stretchAt(BAND_PROBE_STEP);
+      const neg = stretchAt(-BAND_PROBE_STEP);
+      const stretchesPos = pos > 1e-3;
+      const stretchesNeg = neg > 1e-3;
+      if (stretchesPos || stretchesNeg) loads.push({ band, modeId: mode.id, stretchesPos, stretchesNeg });
+    }
+  });
+  return loads;
 }
 
 function getModePartIds(analysis: MechanismAnalysis, modeId: string): Set<string> {
@@ -383,6 +456,13 @@ function getModePartIds(analysis: MechanismAnalysis, modeId: string): Set<string
       ids.add(sc.rodPartId);
       ids.add(sc.pistonPartId);
     }
+  }
+
+  // A changeover drum slides its fork and ring as it turns
+  for (const sel of analysis.gearboxSelectors ?? []) {
+    if (sel.drum?.modeId !== modeId) continue;
+    ids.add(sel.ringPartId);
+    for (const id of sel.drum.followerPartIds) ids.add(id);
   }
   return ids;
 }
@@ -492,14 +572,22 @@ function buildPreviewSession(parts: PartInstance[], connections: Connection[]): 
     hasGearboxSlide
   );
   const vehicleFootprint = computeVehicleFootprint(parts, remoteLayout, analysis);
+  const rest = new Map(parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }]));
+  const bands = detectRubberBands(parts);
+  activeBands = { specs: bands, rest };
   return {
-    rest: new Map(parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }])),
+    rest,
     restParts: parts,
     unshiftedRestParts: parts,
     baseGearboxSelectors,
     activeSelectorStates: {},
     analysis,
-    collisionContext: buildCollisionContext(parts, analysis.mates ?? [], { checkRestOverlaps: false }),
+    // A band stretches over the parts it loops: never an obstacle to them
+    collisionContext: buildCollisionContext(
+      bands.length > 0 ? parts.filter((p) => !isRubberBandPart(p)) : parts,
+      analysis.mates ?? [],
+      { checkRestOverlaps: false }
+    ),
     modeLimits: new Map(),
     modeBaselineOverlaps: new Map(),
     boundaryProbeCache: new Map(),
@@ -511,6 +599,8 @@ function buildPreviewSession(parts: PartInstance[], connections: Connection[]): 
     vehiclePose: { ...ZERO_VEHICLE_POSE },
     vehicleSettle: { ...ZERO_GROUND_SETTLE },
     restSettle: null,
+    rubberBands: bands,
+    bandModes: findBandModes(analysis, rest, bands),
   };
 }
 
@@ -648,8 +738,9 @@ function stepLiveVehicleFromModes(
 
 function applyPoseUpdates(
   parts: PartInstance[],
-  updates: Array<{ id: string; position: Vec3; quaternion: Quat }>
+  motionUpdates: Array<{ id: string; position: Vec3; quaternion: Quat }>
 ): PartInstance[] | null {
+  const updates: Array<{ id: string; position: Vec3; quaternion: Quat; scale?: Vec3 }> = withRubberBandPoses(motionUpdates);
   if (hasLivePreviewSlots()) {
     applyLivePreviewPoses(updates);
     return null;
@@ -657,7 +748,8 @@ function applyPoseUpdates(
   const map = new Map(updates.map((u) => [u.id, u]));
   return parts.map((p) => {
     const u = map.get(p.id);
-    return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
+    if (!u) return p;
+    return u.scale ? { ...p, position: u.position, quaternion: u.quaternion, scale: u.scale } : { ...p, position: u.position, quaternion: u.quaternion };
   });
 }
 
@@ -707,6 +799,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   isolatedAssemblyId: null,
   previewSession: null,
   previewModeValues: {},
+  previewHeldModeId: null,
   previewCollisionDebug: null,
   previewCollisionCount: 0,
   inspectedIssue: null,
@@ -930,6 +1023,27 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         ...(nextParts ? { parts: nextParts } : {}),
       };
     }),
+  setPreviewHeldMode: (modeId) => set({ previewHeldModeId: modeId }),
+  relaxRubberBands: (dtSec) => {
+    const s = get();
+    const session = s.previewSession;
+    if (!session || session.bandModes.length === 0) return;
+    const live = hasLivePreviewSlots();
+    const partById = live ? null : new Map(s.parts.map((p) => [p.id, p]));
+    const nowOf: PoseLookup = (id) => (live ? getLivePreviewPose(id) : partById?.get(id)) ?? session.rest.get(id);
+    const patch: Record<string, number> = {};
+    for (const load of session.bandModes) {
+      if (load.modeId === s.previewHeldModeId || load.modeId in patch) continue;
+      const v = s.previewModeValues[load.modeId] ?? 0;
+      if (Math.abs(v) < 1e-4) continue;
+      // Only a band that is stretched pulls, and only the way that lets it shorten
+      if (!(v > 0 ? load.stretchesPos : load.stretchesNeg)) continue;
+      if (bandStretch(session.rubberBands[load.band], nowOf) < 0.005) continue;
+      const next = v * Math.exp(-dtSec / BAND_RETURN_TIME);
+      patch[load.modeId] = Math.abs(next) < 2e-3 ? 0 : next;
+    }
+    if (Object.keys(patch).length > 0) get().setPreviewModesBatch(patch);
+  },
   setPreviewModesBatch: (nextValues, options) => {
     const s = get();
     const session = s.previewSession;
@@ -1002,6 +1116,19 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const s = get();
     const session = s.previewSession;
     if (!session) return;
+    // A changeover drum: each ring it drives engages where its groove has pushed it
+    for (const drumSel of (session.analysis.gearboxSelectors ?? []).filter((e) => e.drum?.modeId === modeId)) {
+      const drum = drumSel.drum!;
+      const turn = (s.previewModeValues[modeId] ?? 0) * (drum.modeAxisSign ?? 1);
+      const offset = grooveOffsetAt({ samples: drum.samples }, drum.followerAngle - turn) - drum.restOffset;
+      const along =
+        offset * (drum.axis[0] * drumSel.slideAxis[0] + drum.axis[1] * drumSel.slideAxis[1] + drum.axis[2] * drumSel.slideAxis[2]);
+      const minAbs = drumSel.negGearPartId ? -1 : 0;
+      const maxAbs = drumSel.posGearPartId ? 1 : 0;
+      const target = Math.max(minAbs, Math.min(maxAbs, Math.round(along / drumSel.shiftDistance))) as -1 | 0 | 1;
+      get().setGearboxSelectorState(drumSel.id, target);
+    }
+
     const sel = (session.analysis.gearboxSelectors ?? []).find(
       (entry) => entry.catchCluster?.modeId === modeId
     );
@@ -1067,7 +1194,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         previewSession: nextSession,
         parts: s.parts.map((p) => {
           const rest = session.rest.get(p.id);
-          return rest ? { ...p, position: rest.position, quaternion: rest.quaternion } : p;
+          if (!rest) return p;
+          // A stretched band goes back to its own size too
+          const band = session.rubberBands.find((b) => b.bandId === p.id);
+          return band
+            ? { ...p, position: rest.position, quaternion: rest.quaternion, scale: p.scale && band.rest.scale }
+            : { ...p, position: rest.position, quaternion: rest.quaternion };
         }),
       };
     }),
@@ -2730,6 +2862,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setModelLoadingProgress: (p) => set({ modelLoadingProgress: p }),
 
   loadModelWithProgress: async (project) => {
+    let loaded = false;
     try {
       const uniqueLdrawIds = new Set<string>();
       for (const p of project.scene.parts) {
@@ -2765,6 +2898,14 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
       set({ modelLoadingProgress: { name: project.name, loaded: 88, total: 100, stage: 'Încărcare scenă 3D…' } });
       await yieldFrame();
+      // CAD files (LDCad, Studio) leave meshing gears at whatever angle they were dropped in:
+      // turn each gear (with its axle) by less than a tooth so the teeth interlock
+      try {
+        const phased = autoAlignGearPhases(project.scene.parts);
+        if (phased.alignedCount > 0) project = { ...project, scene: { ...project.scene, parts: phased.parts } };
+      } catch (err) {
+        console.warn('Gear phase alignment failed during model load:', err);
+      }
       get().loadProject(project);
 
       set({
@@ -2778,9 +2919,16 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         get().setEditorMode('edit');
       }
 
-      setTimeout(() => get().triggerCamera('fit_model'), 100);
+      loaded = true;
     } finally {
       set({ modelLoadingProgress: null });
+      // Fit once the loading overlay is gone and the panels have settled, so the camera
+      // frames the whole model in the viewport's final size
+      if (loaded) {
+        const fit = () => get().triggerCamera('fit_model');
+        requestAnimationFrame(() => requestAnimationFrame(fit));
+        setTimeout(fit, 400);
+      }
     }
   },
 

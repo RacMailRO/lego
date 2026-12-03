@@ -65,6 +65,16 @@ export function extractPartScale(scale: THREE.Vector3): Vec3 | undefined {
   return hasScale ? [Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z)] : undefined;
 }
 
+/** A submodel holding an LDCad path (flexible axle, rubber band, hose) and its generated content. */
+function isGeneratedPath(lines: string[]): boolean {
+  return lines.some((l) => /^0\s+!LDCAD\s+(?:CONTENT\s+\[type=path\]|GENERATED)\b/i.test(l));
+}
+
+/** File a type 1 line refers to, with its inner spacing kept. */
+function lineRef(line: string): string {
+  return (line.match(/^1(?:\s+\S+){13}\s+(.+)$/)?.[1] ?? '').trim().replace(/\\/g, '/');
+}
+
 function parseLDCadPathPoints(lines: string[]): RawFlexPath['points'] {
   const pts: RawFlexPath['points'] = [];
   for (const line of lines) {
@@ -153,17 +163,32 @@ export function parseMPDText(text: string): {
 
   // Inline geometry inside (non-.dat) submodels -> one synthesized part per submodel
   const inlinePartIds = new Map<string, string>();
+  const foldedPathModels = new Set<string>();
   for (const [key, modelLines] of submodels.entries()) {
     if (key.endsWith('.dat')) continue;
     if (!modelLines.some((l) => /^[34]\s/.test(l))) continue;
-    const geom = modelLines.filter((l) => /^[34]\s/.test(l) || /^0\s+BFC\b/i.test(l));
+    // An LDCad path's generated content (flexible axle, rubber band, hose) is one piece: its
+    // sub-file references (axle segments "s\faxle1.dat", end studs) are part of the mesh, not
+    // parts of their own
+    const generated = isGeneratedPath(modelLines);
+    if (generated) foldedPathModels.add(key);
+    const geom = modelLines.filter(
+      (l) =>
+        /^[234]\s/.test(l) ||
+        /^0\s+BFC\b/i.test(l) ||
+        // The path's wrap circles say where a rubber band is looped (simulation/rubberBands.ts)
+        /^0\s+!LDCAD\s+PATH_POINT\b/i.test(l) ||
+        (generated && /^1\s/.test(l) && !resolveSubmodel(lineRef(l)))
+    );
     const base = key.replace(/\.(ldr|mpd)$/i, '');
     const partId = `${base}__inline`;
     const display = (fileDisplayNames.get(key) ?? base).replace(/\.(ldr|mpd)$/i, '');
     const shortName = display.replace(/^\S+\s+-\s+/, '');
     const label = /springmesh/i.test(key)
       ? 'Arc amortizor'
-      : /hose/i.test(key)
+      : /rubber_?band/i.test(key)
+        ? 'Elastic'
+        : /hose/i.test(key)
         ? 'Furtun flexibil'
         : /powerfunc|cable/i.test(key)
           ? 'Cablu flexibil'
@@ -243,6 +268,8 @@ export function parseMPDText(text: string): {
       const worldMat = parentMatrix.clone().multiply(localMat);
 
       const subKey = resolveSubmodel(refName);
+      // already inside the path's synthesized mesh
+      if (!subKey && foldedPathModels.has(modelKey)) continue;
       if (subKey) {
         closeStep();
         expandSubmodel(subKey, worldMat, colorCode, depth + 1);

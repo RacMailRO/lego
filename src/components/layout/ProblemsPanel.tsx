@@ -22,7 +22,7 @@ import { buildCollisionContext } from '../../simulation/collision';
 import { getPartDefinition } from '../../parts/library';
 import { SMALL_MISALIGNMENT } from '../../snap/dofConnectSolver';
 
-export const ProblemsPanel: React.FC = () => {
+export const ProblemsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const parts = useStudioStore((s) => s.parts);
   const connections = useStudioStore((s) => s.connections);
   const inspectedIssue = useStudioStore((s) => s.inspectedIssue);
@@ -80,7 +80,11 @@ export const ProblemsPanel: React.FC = () => {
   };
 
   return (
-    <div className="border-t border-neutral-800 flex flex-col max-h-[38vh] bg-[#15181d] text-xs text-neutral-200 overflow-hidden shrink-0">
+    <div
+      className={`flex flex-col bg-[#15181d] text-xs text-neutral-200 overflow-hidden ${
+        embedded ? 'flex-1 min-h-0' : 'border-t border-neutral-800 max-h-[38vh] shrink-0'
+      }`}
+    >
       <div className="px-3 py-1.5 border-b border-neutral-800 flex items-center justify-between bg-[#1b1f26]">
         <div className="flex items-center gap-1.5 font-semibold text-amber-300">
           <AlertTriangle className="w-3.5 h-3.5" />

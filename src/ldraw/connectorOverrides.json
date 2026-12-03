@@ -84,6 +84,12 @@
       { "kind": "slider_bore", "origin": [0, -1.1, 0], "axis": [0, 1, 0], "length": 2.6 }
     ]
   },
+  "6608": {
+    "note": "Engine Cylinder Head without Studs (2025, 42232 V8): the bore runs along Y through the part origin; the pistons ride at y -0.45..0.3 and the block spans y -1.125..1.5.",
+    "add": [
+      { "kind": "slider_bore", "origin": [0, 0.2, 0], "axis": [0, 1, 0], "length": 2.4 }
+    ]
+  },
   "32072": {
     "note": "Technic Gear 4 Knob: four rounded knobs 1.1 studs from the axle. Two knob wheels on perpendicular, intersecting axles mesh 1:1 when each centre sits 1 stud from the crossing point.",
     "add": [
@@ -385,6 +391,104 @@
     "note": "Technic Tread Sprocket Wheel Large (10 Tooth): couples to wide tread links 57518 along local Z.",
     "add": [
       { "kind": "gear", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0, "gear": { "teeth": 10, "type": "spur", "pitchRadius": 2.4 } }
+    ]
+  },
+  "2473a": {
+    "note": "Technic Driving Ring 2L with 8 Teeth (2024 gearbox, 42232): slides on hub 59443 like 6539 on 6538b and locks the clutch gear beside it when shifted.",
+    "add": [
+      { "kind": "clutch_male", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 1.8 }
+    ]
+  },
+  "18947": {
+    "note": "Technic Driving Ring 3L: slides on the ridged joiner 18948 and locks the clutch gear beside it when shifted.",
+    "add": [
+      { "kind": "clutch_male", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 2.8 }
+    ]
+  },
+  "35186": {
+    "note": "Technic Driving Ring Extension with Eight Clutch Teeth: carries clutch teeth one stud further along the shaft (its body spans z -0.5..0.9).",
+    "add": [
+      { "kind": "clutch_male", "origin": [0, 0, 0.2], "axis": [0, 0, 1], "length": 1.4 }
+    ]
+  },
+  "59443": {
+    "note": "Technic Axle Joiner Inline Smooth: like 6538b its outside carries a driving ring (2473a).",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 1.8 }
+    ]
+  },
+  "18948": {
+    "note": "Technic Axle Joiner 3L with Ridges for Driving Ring: carries driving ring 18947.",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 2.8 }
+    ]
+  },
+  "2471": {
+    "note": "Technic Gear 24 Tooth with Clutch on Both Sides: dog clutch on its hub, engaged by a driving ring when shifted.",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0.9 }
+    ]
+  },
+  "18946": {
+    "note": "Technic Gear 16 Tooth with Clutch on Both Sides: dog clutch on its hub, engaged by a driving ring when shifted.",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0.9 }
+    ]
+  },
+  "7786": {
+    "note": "Technic Gear 18 Tooth with Clutch on Both Sides: dog clutch on its hub, engaged by a driving ring when shifted.",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0.9 }
+    ]
+  },
+  "81346": {
+    "note": "Technic Gear 20 Tooth with Clutch on Both Sides: dog clutch on its hub, engaged by a driving ring when shifted.",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0.9 }
+    ]
+  },
+  "3590": {
+    "note": "Technic Gear 12 Tooth with Clutch on One Side: the clutch hub extends to local z -1.5..-0.5.",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, -1], "axis": [0, 0, 1], "length": 0.9 }
+    ]
+  },
+  "7557": {
+    "note": "Technic Gear 8 Tooth with Clutch on One Side: the clutch hub extends to local z -1.5..-0.5.",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, -1], "axis": [0, 0, 1], "length": 0.9 }
+    ]
+  },
+  "46834": {
+    "note": "Technic Clutch with Axle Connector Outer Side: interlocks with the inner side 46835 placed at the same spot, so the two axles turn together.",
+    "add": [
+      { "kind": "clutch_female", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0.6 }
+    ]
+  },
+  "46835": {
+    "note": "Technic Clutch with Axle Connector Inner Side: interlocks with the outer side 46834.",
+    "add": [
+      { "kind": "clutch_male", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0.6 }
+    ]
+  },
+  "65414": {
+    "note": "Technic Differential Casing for 5 Internal Gears: three 12T bevel planets (6589) turn on molded pins 120 degrees apart, 0.75 from the axis in the plane one stud into the casing (local z -1); the side gears ride the axles on local Z.",
+    "add": [
+      { "kind": "pin_male", "origin": [0, 0.75, -1], "axis": [0, -1, 0], "length": 0.5, "friction": false },
+      { "kind": "pin_male", "origin": [0.6495, -0.375, -1], "axis": [-0.866, 0.5, 0], "length": 0.5, "friction": false },
+      { "kind": "pin_male", "origin": [-0.6495, -0.375, -1], "axis": [0.866, 0.5, 0], "length": 0.5, "friction": false }
+    ]
+  },
+  "77765": {
+    "note": "Technic Pin Long with End Stop (3L): besides the friction pin at -X, a smooth 2L shaft runs from x -10 to 28 LDU up to the stop collar.",
+    "add": [
+      { "kind": "pin_male", "origin": [0.45, 0, 0], "axis": [1, 0, 0], "length": 1.9, "friction": false }
+    ]
+  },
+  "61184": {
+    "note": "Technic Pin 1/2 with Bar 2L: the half pin points along -X like 89678 (only its stud end was recognised).",
+    "add": [
+      { "kind": "pin_male", "origin": [-0.5, 0, 0], "axis": [-1, 0, 0], "length": 1 }
     ]
   }
 }

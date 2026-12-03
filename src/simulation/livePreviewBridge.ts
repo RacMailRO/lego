@@ -10,7 +10,7 @@ export interface LivePreviewSlot {
 }
 
 const slotRegistry = new Map<string, LivePreviewSlot>();
-const livePoses = new Map<string, { position: Vec3; quaternion: Quat }>();
+const livePoses = new Map<string, { position: Vec3; quaternion: Quat; scale?: Vec3 }>();
 let vehicleGroupRef: THREE.Group | null = null;
 let vehicleMoveListener: ((dx: number, dy: number, dz: number) => void) | null = null;
 let liveVehicleTransform: { position: Vec3; quaternion: Quat } | null = null;
@@ -84,7 +84,7 @@ export function hasLivePreviewSlots(): boolean {
 
 export function getLivePreviewPose(
   id: string
-): { position: Vec3; quaternion: Quat } | undefined {
+): { position: Vec3; quaternion: Quat; scale?: Vec3 } | undefined {
   return livePoses.get(id);
 }
 
@@ -97,20 +97,22 @@ export function clearLivePreviewPoses(): void {
 }
 
 export function applyLivePreviewPoses(
-  updates: Array<{ id: string; position: Vec3; quaternion: Quat }>
+  updates: Array<{ id: string; position: Vec3; quaternion: Quat; scale?: Vec3 }>
 ): void {
   _touchedMeshes.clear();
   _touchedEdgeAttrs.clear();
 
   for (let i = 0; i < updates.length; i++) {
     const u = updates[i];
-    livePoses.set(u.id, { position: u.position, quaternion: u.quaternion });
+    livePoses.set(u.id, u.scale ? { position: u.position, quaternion: u.quaternion, scale: u.scale } : { position: u.position, quaternion: u.quaternion });
     const slot = slotRegistry.get(u.id);
     if (!slot) continue;
 
     _dummy.position.set(u.position[0], u.position[1], u.position[2]);
     _dummy.quaternion.set(u.quaternion[0], u.quaternion[1], u.quaternion[2], u.quaternion[3]);
-    _dummy.scale.set(slot.scale[0], slot.scale[1], slot.scale[2]);
+    // A stretched rubber band carries its own scale; every other part keeps its slot's
+    const sc = u.scale ?? slot.scale;
+    _dummy.scale.set(sc[0], sc[1], sc[2]);
     _dummy.updateMatrix();
 
     slot.mesh.setMatrixAt(slot.index, _dummy.matrix);

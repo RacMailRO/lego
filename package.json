@@ -1,7 +1,7 @@
 {
   "name": "lego",
   "private": true,
-  "version": "0.20.0",
+  "version": "0.21.0",
   "type": "module",
   "scripts": {
     "predev": "node --disable-warning=ExperimentalWarning scripts/syncLDrawLibrary.ts --if-stale",
@@ -19,7 +19,8 @@
     "index:parts": "node --disable-warning=ExperimentalWarning scripts/partsIndex.ts",
     "update:sets": "node --disable-warning=ExperimentalWarning scripts/updateSetCatalog.ts",
     "eval:placement": "node -e \"process.env.PLACEMENT_EVAL='1';require('child_process').execSync('npx vitest run scripts/evalPlacement.spec.ts',{stdio:'inherit'})\"",
-    "train:placement": "node -e \"process.env.PLACEMENT_TRAIN='1';require('child_process').execSync('npx vitest run scripts/trainPlacementRanker.spec.ts',{stdio:'inherit'})\""
+    "train:placement": "node -e \"process.env.PLACEMENT_TRAIN='1';require('child_process').execSync('npx vitest run scripts/trainPlacementRanker.spec.ts',{stdio:'inherit'})\"",
+    "extract:drums": "node --disable-warning=ExperimentalWarning scripts/extractShiftDrums.ts"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",

@@ -336,6 +336,8 @@ export function findMisalignedConnectors(
 
       const joint = JOINT_KIND_PAIR[male.connector.kind]?.[female.connector.kind];
       if (!joint) continue;
+      // A driving ring beside its clutch gear is simply not engaged (the gearbox shifts it)
+      if (male.connector.kind === 'clutch_male') continue;
 
       const delta: Vec3 = [
         female.o[0] - male.o[0],
@@ -384,6 +386,9 @@ export function findMisalignedConnectors(
       const lo = Math.max(t - halfM, -halfF);
       const hi = Math.min(t + halfM, halfF);
       const overlap = hi - lo;
+      // A pin whose end sits flush against the next hole (beams stacked beside the two it
+      // joins) is not trying to go in: only a partial insertion counts as misaligned
+      if (Math.abs(overlap) < 0.03 && !angleTooLarge) continue;
       const axialNeed = overlap < MATE_TOLERANCE.minOverlap ? MATE_TOLERANCE.minOverlap - overlap : 0;
       const axialSign = t >= 0 ? -1 : 1;
 

@@ -24,6 +24,7 @@ const KIND_COLORS: Record<ExtractedConnectorKind, string> = {
   clutch_female: '#ec4899',
   lead_screw: '#38bdf8',
   screw_nut: '#0284c7',
+  clip: '#fbbf24',
 };
 
 /** Drawing every connector of a large selection would hide the model. */

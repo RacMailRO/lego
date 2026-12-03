@@ -10,6 +10,8 @@ import {
   getPartLocalConnectors,
 } from './sceneMates';
 import { arePointsCompatible, getWorldConnectionPoints } from '../snap/snapEngine';
+import { isRubberBandPart } from './rubberBands';
+import { getShiftDrumProfile } from './shiftDrums';
 
 export interface OBB {
   center: THREE.Vector3;
@@ -64,8 +66,9 @@ const geometrySubBoxCache = new WeakMap<THREE.BufferGeometry, LocalSubBox[]>();
 const geometrySymmetryAxesCache = new WeakMap<THREE.BufferGeometry, number>();
 
 /**
- * Returns a 3-bit mask (bit 0 = local X, bit 1 = local Y, bit 2 = local Z) identifying
- * geometry axes about which the part has an axisymmetric/circular cross-section.
+ * Returns a bit mask (bit 0 = local X, bit 1 = local Y, bit 2 = local Z) identifying
+ * geometry axes about which the part has an axisymmetric/circular cross-section, centred
+ * on its bounding box; bits 3..5 mark the same for axes through the part origin.
  */
 function computeGeometrySymmetryAxes(geom: THREE.BufferGeometry): number {
   const posAttr = geom.attributes.position;
@@ -96,7 +99,34 @@ function computeGeometrySymmetryAxes(geom: THREE.BufferGeometry): number {
     if (ryz > maxRyz) maxRyz = ryz;
   }
 
+  // Round about an axis through the part origin (bits 3..5): a part whose box sits
+  // off-centre from its own axle, such as a lobed torque-limiter clutch, still spins in
+  // place when it turns about that axle.
+  let oRyz = 0;
+  let oRxz = 0;
+  let oRxy = 0;
+  for (let i = 0; i < posAttr.count; i++) {
+    const x = posAttr.getX(i);
+    const y = posAttr.getY(i);
+    const z = posAttr.getZ(i);
+    oRyz = Math.max(oRyz, Math.hypot(y, z));
+    oRxz = Math.max(oRxz, Math.hypot(x, z));
+    oRxy = Math.max(oRxy, Math.hypot(x, y));
+  }
+  const roundAboutOrigin = (r: number, lo1: number, hi1: number, lo2: number, hi2: number): boolean => {
+    const ext = [-lo1, hi1, -lo2, hi2];
+    if (ext.some((e) => e <= 1e-4)) return false;
+    const minExt = Math.min(...ext);
+    const maxExt = Math.max(...ext);
+    // Lobed parts (teeth at uneven angles) reach the same radius all round, yet their box
+    // is lopsided: judge the envelope against the far side of the box.
+    return minExt / maxExt >= 0.8 && r <= 0.8 * Math.SQRT2 * maxExt;
+  };
+
   let mask = 0;
+  if (roundAboutOrigin(oRyz, bb.min.y, bb.max.y, bb.min.z, bb.max.z)) mask |= 8;
+  if (roundAboutOrigin(oRxz, bb.min.x, bb.max.x, bb.min.z, bb.max.z)) mask |= 16;
+  if (roundAboutOrigin(oRxy, bb.min.x, bb.max.x, bb.min.y, bb.max.y)) mask |= 32;
   const dYZ = Math.hypot(sy * 0.5, sz * 0.5);
   if (dYZ > 1e-4 && Math.min(sy, sz) / Math.max(sy, sz) >= 0.9 && maxRyz <= 0.8 * dYZ) {
     mask |= 1;
@@ -1067,6 +1097,87 @@ function querySpatialGrid(grid: Map<string, string[]>, obb: OBB, out: Set<string
   }
 }
 
+/**
+ * Parts that sit inside another by design, with no mate between them:
+ *  - a rubber band wraps the pins it loops (it is posed from them, rubberBands.ts),
+ *  - a clip grips its bar: the clip point lies inside the bar,
+ *  - a towball pin rides in the groove of a changeover drum (shiftDrums.ts),
+ *  - a changeover fork sits in the groove of the driving ring it shifts.
+ */
+export function addDesignedInsidePairs(
+  parts: PartInstance[],
+  matedPairs: Set<string>,
+  restObbs: Map<string, OBB>
+): void {
+  const nameOf = (p: PartInstance) => getPartDefinition(p.partId)?.name ?? p.name ?? '';
+  const overlapping = (p: PartInstance): PartInstance[] => {
+    const obb = restObbs.get(p.id);
+    if (!obb) return [];
+    return parts.filter((q) => {
+      if (q.id === p.id) return false;
+      const other = restObbs.get(q.id);
+      return Boolean(other && obbPenetrationDepth(obb, other) > 0);
+    });
+  };
+  const tinyHalf = new THREE.Vector3(0.01, 0.01, 0.01);
+  for (const p of parts) {
+    if (isRubberBandPart(p)) {
+      for (const q of overlapping(p)) matedPairs.add(pairKey(p.id, q.id));
+      continue;
+    }
+    const conns = getPartLocalConnectors(p);
+    if (conns.some((c) => c.kind === 'clip')) {
+      const world = toWorldConnectors({ id: p.id, position: p.position, quaternion: p.quaternion, connectors: conns });
+      const near = overlapping(p);
+      for (const wc of world) {
+        if (wc.connector.kind !== 'clip') continue;
+        const point = createOBB(wc.o as Vec3, [0, 0, 0, 1], tinyHalf);
+        for (const q of near) {
+          const obb = restObbs.get(q.id);
+          if (obb && obbPenetrationDepth(point, obb) > 0) matedPairs.add(pairKey(p.id, q.id));
+        }
+      }
+    }
+    // A bar pushed into a hollow stud (a 1/2 pin's open end, a bar holder): the stud point
+    // lies on the bar's axis, the line through its two end studs
+    const barEnds = /^Bar\b/i.test(nameOf(p))
+      ? toWorldConnectors({ id: p.id, position: p.position, quaternion: p.quaternion, connectors: conns }).filter(
+          (wc) => wc.connector.kind === 'stud'
+        )
+      : [];
+    if (barEnds.length >= 2) {
+      const a = new THREE.Vector3(...barEnds[0].o);
+      const dir = new THREE.Vector3(...barEnds[barEnds.length - 1].o).sub(a);
+      const barLen = dir.length();
+      dir.normalize();
+      for (const q of overlapping(p)) {
+        const studs = toWorldConnectors({
+          id: q.id,
+          position: q.position,
+          quaternion: q.quaternion,
+          connectors: getPartLocalConnectors(q),
+        }).filter((wc) => wc.connector.kind === 'stud');
+        const onAxis = studs.some((wc) => {
+          const w = new THREE.Vector3(...wc.o).sub(a);
+          const t = w.dot(dir);
+          return t > -0.5 && t < barLen + 0.5 && w.addScaledVector(dir, -t).length() < 0.1;
+        });
+        if (onAxis) matedPairs.add(pairKey(p.id, q.id));
+      }
+    }
+    if (getShiftDrumProfile(p.partId)) {
+      for (const q of overlapping(p)) {
+        if (/towball/i.test(nameOf(q))) matedPairs.add(pairKey(p.id, q.id));
+      }
+    }
+    if (/^Technic Changeover Catch Fork\b/i.test(nameOf(p))) {
+      for (const q of overlapping(p)) {
+        if (getPartLocalConnectors(q).some((c) => c.kind === 'clutch_male')) matedPairs.add(pairKey(p.id, q.id));
+      }
+    }
+  }
+}
+
 export function buildCollisionContext(
   parts: PartInstance[],
   mates: Mate[] = [],
@@ -1107,6 +1218,7 @@ export function buildCollisionContext(
   addBearingClearancePairs(parts, matedPairs);
   addSeatedPointPairs(parts, matedPairs);
   addTopologyClearancePairs(parts, mates, matedPairs, restObbs);
+  addDesignedInsidePairs(parts, matedPairs, restObbs);
 
   // Only run rest-overlap detection when explicitly requested (e.g. model creation/save),
   // never during live loading or preview simulation.
@@ -1233,6 +1345,22 @@ export function detectPoseCollisions(
               }
             }
             if (spinsOnSymAxis) continue;
+          }
+          const px = u.position[0] - restPart.position[0];
+          const py = u.position[1] - restPart.position[1];
+          const pz = u.position[2] - restPart.position[2];
+          if (px * px + py * py + pz * pz <= 0.03 * 0.03) {
+            const vLen = Math.sqrt(vLenSq);
+            let spinsOnOriginAxis = false;
+            for (let k = 0; k < 3; k++) {
+              if ((symMask & (8 << k)) === 0) continue;
+              const ax = restObb.axes[k];
+              if (Math.abs(rx * ax.x + ry * ax.y + rz * ax.z) >= 0.999 * vLen) {
+                spinsOnOriginAxis = true;
+                break;
+              }
+            }
+            if (spinsOnOriginAxis) continue;
           }
         }
       }

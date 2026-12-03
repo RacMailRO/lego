@@ -18,6 +18,8 @@ import type {
 } from './mechanismGraph';
 import { analyzeMobility, type Mechanism, type MobilityOptions, type MobilityPart, type MobilityResult } from './mobility';
 import { detectSceneMatesCached, findClosedLinkLoops } from './sceneMates';
+import { isRubberBandPart } from './rubberBands';
+import { getShiftDrumProfile, grooveOffsetAt, type ShiftDrumProfile } from './shiftDrums';
 
 /** Parts wider than this across their axis (wheels, gears, turntables) are never "passive". */
 const SLENDER_MAX_WIDTH = 1.3;
@@ -181,6 +183,41 @@ function proximityLinks(
 
   const links: Array<[string, string]> = [];
   const attached = new Set<string>();
+
+  // A clip holds the bar it grips: a skeleton arm clipped on a handle and on a bar (42232 brake
+  // calipers), a flag clip on a bar. It rides on the smallest part around its bar axis point
+  // (the bar or handle, rather than the wheel whose box also covers it).
+  const tmpClip = new THREE.Vector3();
+  for (const p of unlinked) {
+    const clips = matePartById?.get(p.id)?.connectors.filter((c) => c.kind === 'clip') ?? [];
+    if (clips.length === 0) continue;
+    const q = new THREE.Quaternion(...p.quaternion);
+    for (const c of clips) {
+      tmpClip.set(...c.origin).applyQuaternion(q).add(new THREE.Vector3(...p.position));
+      const pt: Vec3 = [tmpClip.x, tmpClip.y, tmpClip.z];
+      let holder: PartInstance | null = null;
+      let smallest = Infinity;
+      for (const h of parts) {
+        if (h === p || excludeIds?.has(h.id)) continue;
+        const info = boxInfo.get(h.id);
+        if (!info) continue;
+        const centerDist = Math.hypot(h.position[0] - pt[0], h.position[1] - pt[1], h.position[2] - pt[2]);
+        if (pointToPartBox(pt, h, centerDist) > 0.05) continue;
+        const volume = (info.max.x - info.min.x) * (info.max.y - info.min.y) * (info.max.z - info.min.z);
+        if (volume < smallest) {
+          smallest = volume;
+          holder = h;
+        }
+      }
+      if (!holder) continue;
+      links.push([holder.id, p.id]);
+      attached.add(p.id);
+      // The held part still finds its own place below (a bar on the pin it sits in)
+      linked.add(holder.id);
+    }
+  }
+  for (const id of attached) linked.add(id);
+
   for (let pass = 0; pass < 32; pass++) {
     let added = false;
     const newlyLinked: PartInstance[] = [];
@@ -224,6 +261,49 @@ function proximityLinks(
     }
     if (!added) break;
     for (const p of newlyLinked) linked.add(p.id);
+  }
+  return links;
+}
+
+/** A differential casing (65414) clips onto the bevel or spur gear that closes it. */
+const DIFFERENTIAL_CASING = /^Technic Differential Casing\b/i;
+const CASING_GEAR_REACH = 2.5;
+
+/**
+ * The 2020+ differential is two parts: casing 65414 holds the planet gears on molded pins and
+ * clips rigidly onto a gear with a peghole on the same axis (28T 65413, 22T bevel 69761). Both
+ * only carry round holes, so no connector joins them: weld the casing to the nearest coaxial gear.
+ */
+export function differentialCasingLinks(
+  parts: PartInstance[],
+  matePartById: Map<string, MatePart>
+): Array<[string, string]> {
+  const links: Array<[string, string]> = [];
+  const worldDir = (q: Quat, v: Vec3): THREE.Vector3 => new THREE.Vector3(...v).applyQuaternion(new THREE.Quaternion(...q));
+  const worldPoint = (p: PartInstance, v: Vec3): THREE.Vector3 => worldDir(p.quaternion, v).add(new THREE.Vector3(...p.position));
+  for (const casing of parts) {
+    if (!DIFFERENTIAL_CASING.test(getPartDefinition(casing.partId)?.name ?? casing.name ?? '')) continue;
+    const axis = worldDir(casing.quaternion, [0, 0, 1]);
+    const origin = new THREE.Vector3(...casing.position);
+    let best: string | null = null;
+    let bestAlong = Infinity;
+    for (const other of parts) {
+      if (other === casing) continue;
+      const conns = matePartById.get(other.id)?.connectors ?? [];
+      // The casing clips onto a gear with a peghole; the side gears inside it sit on axles
+      if (!conns.some((c) => c.kind === 'pin_hole')) continue;
+      for (const c of conns) {
+        if (c.kind !== 'gear') continue;
+        if (Math.abs(worldDir(other.quaternion, c.axis).dot(axis)) < 0.99) continue;
+        const d = worldPoint(other, c.origin).sub(origin);
+        const along = d.dot(axis);
+        if (d.clone().addScaledVector(axis, -along).length() > 0.15) continue;
+        if (Math.abs(along) > CASING_GEAR_REACH || Math.abs(along) >= bestAlong) continue;
+        bestAlong = Math.abs(along);
+        best = other.id;
+      }
+    }
+    if (best) links.push([casing.id, best]);
   }
   return links;
 }
@@ -370,6 +450,11 @@ function worldBoxOf(part: PartInstance, local: THREE.Box3): THREE.Box3 {
  * channel of plates and bricks and only slides along its teeth. Without that guide it would
  * float on its pinion and tie rods. When a rack has no bearing mate at all, it gets a sliding
  * (prismatic) guide on the structural part it rests in, along its travel direction.
+ *
+ * The same holds for a rack carriage: a rack pinned to a beam that carries the tie rod towballs
+ * (42232) is held to nothing but its pinion and the ball joints. When the parts joined to the
+ * rack (gears and ball joints aside) close off by themselves, with no slide along the rack to
+ * the rest of the model, the carriage gets that guide on the part it rests on.
  */
 export function rackGuideMates(
   parts: PartInstance[],
@@ -394,32 +479,37 @@ export function rackGuideMates(
     if (local) worldBoxes.set(p.id, worldBoxOf(p, local));
   }
 
+  const partById = new Map(parts.map((p) => [p.id, p]));
   for (const rack of parts) {
     const rackConn = matePartById.get(rack.id)?.connectors.find((c) => c.kind === 'gear' && c.gear?.type === 'rack');
-    if (!rackConn || bearing.has(rack.id)) continue;
-    const rackBox = worldBoxes.get(rack.id);
-    if (!rackBox) continue;
-    const touch = rackBox.clone().expandByScalar(0.15);
-    const partners = partnersOf.get(rack.id) ?? new Set<string>();
+    if (!rackConn) continue;
+    const q = new THREE.Quaternion(...rack.quaternion);
+    const axis = new THREE.Vector3(...rackConn.axis).applyQuaternion(q).normalize();
+    const carriage = bearing.has(rack.id) ? unguidedRackCarriage(rack.id, axis, mates, partById) : new Set([rack.id]);
+    if (!carriage) continue;
     let support: PartInstance | null = null;
     let bestOverlap = 0;
-    for (const p of parts) {
-      if (p.id === rack.id || partners.has(p.id) || hasGear(p.id)) continue;
-      const box = worldBoxes.get(p.id);
-      if (!box || !box.intersectsBox(touch)) continue;
-      const inter = box.clone().intersect(touch);
-      const size = inter.getSize(new THREE.Vector3());
-      // Contact area of the touching faces (the thinnest extent is the gap direction)
-      const dims = [size.x, size.y, size.z].sort((a, b) => b - a);
-      const overlap = dims[0] * dims[1];
-      if (overlap > bestOverlap) {
-        bestOverlap = overlap;
-        support = p;
+    for (const member of carriage) {
+      const memberBox = worldBoxes.get(member);
+      if (!memberBox) continue;
+      const touch = memberBox.clone().expandByScalar(0.15);
+      const partners = partnersOf.get(member) ?? new Set<string>();
+      for (const p of parts) {
+        if (carriage.has(p.id) || partners.has(p.id) || hasGear(p.id)) continue;
+        const box = worldBoxes.get(p.id);
+        if (!box || !box.intersectsBox(touch)) continue;
+        const inter = box.clone().intersect(touch);
+        const size = inter.getSize(new THREE.Vector3());
+        // Contact area of the touching faces (the thinnest extent is the gap direction)
+        const dims = [size.x, size.y, size.z].sort((a, b) => b - a);
+        const overlap = dims[0] * dims[1];
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          support = p;
+        }
       }
     }
     if (!support) continue;
-    const q = new THREE.Quaternion(...rack.quaternion);
-    const axis = new THREE.Vector3(...rackConn.axis).applyQuaternion(q).normalize();
     const point = new THREE.Vector3(...rackConn.origin).applyQuaternion(q).add(new THREE.Vector3(...rack.position));
     guides.push({
       id: `rack-guide-${guides.length}`,
@@ -435,6 +525,50 @@ export function rackGuideMates(
     });
   }
   return guides;
+}
+
+/** Most parts a rack carriage may hold before it is taken to be part of the chassis. */
+const RACK_CARRIAGE_MAX_PARTS = 40;
+
+/**
+ * The parts joined to a rack by anything but gears and ball joints, when they close off by
+ * themselves and none of them slides along the rack's travel on the rest of the model (a guide
+ * axle, a slot): such a carriage is held only by its pinion and tie rods. Null otherwise.
+ */
+function unguidedRackCarriage(
+  rackId: string,
+  travel: THREE.Vector3,
+  mates: Mate[],
+  partById: Map<string, PartInstance>
+): Set<string> | null {
+  const adj = new Map<string, Mate[]>();
+  for (const m of mates) {
+    if (m.joint === 'gear' || m.joint === 'spherical') continue;
+    (adj.get(m.partAId) ?? (adj.set(m.partAId, []), adj.get(m.partAId)!)).push(m);
+    (adj.get(m.partBId) ?? (adj.set(m.partBId, []), adj.get(m.partBId)!)).push(m);
+  }
+  const slides: Mate[] = [];
+  const carriage = new Set([rackId]);
+  const queue = [rackId];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (partById.get(cur)?.mechanical?.fixed) return null;
+    for (const m of adj.get(cur) ?? []) {
+      // A slide along the travel is not crossed: it may be the guide the carriage runs on
+      if ((m.joint === 'prismatic' || m.joint === 'cylindrical') && Math.abs(new THREE.Vector3(...m.axis).dot(travel)) > 0.99) {
+        slides.push(m);
+        continue;
+      }
+      const next = m.partAId === cur ? m.partBId : m.partAId;
+      if (carriage.has(next)) continue;
+      carriage.add(next);
+      if (carriage.size > RACK_CARRIAGE_MAX_PARTS) return null;
+      queue.push(next);
+    }
+  }
+  // ...and it is one when it leads off the carriage
+  if (slides.some((m) => carriage.has(m.partAId) !== carriage.has(m.partBId))) return null;
+  return carriage;
 }
 
 /**
@@ -814,6 +948,81 @@ function detectChainLoops(
   return results;
 }
 
+/** How far a changeover drum's axis may sit from the ring's (studs): the fork spans the gap. */
+const DRUM_RING_MIN_GAP = 2.5;
+const DRUM_RING_MAX_GAP = 5;
+/** The towball in a drum's groove: its pin sits this far from the drum axis (drum radius 1.5). */
+const DRUM_FOLLOWER_MIN_R = 1.2;
+const DRUM_FOLLOWER_MAX_R = 2.6;
+
+/**
+ * The changeover drum that shifts a driving ring, if any: a drum with a cam groove on an axis
+ * parallel to the ring's, level with it, and a towball (the follower) between the two whose pin
+ * sits just off the drum surface. The follower drags its fork, the parts hinged or fixed to it.
+ */
+function findShiftDrum(
+  ringId: string,
+  ringO: THREE.Vector3,
+  ringAx: THREE.Vector3,
+  parts: PartInstance[],
+  mates: Mate[]
+): GearboxSelectorSpec['drum'] | undefined {
+  const perp = (v: THREE.Vector3, axis: THREE.Vector3) => v.clone().addScaledVector(axis, -v.dot(axis));
+  let best: { drum: PartInstance; profile: ShiftDrumProfile; axis: THREE.Vector3; gap: number } | null = null;
+  for (const d of parts) {
+    const profile = getShiftDrumProfile(d.partId);
+    if (!profile) continue;
+    const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(new THREE.Quaternion(...d.quaternion));
+    if (Math.abs(axis.dot(ringAx)) < 0.98) continue;
+    const rel = new THREE.Vector3(...d.position).sub(ringO);
+    if (Math.abs(rel.dot(ringAx)) > 1.2) continue;
+    const gap = perp(rel, ringAx).length();
+    if (gap < DRUM_RING_MIN_GAP || gap > DRUM_RING_MAX_GAP) continue;
+    if (!best || gap < best.gap) best = { drum: d, profile, axis, gap };
+  }
+  if (!best) return undefined;
+  const drumO = new THREE.Vector3(...best.drum.position);
+
+  // The towball: off the drum surface, within the drum's length, between drum and ring
+  let follower: PartInstance | null = null;
+  let followerDist = Infinity;
+  for (const f of parts) {
+    if (f.id === ringId || f.id === best.drum.id || f.mechanical?.fixed) continue;
+    const rel = new THREE.Vector3(...f.position).sub(drumO);
+    if (Math.abs(rel.dot(best.axis)) > 1.1) continue;
+    const r = perp(rel, best.axis).length();
+    if (r < DRUM_FOLLOWER_MIN_R || r > DRUM_FOLLOWER_MAX_R) continue;
+    const toRing = perp(new THREE.Vector3(...f.position).sub(ringO), ringAx).length();
+    if (toRing >= best.gap) continue;
+    if (r < followerDist) {
+      followerDist = r;
+      follower = f;
+    }
+  }
+  if (!follower) return undefined;
+
+  // The fork: everything hinged or fixed to the towball (not the rails it slides on)
+  const followers = new Set<string>([follower.id]);
+  for (const m of mates) {
+    if (m.joint === 'prismatic' || m.joint === 'cylindrical' || m.joint === 'gear') continue;
+    const other = m.partAId === follower.id ? m.partBId : m.partBId === follower.id ? m.partAId : null;
+    if (other && other !== ringId && other !== best.drum.id) followers.add(other);
+  }
+
+  const local = new THREE.Vector3(...follower.position)
+    .sub(drumO)
+    .applyQuaternion(new THREE.Quaternion(...best.drum.quaternion).invert());
+  const followerAngle = Math.atan2(local.y, local.x);
+  return {
+    drumPartId: best.drum.id,
+    followerPartIds: [...followers],
+    axis: [best.axis.x, best.axis.y, best.axis.z],
+    followerAngle,
+    restOffset: grooveOffsetAt(best.profile, followerAngle),
+    samples: best.profile.samples,
+  };
+}
+
 function detectGearboxSelectors(
   parts: PartInstance[],
   matePartById: Map<string, MatePart>,
@@ -887,10 +1096,13 @@ function detectGearboxSelectors(
     const minAbsS = Math.min(negAbsS, posAbsS);
     const shiftDistance = Number(Math.min(0.55, Math.max(0.35, minAbsS - 1.0)).toFixed(3));
 
+    // A changeover drum beside the ring shifts it through a fork; otherwise look for a lever
+    const drum = findShiftDrum(p.id, ringO, ringAx, parts, mates);
+
     // Discover optional pivoted changeover catch lever perpendicular to ringAx
     let catchCluster: GearboxSelectorSpec['catchCluster'] | undefined;
     let bestPivotScore = Infinity;
-    for (const cp of parts) {
+    for (const cp of drum ? [] : parts) {
       if (cp.id === p.id || cp.mechanical?.fixed) continue;
       const cmp = matePartById.get(cp.id);
       if (!cmp) continue;
@@ -943,6 +1155,7 @@ function detectGearboxSelectors(
       }
     }
 
+
     rawSelectors.push({
       sortPos: p.position,
       spec: {
@@ -954,6 +1167,7 @@ function detectGearboxSelectors(
         ...(negGearPartId ? { negGearPartId } : {}),
         ...(posGearPartId ? { posGearPartId } : {}),
         ...(catchCluster ? { catchCluster } : {}),
+        ...(drum ? { drum } : {}),
       },
     });
   }
@@ -1061,6 +1275,22 @@ function enrichGearboxSelectors(
         const sign = dot * (mem?.ratio ?? 1);
         sel.catchCluster.modeId = bestCatch.id;
         sel.catchCluster.modeAxisSign = Math.abs(sign) > 1e-4 ? sign : 1;
+      }
+    }
+    if (sel.drum) {
+      const drumId = sel.drum.drumPartId;
+      let bestDrum: { mode: AssemblyMode; sign: number } | null = null;
+      for (const m of allModes) {
+        const mem = m.members.find((x) => x.partId === drumId && x.mode === 'rotate');
+        if (!mem || Math.abs(mem.ratio) < 1e-6) continue;
+        if (bestDrum && m.members.length >= bestDrum.mode.members.length) continue;
+        const a = sel.drum.axis;
+        const sign = mem.ratio * (mem.axis[0] * a[0] + mem.axis[1] * a[1] + mem.axis[2] * a[2]);
+        bestDrum = { mode: m, sign };
+      }
+      if (bestDrum) {
+        sel.drum.modeId = bestDrum.mode.id;
+        sel.drum.modeAxisSign = bestDrum.sign;
       }
     }
     if (sel.negGearPartId) {
@@ -1217,17 +1447,21 @@ export function analyzeSceneMobility(
   const t1 = now();
 
   const turntableGroundIds = findTurntableGroundPartIds(parts, matePartById, mates);
+  // A rubber band is a spring between the parts it loops (rubberBands.ts), never a rigid link:
+  // it stays out of the rigid graph and is posed from its anchors during preview
+  const bandIds = new Set(parts.filter(isRubberBandPart).map((p) => p.id));
   const mobilityParts = parts.map((p, i) => {
     const mp = describePart(p, mateParts[i].connectors);
-    return turntableGroundIds.has(p.id) ? { ...mp, fixed: true } : mp;
+    return turntableGroundIds.has(p.id) || bandIds.has(p.id) ? { ...mp, fixed: true } : mp;
   });
   const mobility = analyzeMobility(mobilityParts, mates, {
     ...mobilityOptions,
     rigidLinks: [
       ...(mobilityOptions.rigidLinks ?? []),
-      ...proximityLinks(parts, mates, chainLoopPartIds, matePartById),
+      ...proximityLinks(parts, mates, new Set([...chainLoopPartIds, ...bandIds]), matePartById),
       ...studLinks(parts, matePartById, mates),
       ...frictionPinLinks(mates),
+      ...differentialCasingLinks(parts, matePartById),
     ],
   });
   const t2 = now();

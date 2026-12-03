@@ -6,11 +6,25 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.20.0';
+export const APP_VERSION = '0.21.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.21.0',
+    date: '2026-12-03',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Panou dreapta cu taburi, cutia de viteze 42232 (tamburi, diferențial), elastice, mai puține suprapuneri false',
+    changes: [
+      'Panoul din dreapta are taburi (Piesă, Ierarhie, Mecanisme, Probleme), fiecare pe toată înălțimea; ierarhia se derulează la piesa selectată.',
+      'Mecanismele se pot extinde ca grupuri virtuale: piesele de același tip pe un rând (ex. Axle 5 ×13), clic selectează; căutare în ansambluri și secțiunea Comenzi restrângibilă.',
+      'Fit model rulează la finalul încărcării modelului, după ce dispare ecranul de încărcare.',
+      'Tamburii de schimbare (7445, 7446, 4158) mută inelele de cuplare după profilul canelurii; carcasa diferențialului se rotește cu roata dințată; pinionii conici 14T/22T noi și roțile 4143/65413 sunt recunoscute corect.',
+      'Elasticele lucrează ca arcuri, direcția 42232 (cu ansamblul roții) e detectată complet, pistoanele nu mai sunt blocate de pini, ambreiajele cutiei de viteze au conectori.',
+      'Suprapunerile false pe 42232 scad de la 686 la 176 (piese rotunde care se rotesc pe loc, cleme, bare prin găuri, tamburi, furci de cuplare); dinții roților care se angrenează sunt aliniați automat la încărcare.',
+    ],
+  },
   {
     version: '0.20.0',
     date: '2026-12-03',

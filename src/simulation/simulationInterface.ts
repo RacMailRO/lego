@@ -1,5 +1,7 @@
 import type { Connection, PartInstance } from '../core/types';
 import { detectSceneMatesCached } from './sceneMates';
+import { addSeatedPointPairs } from './collision';
+import { detectRubberBands } from './rubberBands';
 
 export interface MechanicalValidationIssue {
   id: string;
@@ -31,6 +33,12 @@ export const structuralValidator: MechanicalSimulator = {
       connectedPartIds.add(m.partAId);
       connectedPartIds.add(m.partBId);
     }
+    // ...and so does a plate pressed on studs or a tyre on its rim (no mechanical joint)
+    const seated = new Set<string>();
+    addSeatedPointPairs(parts, seated);
+    for (const key of seated) for (const id of key.split('|')) connectedPartIds.add(id);
+    // ...and a rubber band looped around parts holds on them (as a spring)
+    for (const band of detectRubberBands(parts)) connectedPartIds.add(band.bandId);
 
     const floating = parts.filter((p) => !connectedPartIds.has(p.id));
     if (floating.length > 0 && connections.length > 0) {

@@ -185,6 +185,7 @@ function MotorSimulationTicker() {
     if (state.editorMode === 'preview' && state.motorPlaying) {
       state.stepMotors(Math.min(delta, 0.05));
     }
+    if (state.editorMode === 'preview') state.relaxRubberBands(Math.min(delta, 0.05));
   });
   return null;
 }

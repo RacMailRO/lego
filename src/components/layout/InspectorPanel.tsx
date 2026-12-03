@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
   Lock,
@@ -17,6 +17,10 @@ import {
   Ungroup,
   PanelRightClose,
   X,
+  SlidersHorizontal,
+  ListTree,
+  Cog,
+  AlertTriangle,
 } from 'lucide-react';
 import { LEGO_COLORS, TECHNIC_COLORS } from '../../core/constants';
 import { getPartDefinition } from '../../parts/library';
@@ -26,6 +30,9 @@ import { MechanismMapPanel } from '../viewport/MechanismMapPanel';
 import { ConnectAlignPanel } from '../viewport/ConnectAlignPanel';
 import { ProblemsPanel } from './ProblemsPanel';
 import { FlexPathInspector } from './FlexPathInspector';
+import { AssemblyPartsTree } from './AssemblyPartsTree';
+
+type InspectorTab = 'part' | 'tree' | 'mech' | 'problems';
 
 export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = false }) => {
   const parts = useStudioStore((s) => s.parts);
@@ -38,6 +45,8 @@ export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fa
   const previewSession = useStudioStore((s) => s.previewSession);
   const problemsPanelOpen = useStudioStore((s) => s.problemsPanelOpen);
   const setRightSidebarOpen = useStudioStore((s) => s.setRightSidebarOpen);
+  const setProblemsPanelOpen = useStudioStore((s) => s.setProblemsPanelOpen);
+  const analysis = editorMode === 'preview' ? previewSession?.analysis ?? null : null;
 
   const selectPart = useStudioStore((s) => s.selectPart);
   const setPartTransform = useStudioStore((s) => s.setPartTransform);
@@ -67,6 +76,39 @@ export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fa
   const [showAllColors, setShowAllColors] = useState(false);
   const [colorSearch, setColorSearch] = useState('');
   const [colorGroup, setColorGroup] = useState<'ALL' | 'Solid' | 'Transparent' | 'Metal' | 'Rubber'>('ALL');
+  const [tab, setTab] = useState<InspectorTab>(editorMode === 'preview' ? 'mech' : 'part');
+  const [mechGroupsOpen, setMechGroupsOpen] = useState(false);
+  const [openVirtualAssemblies, setOpenVirtualAssemblies] = useState<Record<string, boolean>>({});
+  const treeScrollRef = useRef<HTMLDivElement>(null);
+
+  // Entering the preview shows the mechanisms, going back to editing shows the part
+  const [tabMode, setTabMode] = useState(editorMode);
+  if (tabMode !== editorMode) {
+    setTabMode(editorMode);
+    setTab(editorMode === 'preview' ? 'mech' : 'part');
+  }
+
+  // The status-bar "problems" button opens its own tab; closing it returns to the previous one
+  const activeTab: InspectorTab = problemsPanelOpen
+    ? 'problems'
+    : tab === 'mech' && !analysis
+      ? 'tree'
+      : tab;
+  const openTab = (next: InspectorTab) => {
+    if (next === 'problems') {
+      setProblemsPanelOpen(true);
+      return;
+    }
+    if (problemsPanelOpen) setProblemsPanelOpen(false);
+    setTab(next);
+  };
+
+  // Keep the selected part in view in the hierarchy
+  useEffect(() => {
+    if (activeTab !== 'tree' || selectedIds.length === 0) return;
+    const el = treeScrollRef.current?.querySelector<HTMLElement>(`[data-part-row="${CSS.escape(selectedIds[0])}"]`);
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [activeTab, selectedIds]);
 
   const filteredLegoColors = useMemo(() => {
     const q = colorSearch.trim().toLowerCase();
@@ -142,14 +184,43 @@ export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fa
         isDrawer ? 'w-full' : 'w-72 shrink-0'
       } bg-[#1e2228] border-l border-neutral-800 flex flex-col h-full`}
     >
-      <div className="px-3 py-2.5 border-b border-neutral-800 flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wider text-neutral-300 truncate">
-          {editorMode === 'preview' ? 'Mecanisme & Scenă' : 'Inspector Proprietăți'}
-        </span>
+      <div className="flex items-stretch border-b border-neutral-800 bg-[#1b1f26]" role="tablist">
+        {(
+          [
+            ['part', 'Piesă', SlidersHorizontal, selectedIds.length > 1 ? String(selectedIds.length) : null],
+            ['tree', 'Ierarhie', ListTree, String(parts.length)],
+            ...(analysis
+              ? ([['mech', 'Mecanisme', Cog, String(analysis.assemblies.length)]] as const)
+              : []),
+            ['problems', 'Probleme', AlertTriangle, null],
+          ] as const
+        ).map(([key, label, Icon, badge]) => {
+          const active = activeTab === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => openTab(key)}
+              title={label}
+              data-testid={`inspector-tab-${key}`}
+              className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-1 py-2 text-[11px] border-b-2 transition ${
+                active
+                  ? 'border-blue-400 text-neutral-100 bg-[#1e2228]'
+                  : 'border-transparent text-neutral-400 hover:text-neutral-200'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              {active && <span className="truncate">{label}</span>}
+              {badge && <span className="text-[9px] text-neutral-500 shrink-0">{badge}</span>}
+            </button>
+          );
+        })}
         <button
           type="button"
           onClick={() => setRightSidebarOpen(false)}
-          className="p-1 -mr-1 rounded text-neutral-400 hover:text-white hover:bg-neutral-800 transition shrink-0"
+          className="px-2 text-neutral-400 hover:text-white hover:bg-neutral-800 transition shrink-0"
           title="Ascunde panoul"
           data-testid="close-inspector-btn"
         >
@@ -157,13 +228,19 @@ export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fa
         </button>
       </div>
 
+      {activeTab === 'part' && (
       <div className="flex-1 overflow-y-auto p-3 space-y-4">
         {!primary ? (
-          editorMode === 'edit' ? (
-            <div className="text-xs text-neutral-500 py-4 text-center border border-dashed border-neutral-800 rounded">
-              Selectează o piesă sau un grup din scenă pentru a edita proprietățile.
-            </div>
-          ) : null
+          <div className="text-xs text-neutral-500 py-6 px-3 text-center border border-dashed border-neutral-800 rounded space-y-2">
+            <div>Selectează o piesă din scenă sau din ierarhie.</div>
+            <button
+              type="button"
+              onClick={() => openTab('tree')}
+              className="text-blue-400 hover:text-blue-300"
+            >
+              Deschide ierarhia →
+            </button>
+          </div>
         ) : (
           <>
             {/* Header Info */}
@@ -418,9 +495,11 @@ export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fa
             </div>
           </>
         )}
+      </div>
+      )}
 
-        {/* Scene Hierarchy */}
-        <div className="pt-2 border-t border-neutral-800">
+      {activeTab === 'tree' && (
+        <div className="flex-1 min-h-0 flex flex-col p-3">
           <div className="flex items-center justify-between gap-1 mb-1.5">
             <div className="text-[11px] font-medium text-neutral-400 truncate">
               Ierarhie (<span className="text-amber-300 font-semibold">{parts.length}</span>, {groups.length} gr.)
@@ -496,7 +575,46 @@ export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fa
             />
           )}
 
-          <div className="space-y-1 max-h-72 overflow-y-auto pr-0.5">
+          <div ref={treeScrollRef} className="flex-1 min-h-0 space-y-1 overflow-y-auto pr-0.5">
+            {analysis && analysis.assemblies.length > 0 && !hierarchySearch.trim() && (
+              <div className="pb-1 mb-1 border-b border-neutral-800">
+                <button
+                  type="button"
+                  onClick={() => setMechGroupsOpen((v) => !v)}
+                  className="w-full flex items-center gap-1 px-1 py-1 rounded text-[11px] text-emerald-300 hover:bg-[#242933]"
+                  title="Grupuri virtuale: piesele fiecărui mecanism mobil"
+                >
+                  {mechGroupsOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                  <Cog className="w-3 h-3" />
+                  <span className="font-medium">Mecanisme</span>
+                  <span className="ml-auto text-[10px] text-neutral-500">{analysis.assemblies.length}</span>
+                </button>
+                {mechGroupsOpen &&
+                  analysis.assemblies.map((asm) => {
+                    const isOpen = Boolean(openVirtualAssemblies[asm.id]);
+                    return (
+                      <div key={asm.id}>
+                        <button
+                          type="button"
+                          onClick={() => setOpenVirtualAssemblies((prev) => ({ ...prev, [asm.id]: !prev[asm.id] }))}
+                          className="w-full flex items-center gap-1 pl-4 pr-1.5 py-0.5 rounded text-[11px] text-neutral-300 hover:bg-[#242933]"
+                          title={asm.name}
+                        >
+                          {isOpen ? (
+                            <ChevronDown className="w-3 h-3 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3 h-3 shrink-0" />
+                          )}
+                          <span className="truncate">{asm.name}</span>
+                          <span className="ml-auto shrink-0 text-[10px] text-neutral-500">{asm.partIds.length}</span>
+                        </button>
+                        {isOpen && <AssemblyPartsTree partIds={asm.partIds} indent={22} />}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+
             {(() => {
               const q = hierarchySearch.trim().toLowerCase();
               const renderPartRow = (p: (typeof parts)[number], depth: number) => {
@@ -505,6 +623,7 @@ export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fa
                 return (
                   <div
                     key={p.id}
+                    data-part-row={p.id}
                     style={{ paddingLeft: `${depth * 12 + 6}px` }}
                     className={`group flex items-center justify-between gap-1 pr-1.5 py-1 rounded text-[11px] transition ${
                       isSelected
@@ -715,16 +834,11 @@ export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fa
             })()}
           </div>
         </div>
-      </div>
-
-      {problemsPanelOpen && <ProblemsPanel />}
-      {editorMode === 'edit' && activeTool === 'connect' && <ConnectAlignPanel />}
-      {editorMode === 'preview' && previewSession?.analysis && (
-        <MechanismMapPanel
-          analysis={previewSession.analysis}
-          expanded={editorMode === 'preview'}
-        />
       )}
+
+      {activeTab === 'mech' && analysis && <MechanismMapPanel analysis={analysis} expanded embedded />}
+      {activeTab === 'problems' && <ProblemsPanel embedded />}
+      {editorMode === 'edit' && activeTool === 'connect' && <ConnectAlignPanel />}
     </aside>
   );
 };
