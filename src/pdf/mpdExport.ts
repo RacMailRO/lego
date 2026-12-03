@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { PartInstance } from '../core/types';
+import { getPartDefinition } from '../parts/library';
 
 /**
  * Stepped LDraw MPD writer: the inverse of src/ldraw/mpdImporter.ts placement math
@@ -25,6 +26,11 @@ export interface MpdExportOptions {
   colorCodeFor: (part: PartInstance) => number | string;
   /** Parts not listed in any step go into a final step (default true). */
   includeUnassigned?: boolean;
+  /**
+   * Text of a part file the model references that a standard LDraw library lacks (custom or
+   * inline geometry from an imported .mpd), or null: such files are written into the .mpd.
+   */
+  embeddedFile?: (name: string) => string | null;
 }
 
 function fmt(n: number): string {
@@ -35,8 +41,14 @@ function fmt(n: number): string {
 
 /** LDraw part file name (without .dat) and whether the instance is an X-mirrored variant. */
 export function ldrawFileForPart(part: PartInstance): { file: string; mirrored: boolean } | null {
-  if (!part.partId.startsWith('ldraw-')) return null;
-  let id = part.partId.slice('ldraw-'.length);
+  let id: string;
+  if (part.partId.startsWith('ldraw-')) id = part.partId.slice('ldraw-'.length);
+  else {
+    // built-in library parts drawn from an LDraw file
+    const spec = getPartDefinition(part.partId)?.geometrySpec;
+    if (spec?.kind !== 'ldraw') return null;
+    id = spec.ldrawId.replace(/\.dat$/i, '');
+  }
   const mirrored = id.endsWith(MIRROR_SUFFIX);
   if (mirrored) id = id.slice(0, -MIRROR_SUFFIX.length);
   return { file: `${id}.dat`, mirrored };
@@ -96,5 +108,37 @@ export function exportPartsToSteppedMPD(parts: PartInstance[], opts: MpdExportOp
     );
   }
   out.push('0 NOFILE', '');
+  if (opts.embeddedFile) {
+    out.push(...embeddedFileBlocks(parts.filter((p) => used.has(p.id)), opts.embeddedFile));
+  }
   return out.join('\r\n');
+}
+
+/** Sub-file names a part file refers to (type 1 lines). */
+function subFileRefs(text: string): string[] {
+  const refs: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim().split(/\s+/);
+    if (t[0] === '1' && t.length >= 15) refs.push(t.slice(14).join(' '));
+  }
+  return refs;
+}
+
+/** "0 FILE" blocks for the embedded part files the parts use, and the embedded files those use. */
+function embeddedFileBlocks(parts: PartInstance[], lookup: (name: string) => string | null): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const queue = parts.map((p) => ldrawFileForPart(p)?.file).filter((f): f is string => !!f);
+  while (queue.length > 0) {
+    const name = queue.shift() as string;
+    const key = name.replace(/\\/g, '/').toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const text = lookup(name);
+    if (text === null) continue;
+    const body = text.split(/\r?\n/).filter((l) => !/^0\s+(NO)?FILE\b/i.test(l));
+    out.push(`0 FILE ${name}`, ...body, '0 NOFILE', '');
+    queue.push(...subFileRefs(text));
+  }
+  return out;
 }

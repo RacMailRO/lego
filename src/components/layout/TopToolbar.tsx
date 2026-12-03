@@ -49,6 +49,7 @@ import {
   saveProjectToDB,
 } from '../../storage/projectStorage';
 import { importMPDToProject } from '../../ldraw/mpdImporter';
+import { downloadSceneMPD } from '../../ldraw/mpdSceneExport';
 import { ProjectModal } from './ProjectModal';
 import { ChangelogModal } from './ChangelogModal';
 import { ProjectMenu, type ProjectMenuAction } from './ProjectMenu';
@@ -132,6 +133,26 @@ export const TopToolbar: React.FC = () => {
     markSaved();
   };
 
+  /** Scene as an LDraw .mpd (rest pose while a mechanism preview runs). */
+  const handleExportMpd = async () => {
+    const st = useStudioStore.getState();
+    const parts = st.previewSession ? st.previewSession.restParts : st.parts;
+    if (parts.length === 0) {
+      alert('Scena e goală: nimic de exportat.');
+      return;
+    }
+    try {
+      const res = await downloadSceneMPD(parts, projectName || 'model');
+      if (res.skipped > 0) {
+        alert(
+          `Export .mpd: ${res.written} piese. ${res.skipped} piese generate de aplicație (fără fișier LDraw) au fost omise.`
+        );
+      }
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Eroare la export .mpd.');
+    }
+  };
+
   const handleProjectAction = (action: ProjectMenuAction) => {
     switch (action) {
       case 'new':
@@ -153,6 +174,9 @@ export const TopToolbar: React.FC = () => {
         break;
       case 'export':
         exportProjectToJSON(toProjectData());
+        break;
+      case 'exportMpd':
+        void handleExportMpd();
         break;
     }
   };
@@ -908,6 +932,17 @@ export const TopToolbar: React.FC = () => {
                 >
                   <Download className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">Export JSON</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleExportMpd();
+                    setMoreMenuOpen(false);
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-[#15181d] border border-neutral-800 text-neutral-200 text-[11px]"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Export .mpd</span>
                 </button>
                 <button
                   type="button"

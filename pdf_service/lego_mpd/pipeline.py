@@ -567,8 +567,9 @@ def _build_reference_index(inv, layout: ProjectLayout, cfg: dict, log):
     from .visual_match import get_embedder, ReferenceIndex
     vm_cfg = cfg.get("visual_match", {}) or {}
     embedder = get_embedder(vm_cfg.get("backend", "auto"), vm_cfg.get("model", "facebook/dinov2-small"))
-    index = ReferenceIndex(inv, layout.rebrickable_cache, embedder)
-    log(f"visual matching: {embedder.name}, {len(index)} reference pictures")
+    index = ReferenceIndex(inv, layout.rebrickable_cache, embedder, workspace=layout.workspace_root)
+    log(f"visual matching: {embedder.name}, {len(index)} reference pictures "
+        f"({index.exemplar_count} learned from confirmed steps)")
     return index if len(index) else None
 
 

@@ -6,11 +6,24 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.18.1';
+export const APP_VERSION = '0.19.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.19.0',
+    date: '2026-12-03',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Export .mpd, învățare din pașii PDF salvați, sugestii de așezare la hover, închiderea îmbinărilor aproape aliniate',
+    changes: [
+      'Proiect → „Export LDraw .mpd”: modelul se salvează ca fișier LDraw cu câte un 0 STEP pe pas de construcție, culori LDraw și piesele personalizate (arcuri, furtunuri generate) incluse în fișier; se redeschide cu importul existent.',
+      'Pașii PDF terminați învață recunoașterea pieselor: pozele confirmate devin exemple pentru potrivirea vizuală (top-1 de la 57% la 71% pe proiectele salvate).',
+      'Sugestiile de așezare se antrenează și pe modelele construite efectiv din pașii salvați.',
+      'Sugestiile de așezare arată doar marcaje numerotate; piesa fantomă apare numai la hover pe marcaj (sau pe butonul din panoul PDF) și dispare după ce piesa a fost așezată.',
+      'Îmbinările aproape aliniate (sub 0,1 stud) se închid automat la reconstruirea din pașii PDF; butonul „Aliniază toți” din Probleme le închide pe toate. La 42233 roata dințată pivotează din nou roțile din spate.',
+    ],
+  },
   {
     version: '0.18.1',
     date: '2026-12-03',

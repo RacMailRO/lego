@@ -554,7 +554,14 @@ async def add_step_record(project_id: str, request: Request) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     with _jobs_lock, path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
-    return {"ok": True, "records": _count_records(project_id)}
+    # the confirmed parts teach visual matching how they look in the manuals
+    try:
+        from lego_mpd.exemplars import add_from_record
+        exemplars = add_from_record(layout.root, record)
+    except Exception as exc:  # never lose the record over the exemplars
+        print(f"exemplars for {project_id}/{step_key} failed: {exc}")
+        exemplars = 0
+    return {"ok": True, "records": _count_records(project_id), "exemplars": exemplars}
 
 
 REBUILD_KEYS = ("step", "added_parts", "model_before", "connections", "recorded_at", "server_received_at")

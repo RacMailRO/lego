@@ -20,6 +20,7 @@ import {
 } from '../../simulation/sceneMates';
 import { buildCollisionContext } from '../../simulation/collision';
 import { getPartDefinition } from '../../parts/library';
+import { SMALL_MISALIGNMENT } from '../../snap/dofConnectSolver';
 
 export const ProblemsPanel: React.FC = () => {
   const parts = useStudioStore((s) => s.parts);
@@ -29,6 +30,7 @@ export const ProblemsPanel: React.FC = () => {
   const selectPart = useStudioStore((s) => s.selectPart);
   const autoResolveOverlaps = useStudioStore((s) => s.autoResolveOverlaps);
   const alignMisalignedConnector = useStudioStore((s) => s.alignMisalignedConnector);
+  const alignAllSmallMisalignments = useStudioStore((s) => s.alignAllSmallMisalignments);
   const connectFeedback = useStudioStore((s) => s.connectFeedback);
   const setConnectFeedback = useStudioStore((s) => s.setConnectFeedback);
   const setProblemsPanelOpen = useStudioStore((s) => s.setProblemsPanelOpen);
@@ -222,8 +224,24 @@ export const ProblemsPanel: React.FC = () => {
                 })}
                 {misalignedConnectors.length > 0 && (
                   <div className="pt-1.5 mt-1 border-t border-neutral-800/70 space-y-1">
-                    <div className="text-[10px] font-semibold text-amber-300/90 px-0.5">
-                      Conectori nealiniați ({misalignedConnectors.length})
+                    <div className="flex items-center justify-between gap-2 px-0.5">
+                      <span className="text-[10px] font-semibold text-amber-300/90">
+                        Conectori nealiniați ({misalignedConnectors.length})
+                      </span>
+                      {misalignedConnectors.some((m) => m.distance <= SMALL_MISALIGNMENT) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            alignAllSmallMisalignments();
+                            setInspectedIssue(null);
+                            setScanTick((t) => t + 1);
+                          }}
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-700/80 hover:bg-sky-600 text-white text-[10px] font-medium transition"
+                          title={`Închide toate îmbinările cu decalaj sub ${SMALL_MISALIGNMENT} stud, fiecare cu subansamblul ei`}
+                        >
+                          <Wrench className="w-2.5 h-2.5" /> Aliniază toți
+                        </button>
+                      )}
                     </div>
                     {misalignedConnectors.map((item) => {
                       const isActive =

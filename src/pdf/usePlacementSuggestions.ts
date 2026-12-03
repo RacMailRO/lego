@@ -56,6 +56,12 @@ interface PlacementSuggestionState {
   suggestions: RankedSuggestion[];
   hint: StepLayoutHint | null;
   activeIndex: number;
+  /** suggestion under the mouse (its marker or its button): the only one drawn as a ghost */
+  hoverIndex: number | null;
+  /** Tab / digit keys were used: the highlighted suggestion is drawn without hovering */
+  keyboard: boolean;
+  /** the part's pose when the suggestions were made: moving it away from there places it */
+  restPose: { position: Vec3; quaternion: Quat } | null;
   computing: boolean;
   log: Record<string, SuggestionLogEntry>;
 
@@ -69,6 +75,7 @@ interface PlacementSuggestionState {
   rerank: () => void;
   cycle: (delta: number) => void;
   setActive: (index: number) => void;
+  setHover: (index: number | null) => void;
   /** Places the part at suggestion `index` (default: the highlighted one) */
   accept: (index?: number) => void;
   dismiss: () => void;
@@ -102,6 +109,9 @@ export const usePlacementSuggestions = create<PlacementSuggestionState>((set, ge
   suggestions: [],
   hint: null,
   activeIndex: 0,
+  hoverIndex: null,
+  keyboard: false,
+  restPose: null,
   computing: false,
   log: {},
 
@@ -109,7 +119,17 @@ export const usePlacementSuggestions = create<PlacementSuggestionState>((set, ge
     const studio = useStudioStore.getState();
     const moving = studio.parts.find((p) => p.id === partId);
     if (!moving) return;
-    set({ partId, pool: [], suggestions: [], hint, activeIndex: 0, computing: true });
+    set({
+      partId,
+      pool: [],
+      suggestions: [],
+      hint,
+      activeIndex: 0,
+      hoverIndex: null,
+      keyboard: false,
+      restPose: { position: [...moving.position] as Vec3, quaternion: [...moving.quaternion] as Quat },
+      computing: true,
+    });
     // let the "computing" state paint before the synchronous search
     await new Promise((r) => setTimeout(r, 0));
     const t: StepTargets = Array.isArray(targets) ? { current: targets, previous: [] } : targets;
@@ -157,12 +177,19 @@ export const usePlacementSuggestions = create<PlacementSuggestionState>((set, ge
     const entry = partId ? log[partId] : undefined;
     set({
       activeIndex: (get().activeIndex + delta + n) % n,
+      keyboard: true,
+      hoverIndex: null,
       ...(entry && partId ? { log: { ...log, [partId]: { ...entry, cycles: (entry.cycles ?? 0) + 1 } } } : {}),
     });
   },
 
   setActive: (index) => {
     if (index >= 0 && index < get().suggestions.length) set({ activeIndex: index });
+  },
+
+  setHover: (index) => {
+    if (index === null) set({ hoverIndex: null });
+    else if (index >= 0 && index < get().suggestions.length) set({ hoverIndex: index, activeIndex: index, keyboard: false });
   },
 
   accept: (index) => {
@@ -180,6 +207,9 @@ export const usePlacementSuggestions = create<PlacementSuggestionState>((set, ge
       pool: [],
       suggestions: [],
       activeIndex: 0,
+      hoverIndex: null,
+      keyboard: false,
+      restPose: null,
       log: entry
         ? { ...log, [partId]: { ...entry, accepted_rank: i + 1, ms_to_accept: shownAt ? Date.now() - shownAt : null } }
         : log,
@@ -194,6 +224,9 @@ export const usePlacementSuggestions = create<PlacementSuggestionState>((set, ge
       pool: [],
       suggestions: [],
       activeIndex: 0,
+      hoverIndex: null,
+      keyboard: false,
+      restPose: null,
       computing: false,
       ...(entry && partId ? { log: { ...log, [partId]: { ...entry, dismissed: true } } } : {}),
     });

@@ -19,7 +19,8 @@ export type ProjectMenuAction =
   | 'versions'
   | 'myModels'
   | 'import'
-  | 'export';
+  | 'export'
+  | 'exportMpd';
 
 interface MenuItem {
   action: ProjectMenuAction;
@@ -45,6 +46,7 @@ const SECTIONS: MenuItem[][] = [
   [
     { action: 'import', label: 'Import JSON / MPD / LDR…', icon: Upload, iconClass: 'text-emerald-400' },
     { action: 'export', label: 'Export JSON', icon: Download },
+    { action: 'exportMpd', label: 'Export LDraw .mpd', icon: Download, iconClass: 'text-amber-300' },
   ],
 ];
 

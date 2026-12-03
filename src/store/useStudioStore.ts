@@ -76,7 +76,7 @@ import {
 } from '../simulation/previewEnvironment';
 import { discoverRemoteControls, type RemoteControlLayout } from '../simulation/remoteControl';
 import { detectSceneMatesCached, type MisalignedConnector } from '../simulation/sceneMates';
-import { solveSubassemblyAlignment } from '../snap/dofConnectSolver';
+import { alignSmallMisalignments, solveSubassemblyAlignment } from '../snap/dofConnectSolver';
 import { pruneBrokenConnections } from '../snap/snapEngine';
 import { deformFlexMembers, syncFlexToMembers } from '../flex/flexPath';
 
@@ -220,6 +220,8 @@ export interface StudioState {
   resetVehiclePose: () => void;
   autoResolveOverlaps: () => void;
   alignMisalignedConnector: (partAId: string, delta: Vec3, item?: MisalignedConnector) => void;
+  /** Closes every near-miss joint (offset ≤ 0.1 stud) with its subassembly; returns how many. */
+  alignAllSmallMisalignments: () => number;
   setConnectJointTolerance: (tol: number) => void;
   setConnectFeedback: (fb: { ok: boolean; message: string } | null) => void;
   setInspectedIssue: (issue: { movingIds: string[]; obstacleIds: string[] } | null) => void;
@@ -1280,6 +1282,35 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       if (resolvedCount === 0) return s;
       return applyRestPartsState(s, resolved);
     }),
+  alignAllSmallMisalignments: () => {
+    const s = get();
+    const session = s.previewSession;
+    const sourceParts = session ? session.restParts : s.parts;
+    const res = alignSmallMisalignments(sourceParts, {
+      anchoredIds: new Set(s.alignPinnedIds),
+      jointTolerance: s.connectJointTolerance,
+    });
+    if (res.aligned === 0) {
+      set({ connectFeedback: { ok: true, message: 'Niciun conector aproape aliniat de închis.' } });
+      return 0;
+    }
+    const aligned = autoAlignGearPhases(res.parts).parts;
+    set((st) => ({
+      ...applyRestPartsState(st, aligned),
+      connections: pruneBrokenConnections(aligned, st.connections),
+      past: session
+        ? st.past
+        : [...st.past, cloneSnapshot({ parts: st.parts, groups: st.groups, connections: st.connections })].slice(-MAX_HISTORY),
+      ...(session ? {} : { future: [] }),
+      isDirty: true,
+      connectFeedback: {
+        ok: true,
+        message: `${res.aligned} ${res.aligned === 1 ? 'îmbinare aproape aliniată închisă' : 'îmbinări aproape aliniate închise'}.`,
+      },
+    }));
+    return res.aligned;
+  },
+
   alignMisalignedConnector: (partAId, delta, item) =>
     set((s) => {
       const session = s.previewSession;

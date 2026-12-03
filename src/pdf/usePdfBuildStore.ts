@@ -597,7 +597,10 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
         scene: { parts: built.parts, groups: [], connections: built.connections },
       });
       useStudioStore.getState().setEditorMode('edit');
-      void ensureConnectorsExtracted(built.parts.map((p) => p.partId.slice('ldraw-'.length)));
+      await ensureConnectorsExtracted(built.parts.map((p) => p.partId.slice('ldraw-'.length)));
+      // The saved poses predate any later fix-up: close the hairline gaps again, else a joint
+      // they hide (an axle not counted in its hole) cuts a mechanism in two
+      const closed = useStudioStore.getState().alignAllSmallMisalignments();
       update({
         placed: built.placed,
         colors: built.colors,
@@ -607,7 +610,8 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
       const steps = Object.keys(built.done).length;
       return (
         `Reconstruit: ${built.parts.length} piese din ${steps} pași terminați` +
-        (built.unassigned ? ` (${built.unassigned} piese din pași neconfirmați, legate de pasul anterior)` : '')
+        (built.unassigned ? ` (${built.unassigned} piese din pași neconfirmați, legate de pasul anterior)` : '') +
+        (closed ? `; ${closed} ${closed === 1 ? 'îmbinare aproape aliniată închisă' : 'îmbinări aproape aliniate închise'}` : '')
       );
     },
   };

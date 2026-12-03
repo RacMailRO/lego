@@ -10,9 +10,9 @@
  * pairwise logistic ranker (true pose above every other candidate), ~20 % only measure it.
  * The picture weight is then chosen on the training models with the ideal picture hint.
  *
- * Steps confirmed in the app (pdf_service/workspace/<project>/training/step_records.jsonl) whose
- * suggestion log has the offered poses add the user's own choices to the training data: the
- * accepted suggestion is the positive, the other offered ones the negatives (counted 3×).
+ * Builds confirmed in the app (pdf_service/workspace/<project>/training/step_records.jsonl) are
+ * replayed the same way, every part at its final pose, whether it was placed from a suggestion
+ * or by hand (counted 3×).
  *
  * Env: PLACEMENT_TRAIN_MAX (parts per model, default 80), PLACEMENT_TRAIN_LIMIT (models),
  * PLACEMENT_TRAIN_OUT (output path). Skipped in the normal `vitest run`.
@@ -26,9 +26,10 @@ import { parseMPDText } from '../src/ldraw/mpdImporter';
 import { importMPDNode, preloadNodeProjectGeometries } from '../src/ldraw/nodeLDrawLoader';
 import { getPartDefinition } from '../src/parts/library';
 import { getPartWorldBounds } from '../src/parts/partBounds';
-import { hintTargets, projectWithCamera, IMAGE_SIGMA, IMAGE_WEIGHT } from '../src/pdf/imageRanking';
+import { hintTargets, projectWithCamera, IMAGE_SIGMA } from '../src/pdf/imageRanking';
 import { evalCamera, evaluatePlacements, idealHint } from '../src/pdf/placementEval';
 import { DEFAULT_WEIGHTS, FEATURE_NAMES, scoreFeatures } from '../src/pdf/placementSuggestions';
+import { rebuildFromRecords, type StoredStepRecord } from '../src/pdf/rebuildFromRecords';
 
 const RUN = process.env.PLACEMENT_TRAIN === '1';
 const MAX_PARTS = Number(process.env.PLACEMENT_TRAIN_MAX ?? 80);
@@ -47,44 +48,64 @@ interface Sample {
   truth: number;
 }
 
-/** User choices from the app's step records (only entries that logged the offered poses). */
-function recordSamples(): Sample[] {
+/** Records of one project, latest per step, with the steps in build order. */
+function readRecords(file: string): StoredStepRecord[] {
+  const latest = new Map<string, StoredStepRecord>();
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const r = JSON.parse(line);
+      if (r?.step?.key) latest.set(r.step.key, r);
+    } catch {
+      // skip a damaged line
+    }
+  }
+  return [...latest.values()].sort((a, b) => (a.step.number ?? 0) - (b.step.number ?? 0));
+}
+
+/**
+ * The builds the user confirmed in the app (pdf_service/workspace/<project>/training/), replayed
+ * like the reference models: every part, accepted from a suggestion or placed by hand, is a
+ * sample whose truth is its final pose. Counted 3x: these are the manuals the app is used on.
+ */
+async function recordSamples(): Promise<{ samples: Sample[]; projects: number; parts: number }> {
   const ws = path.resolve(process.cwd(), 'pdf_service', 'workspace');
-  if (!fs.existsSync(ws)) return [];
   const out: Sample[] = [];
+  let projects = 0;
+  let parts = 0;
+  if (!fs.existsSync(ws)) return { samples: out, projects, parts };
   for (const proj of fs.readdirSync(ws)) {
     const file = path.join(ws, proj, 'training', 'step_records.jsonl');
     if (!fs.existsSync(file)) continue;
-    // a step confirmed again later replaces the earlier record
-    const latest = new Map<string, { suggestion_log?: unknown[] }>();
-    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const r = JSON.parse(line);
-        latest.set(r.step?.key ?? line, r);
-      } catch {
-        // skip a damaged line
-      }
+    const records = readRecords(file);
+    const built = rebuildFromRecords(records, records.map((r) => r.step.key));
+    if (!built || built.parts.length < 2) continue;
+    const stepNo = new Map<string, number>();
+    for (const [key, ids] of Object.entries(built.placed)) {
+      const n = records.find((r) => r.step.key === key)?.step.number ?? 0;
+      for (const id of ids) stepNo.set(id, n);
     }
-    for (const r of latest.values()) {
-      for (const e of (r.suggestion_log ?? []) as {
-        accepted_rank?: number | null;
-        offered_poses?: { features: number[]; image_score: number }[];
-      }[]) {
-        const offered = e.offered_poses ?? [];
-        const rank = e.accepted_rank;
-        if (!rank || offered.length < 2 || offered.some((o) => o.features?.length !== FEATURE_NAMES.length)) continue;
+    const modelParts = built.parts;
+    await preloadNodeProjectGeometries(modelParts);
+    const steps = modelParts.map((p) => stepNo.get(p.id) ?? 0);
+    projects++;
+    const results = evaluatePlacements(modelParts, steps, {
+      withImage: false,
+      onCandidates: (list, truth, i) => {
+        if (truth < 0) return;
         const sample = {
           model: `record:${proj}`,
-          feats: offered.map((o) => o.features),
-          img: offered.map((o) => o.image_score / Math.max(1, IMAGE_WEIGHT)),
-          truth: rank - 1,
+          feats: list.map((c) => c.features),
+          img: pictureScores(modelParts.slice(0, i), modelParts[i], list),
+          truth,
         };
         out.push(sample, sample, sample);
-      }
-    }
+      },
+    });
+    parts += results.filter((r) => r.attachable).length;
+    console.log('record', proj, modelParts.length, 'parts');
   }
-  return out;
+  return { samples: out, projects, parts };
 }
 
 function isTestModel(name: string): boolean {
@@ -275,10 +296,11 @@ describe.skipIf(!RUN)('placement ranker training', () => {
 
     // the M2 v1 hand-set ranking (10 per connection, 2 per partner, +3 for a current-step partner)
     const init = FEATURE_NAMES.map((n) => (n === 'mates' ? 10 : n === 'partners' ? 2 : n === 'currentStep' ? 3 : 0));
-    const fromRecords = recordSamples();
+    const rec = await recordSamples();
+    const fromRecords = rec.samples;
     trainSet.push(...fromRecords);
-    attTrain += fromRecords.length;
-    console.log('user choices from step records', fromRecords.length / 3);
+    attTrain += rec.parts * 3;
+    console.log('parts from confirmed builds', fromRecords.length / 3, 'in', rec.projects, 'projects');
 
     const handSet = {
       train: metrics(trainSet, init, 0, attTrain),
@@ -317,7 +339,8 @@ describe.skipIf(!RUN)('placement ranker training', () => {
         max_parts_per_model: MAX_PARTS,
         train_samples: trainSet.length,
         test_samples: testSet.length,
-        user_choices_from_records: fromRecords.length / 3,
+        parts_from_confirmed_builds: fromRecords.length / 3,
+        confirmed_build_projects: rec.projects,
       },
       metrics: {
         hand_set: handSet,

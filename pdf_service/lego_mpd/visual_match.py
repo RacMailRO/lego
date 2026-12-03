@@ -245,7 +245,7 @@ def get_embedder(backend: str = "auto", model_name: str = "facebook/dinov2-small
 class ReferenceIndex:
     """Embeddings of the set's reference pictures (cached per image and backend)."""
 
-    def __init__(self, inv, cache_dir: Path, embedder):
+    def __init__(self, inv, cache_dir: Path, embedder, workspace: Path | None = None):
         from .set_inventory import part_image
         self.embedder = embedder
         self.rows, crops = [], []
@@ -260,6 +260,20 @@ class ReferenceIndex:
                 continue
             self.rows.append(r)
             crops.append(reference_crop(np.array(im.convert("RGB"))))
+        # parts as the manuals draw them, learned from steps the user confirmed (exemplars.py)
+        self.exemplar_count = 0
+        n_photos = len(self.rows)
+        if workspace is not None:
+            from PIL import Image
+            from .exemplars import exemplars_for_inventory
+            for r, path in exemplars_for_inventory(workspace, buildable):
+                try:
+                    crop = np.array(Image.open(path).convert("RGB"))
+                except OSError:
+                    continue
+                self.rows.append(r)
+                crops.append(crop)
+                self.exemplar_count += 1
         emb_dir = Path(cache_dir) / "emb" / embedder.name.replace("/", "_").replace("@", "_")
         emb_dir.mkdir(parents=True, exist_ok=True)
         vecs, todo = [None] * len(crops), []
@@ -276,6 +290,7 @@ class ReferenceIndex:
                 np.save(f, v)
                 vecs[i] = v
         self.matrix = np.stack(vecs) if vecs else np.zeros((0, 1), np.float32)
+        self.is_exemplar = np.arange(len(self.rows)) >= n_photos
 
     def __len__(self):
         return len(self.rows)
@@ -303,22 +318,53 @@ def color_agreement(query_rgb, rows) -> np.ndarray:
                      else 0.15 for r in rows])
 
 
+EXEMPLAR_GAIN = 1.0
+
+
 def match(queries: list[np.ndarray], index: ReferenceIndex, top: int = 5,
-          color_weight: float = 0.35, allowed: set[str] | None = None) -> list[list[dict]]:
+          color_weight: float = 0.35, allowed: set[str] | None = None,
+          exemplar_gain: float | None = None) -> list[list[dict]]:
+    """Ranks the set's rows for each query crop: shape (reference photo) + colour agreement.
+
+    Learned exemplars look like the query (same instruction art), so their raw similarity is
+    high for any part. They vote as a nearest neighbour instead: the part of the closest
+    exemplar gains `exemplar_gain` x (its similarity - the closest exemplar of any other part)."""
     if not queries or not len(index):
         return [[] for _ in queries]
+    gain = EXEMPLAR_GAIN if exemplar_gain is None else exemplar_gain
     q = index.embedder.embed(queries)
     sims = q @ index.matrix.T
+    is_ex = getattr(index, "is_exemplar", None)
+    if is_ex is None or len(is_ex) != len(index.rows):
+        is_ex = np.zeros(len(index.rows), bool)
+    photo = np.nonzero(~is_ex)[0]
+    ex = np.nonzero(is_ex)[0]
+    ok_row = np.array([allowed is None or r.ref in allowed for r in index.rows])
     results = []
     for qi, crop in enumerate(queries):
-        col = color_agreement(dominant_color(crop), index.rows)
-        score = (1 - color_weight) * sims[qi] + color_weight * col
-        if allowed is not None:
-            score = np.where([r.ref in allowed for r in index.rows], score, -1.0)
-        order = np.argsort(-score)[:top]
-        results.append([{"ref": index.rows[j].ref, "name": index.rows[j].name, "color": index.rows[j].color_name,
-                         "score": round(float(score[j]), 3), "shape": round(float(sims[qi, j]), 3)}
-                        for j in order if score[j] > -1])
+        col = color_agreement(dominant_color(crop), [index.rows[j] for j in photo])
+        score = (1 - color_weight) * sims[qi, photo] + color_weight * col
+        score = np.where(ok_row[photo], score, -1.0)
+        best: dict[str, tuple[float, int]] = {}
+        for k, j in enumerate(photo):
+            ref = index.rows[j].ref
+            if ref not in best or score[k] > best[ref][0]:
+                best[ref] = (float(score[k]), int(j))
+        usable = [j for j in ex if ok_row[j]]
+        if usable and gain > 0:
+            per_ref: dict[str, float] = {}
+            for j in usable:
+                ref = index.rows[j].ref
+                per_ref[ref] = max(per_ref.get(ref, -1.0), float(sims[qi, j]))
+            ranked = sorted(per_ref.items(), key=lambda kv: -kv[1])
+            if ranked and ranked[0][0] in best:
+                margin = ranked[0][1] - (ranked[1][1] if len(ranked) > 1 else 0.0)
+                ref = ranked[0][0]
+                best[ref] = (best[ref][0] + gain * max(0.0, margin), best[ref][1])
+        order = sorted((kv for kv in best.items() if kv[1][0] > -1), key=lambda kv: -kv[1][0])[:top]
+        results.append([{"ref": ref, "name": index.rows[j].name, "color": index.rows[j].color_name,
+                         "score": round(sc, 3), "shape": round(float(sims[qi, j]), 3)}
+                        for ref, (sc, j) in order])
     return results
 
 

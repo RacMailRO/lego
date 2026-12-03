@@ -849,7 +849,8 @@ const SuggestionsBox: React.FC = () => {
   const suggestions = usePlacementSuggestions((s) => s.suggestions);
   const activeIndex = usePlacementSuggestions((s) => s.activeIndex);
   const computing = usePlacementSuggestions((s) => s.computing);
-  const setActive = usePlacementSuggestions((s) => s.setActive);
+  const setHover = usePlacementSuggestions((s) => s.setHover);
+  const hoverIndex = usePlacementSuggestions((s) => s.hoverIndex);
   const accept = usePlacementSuggestions((s) => s.accept);
   const dismiss = usePlacementSuggestions((s) => s.dismiss);
   const rerank = usePlacementSuggestions((s) => s.rerank);
@@ -884,11 +885,13 @@ const SuggestionsBox: React.FC = () => {
               <button
                 key={i}
                 type="button"
-                onMouseEnter={() => setActive(i)}
-                onFocus={() => setActive(i)}
+                onMouseEnter={() => setHover(i)}
+                onMouseLeave={() => setHover(null)}
+                onFocus={() => setHover(i)}
+                onBlur={() => setHover(null)}
                 onClick={() => accept(i)}
                 className={`px-2 py-1 rounded border text-[10px] tabular-nums ${
-                  i === activeIndex
+                  i === (hoverIndex ?? activeIndex)
                     ? 'border-emerald-400 bg-emerald-600/30 text-white'
                     : 'border-neutral-700 bg-[#1e2228] text-neutral-300 hover:border-emerald-500/60'
                 }`}
@@ -913,7 +916,8 @@ const SuggestionsBox: React.FC = () => {
             </div>
           )}
           <p className="text-[10px] text-neutral-500">
-            Verde = selectată. Tastele 1–{suggestions.length} plasează, Tab schimbă, Enter acceptă.
+            Treci cu mouse-ul peste un număr (aici sau în 3D) ca să vezi piesa acolo; click o plasează.
+            Tastele 1–{suggestions.length} plasează, Tab schimbă, Enter acceptă.
             {hasHint
               ? ' 🖼 = în același loc ca piesa conturată în imaginea pasului (unghiul manualului e ghicit automat; dacă greșește, rotește modelul ca în manual și apasă ↻).'
               : ''}{' '}

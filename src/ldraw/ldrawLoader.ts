@@ -182,6 +182,12 @@ function getEmbeddedDatText(key: string): string | null {
   return embeddedDatCache.get(baseName) ?? null;
 }
 
+/** Text of a part file embedded by an imported .mpd (custom / inline geometry), or null. */
+export function getEmbeddedLDrawFile(name: string): string | null {
+  const raw = name.replace(/\\/g, '/').toLowerCase();
+  return getEmbeddedDatText(raw) ?? getEmbeddedDatText(normalizeDatKey(raw));
+}
+
 /**
  * Registers embedded .dat subfiles extracted from an .mpd archive so custom/unofficial
  * parts resolve in memory and invalidate any stale caches for overridden names.

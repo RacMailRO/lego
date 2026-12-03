@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ConnectionType, PartInstance, Quat, Vec3 } from '../core/types';
 import { type Mate, type MatePart } from '../simulation/mateDetector';
-import { detectSceneMatesCached, type MisalignedConnector } from '../simulation/sceneMates';
+import { detectSceneMatesCached, findMisalignedConnectors, type MisalignedConnector } from '../simulation/sceneMates';
 import {
   solveConnectGoal,
   solveMultiConnectGoals,
@@ -1047,4 +1047,46 @@ export function solveSubassemblyAlignment(
     usedTolerance: cascade.usedTolerance,
     movedPartCount,
   };
+}
+
+/** Below this offset (studs) two compatible connectors were meant to be joined: a hand placement off by a hair. */
+export const SMALL_MISALIGNMENT = 0.1;
+
+/**
+ * Closes every near-miss joint of the scene (offset up to `maxDistance`), smallest first, each
+ * with its subassembly like "Aliniază conector". A model rebuilt from saved step poses, or
+ * assembled by hand, keeps such hairline gaps; the joint they hide (an axle not counted in its
+ * hole) can cut a mechanism in two. Returns the new parts and how many joints were closed.
+ */
+export function alignSmallMisalignments(
+  parts: PartInstance[],
+  options: { maxDistance?: number; jointTolerance?: number; anchoredIds?: Set<string>; maxJoints?: number } = {}
+): { parts: PartInstance[]; aligned: number } {
+  const maxDistance = options.maxDistance ?? SMALL_MISALIGNMENT;
+  const failed = new Set<string>();
+  let current = parts;
+  let aligned = 0;
+  for (let k = 0; k < (options.maxJoints ?? 20); k++) {
+    const keyOf = (m: MisalignedConnector) => `${m.partAId}/${m.connectorAId}|${m.partBId}/${m.connectorBId}`;
+    const next = findMisalignedConnectors(current, undefined, maxDistance)
+      .filter((m) => !failed.has(keyOf(m)))
+      .sort((a, b) => a.distance - b.distance)[0];
+    if (!next) break;
+    const res = solveSubassemblyAlignment({
+      parts: current,
+      misalignedItems: [next],
+      extraAnchoredIds: options.anchoredIds ?? new Set(),
+      jointTolerance: options.jointTolerance ?? 0.05,
+    });
+    if (!res.ok || res.transforms.size === 0) {
+      failed.add(keyOf(next));
+      continue;
+    }
+    current = current.map((p) => {
+      const t = res.transforms.get(p.id);
+      return t ? { ...p, position: t.position, quaternion: t.quaternion } : p;
+    });
+    aligned++;
+  }
+  return { parts: current, aligned };
 }
