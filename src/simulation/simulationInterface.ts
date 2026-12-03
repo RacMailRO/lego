@@ -1,4 +1,5 @@
 import type { Connection, PartInstance } from '../core/types';
+import { detectSceneMatesCached } from './sceneMates';
 
 export interface MechanicalValidationIssue {
   id: string;
@@ -24,6 +25,11 @@ export const structuralValidator: MechanicalSimulator = {
     for (const c of connections) {
       connectedPartIds.add(c.partAId);
       connectedPartIds.add(c.partBId);
+    }
+    // A part moved into place by hand (no snap) still sits in its partner: count geometric mates
+    for (const m of detectSceneMatesCached(parts).mates) {
+      connectedPartIds.add(m.partAId);
+      connectedPartIds.add(m.partBId);
     }
 
     const floating = parts.filter((p) => !connectedPartIds.has(p.id));

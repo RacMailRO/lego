@@ -85,6 +85,40 @@ function describePart(part: PartInstance, connectors: ExtractedConnector[]): Mob
   };
 }
 
+const isFreeTurn = (m: Mate) => (m.joint === 'revolute' && !m.friction) || m.joint === 'cylindrical';
+
+/**
+ * A pin with friction ribs turns much harder in its hole than an axle in a round hole. When a
+ * part sits on a friction pin and also turns freely on the same axis somewhere else, a torque
+ * on it turns the free joint and the friction pin carries its partner along: 42233 road roller,
+ * where the steering axle-pin turns in a round hole of the chassis and its friction pin end
+ * swings the rear wheel block. Such a friction pin is held as rigid. A friction pin with no
+ * free joint in series keeps its rotation, so a liftarm on a friction pin can still be posed.
+ */
+export function frictionPinLinks(mates: Mate[]): Array<[string, string]> {
+  const free = mates.filter(isFreeTurn);
+  const coaxial = (a: Mate, b: Mate) => {
+    const dot = a.axis[0] * b.axis[0] + a.axis[1] * b.axis[1] + a.axis[2] * b.axis[2];
+    if (Math.abs(dot) < 0.99) return false;
+    const d: Vec3 = [b.point[0] - a.point[0], b.point[1] - a.point[1], b.point[2] - a.point[2]];
+    const along = d[0] * a.axis[0] + d[1] * a.axis[1] + d[2] * a.axis[2];
+    const off = Math.hypot(d[0] - along * a.axis[0], d[1] - along * a.axis[1], d[2] - along * a.axis[2]);
+    return off < 0.1;
+  };
+  const links: Array<[string, string]> = [];
+  for (const m of mates) {
+    if (m.joint !== 'revolute' || !m.friction) continue;
+    const inSeries = (partId: string, other: string) =>
+      free.some(
+        (f) =>
+          (f.partAId === partId ? f.partBId !== other : f.partBId === partId && f.partAId !== other) &&
+          coaxial(m, f)
+      );
+    if (inSeries(m.partAId, m.partBId) || inSeries(m.partBId, m.partAId)) links.push([m.partAId, m.partBId]);
+  }
+  return links;
+}
+
 /** Parts that engage nothing are attached iteratively to already-linked neighbours (by centre or touching LDraw bounds). */
 function proximityLinks(
   parts: PartInstance[],
@@ -1193,6 +1227,7 @@ export function analyzeSceneMobility(
       ...(mobilityOptions.rigidLinks ?? []),
       ...proximityLinks(parts, mates, chainLoopPartIds, matePartById),
       ...studLinks(parts, matePartById, mates),
+      ...frictionPinLinks(mates),
     ],
   });
   const t2 = now();

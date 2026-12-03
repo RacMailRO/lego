@@ -180,6 +180,23 @@ export function detectSceneConnections(parts: PartInstance[]): SceneMateResult {
 }
 
 /**
+ * The given connections plus a detected one for every mated part pair they do not link yet:
+ * a part moved into place by hand, without a snap, is still seated in its partner.
+ */
+export function withDetectedConnections(parts: PartInstance[], connections: Connection[]): Connection[] {
+  const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  const linked = new Set(connections.map((c) => pairKey(c.partAId, c.partBId)));
+  const extra: Connection[] = [];
+  for (const c of detectSceneConnections(parts).connections) {
+    const key = pairKey(c.partAId, c.partBId);
+    if (linked.has(key)) continue;
+    linked.add(key);
+    extra.push(c);
+  }
+  return extra.length > 0 ? [...connections, ...extra] : connections;
+}
+
+/**
  * Re-checks a detected connection against the parts' current poses.
  * `cache` avoids recomputing a part's world connectors for each of its connections.
  */

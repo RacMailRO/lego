@@ -4,6 +4,7 @@ import { findLDrawColorCodeByHex, getLDrawColorInfo, loadLDrawPartGeometry } fro
 import { useStudioStore } from '../store/useStudioStore';
 import { exportPartsToSteppedMPD } from './mpdExport';
 import { buildStepRecord } from './stepRecord';
+import { withDetectedConnections } from '../simulation/sceneMates';
 import { rebuildFromRecords } from './rebuildFromRecords';
 import { ensureLDrawPartRegistered, getPartDefinition } from '../parts/library';
 import { usePlacementSuggestions } from './usePlacementSuggestions';
@@ -254,7 +255,7 @@ export const usePdfBuildStore = create<PdfBuildState>((set, get) => {
         .map((id) => usePlacementSuggestions.getState().log[id])
         .filter((e) => e !== undefined),
       parts: studio.parts,
-      connections: studio.connections,
+      connections: withDetectedConnections(studio.parts, studio.connections),
       colorCodes: s.colors,
       camera: cam
         ? {

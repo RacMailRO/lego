@@ -9,6 +9,7 @@ import {
   findMisalignedConnectors,
   getPartLocalConnectors,
 } from './sceneMates';
+import { arePointsCompatible, getWorldConnectionPoints } from '../snap/snapEngine';
 
 export interface OBB {
   center: THREE.Vector3;
@@ -539,6 +540,47 @@ function subBoxesMaxDepth(listA: OBB[], listB: OBB[]): number {
   return maxDepth;
 }
 
+/** Snap point kinds that join parts without a mechanical mate (tyre on rim, brick on studs). */
+const SEAT_POINT_KINDS = new Set(['tyre', 'rim', 'stud', 'anti_stud']);
+
+/**
+ * Parts seated on each other through a snap point that is not a mechanical mate: a tyre is
+ * pushed over its rim, a brick grips the studs below. Their shapes overlap by design, so the
+ * pair is cleared like a mated one when two compatible points coincide with parallel axes.
+ */
+export function addSeatedPointPairs(parts: PartInstance[], matedPairs: Set<string>): void {
+  const CELL = 0.5;
+  const grid = new Map<string, ReturnType<typeof getWorldConnectionPoints>>();
+  const cellOf = (v: THREE.Vector3) => `${Math.round(v.x / CELL)},${Math.round(v.y / CELL)},${Math.round(v.z / CELL)}`;
+  for (const p of parts) {
+    for (const wp of getWorldConnectionPoints(p)) {
+      if (!SEAT_POINT_KINDS.has(wp.point.kind)) continue;
+      const key = cellOf(wp.worldPos);
+      const list = grid.get(key);
+      if (list) list.push(wp);
+      else grid.set(key, [wp]);
+    }
+  }
+  for (const [key, list] of grid) {
+    const [cx, cy, cz] = key.split(',').map(Number);
+    const near: typeof list = [];
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dz = -1; dz <= 1; dz++) near.push(...(grid.get(`${cx + dx},${cy + dy},${cz + dz}`) ?? []));
+    for (const a of list) {
+      for (const b of near) {
+        if (a.partInstanceId >= b.partInstanceId) continue;
+        const pk = pairKey(a.partInstanceId, b.partInstanceId);
+        if (matedPairs.has(pk)) continue;
+        if (a.worldPos.distanceTo(b.worldPos) > 0.1) continue;
+        if (Math.abs(a.worldAxis.dot(b.worldAxis)) < 0.98) continue;
+        if (!arePointsCompatible(a.point, b.point)) continue;
+        matedPairs.add(pk);
+      }
+    }
+  }
+}
+
 /**
  * Registers bearing clearances purely from connector properties (no part-ID/name checks):
  * parts carrying frictionless stop-bearing pins mate coaxially with nearby pin_hole receivers
@@ -1063,6 +1105,7 @@ export function buildCollisionContext(
   }
 
   addBearingClearancePairs(parts, matedPairs);
+  addSeatedPointPairs(parts, matedPairs);
   addTopologyClearancePairs(parts, mates, matedPairs, restObbs);
 
   // Only run rest-overlap detection when explicitly requested (e.g. model creation/save),

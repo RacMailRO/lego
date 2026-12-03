@@ -6,11 +6,22 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.18.0';
+export const APP_VERSION = '0.18.1';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.18.1',
+    date: '2026-12-03',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Pini cu frecare în simulare, piese puse manual recunoscute ca prinse, anvelope pe jante fără suprapuneri',
+    changes: [
+      'Un pin cu frecare legat în serie cu un ax liber pe aceeași axă rămâne fix: la 42233 Road Roller roata dințată rotește pinul-ax și pivotează roțile din spate, nu doar axul în gaură.',
+      'Piesele mutate manual pe poziție (fără snap) nu mai apar „Neconectate” dacă stau efectiv în piesa parteneră; pașii PDF salvați includ și aceste îmbinări.',
+      'Anvelopa pe jantă și cărămida pe știfturi nu mai apar ca suprapuneri: piesele ale căror puncte de snap compatibile coincid sunt considerate îmbinate.',
+    ],
+  },
   {
     version: '0.18.0',
     date: '2026-12-03',
