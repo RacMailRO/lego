@@ -1,7 +1,7 @@
 {
   "name": "lego",
   "private": true,
-  "version": "0.19.0",
+  "version": "0.20.0",
   "type": "module",
   "scripts": {
     "predev": "node --disable-warning=ExperimentalWarning scripts/syncLDrawLibrary.ts --if-stale",
@@ -12,9 +12,11 @@
     "preview": "vite preview",
     "test": "vitest run",
     "extract:connectors": "node --disable-warning=ExperimentalWarning scripts/extractConnectors.ts",
+    "import:primitives": "node --disable-warning=ExperimentalWarning scripts/importLegoPrimitives.ts",
     "audit:snap": "node --disable-warning=ExperimentalWarning scripts/auditSnap.ts",
     "download:models": "node --disable-warning=ExperimentalWarning scripts/downloadModels.ts",
     "index:models": "node --disable-warning=ExperimentalWarning scripts/modelIndex.ts",
+    "index:parts": "node --disable-warning=ExperimentalWarning scripts/partsIndex.ts",
     "update:sets": "node --disable-warning=ExperimentalWarning scripts/updateSetCatalog.ts",
     "eval:placement": "node -e \"process.env.PLACEMENT_EVAL='1';require('child_process').execSync('npx vitest run scripts/evalPlacement.spec.ts',{stdio:'inherit'})\"",
     "train:placement": "node -e \"process.env.PLACEMENT_TRAIN='1';require('child_process').execSync('npx vitest run scripts/trainPlacementRanker.spec.ts',{stdio:'inherit'})\""

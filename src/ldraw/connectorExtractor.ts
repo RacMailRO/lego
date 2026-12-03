@@ -76,7 +76,7 @@ export interface ExtractedConnector {
   shaftAxis?: Vec3T;
   /** When true on `slider_bore`, enforces physical retraction/extension limits from slider & bore extents. */
   boundedStroke?: boolean;
-  source: 'primitive' | 'geometry' | 'description' | 'override';
+  source: 'primitive' | 'geometry' | 'description' | 'override' | 'lego_primitive';
 }
 
 export interface PartConnectors {

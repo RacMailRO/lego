@@ -1,6 +1,7 @@
 import { TECHNIC_COLORS, TECHNIC_UNITS } from '../core/constants';
 import type { ConnectionPoint, PartDefinition } from '../core/types';
-import { getPartDescription } from '../ldraw/connectorRegistry';
+import { getLegoDesignName, getPartDescription } from '../ldraw/connectorRegistry';
+import { getLegoPrimitiveMass } from '../ldraw/legoPrimitiveRegistry';
 import { LDRAW_TECHNIC_PARTS } from './ldrawCatalog';
 
 function makeBeamConnectionPoints(holes: number): ConnectionPoint[] {
@@ -284,10 +285,11 @@ export function getPartDefinition(partId: string): PartDefinition | undefined {
 export function ensureLDrawPartRegistered(ldrawId: string, fallbackName?: string): PartDefinition {
   const cleanId = ldrawId.replace(/\.dat$/i, '');
   const desc = getPartDescription(cleanId);
+  const legoName = getLegoDesignName(cleanId);
   const resolvedName =
     desc && !/^~?Moved to\b/i.test(desc)
       ? `${desc} (${cleanId})`
-      : fallbackName ?? `LDraw Part (${cleanId})`;
+      : fallbackName ?? (legoName ? `${legoName} (${cleanId})` : `LDraw Part (${cleanId})`);
   const existing = ldrawIdMap.get(cleanId.toLowerCase()) ?? partsMap.get(`ldraw-${cleanId}`);
   if (existing) {
     if (existing.name.startsWith('LDraw Part (') && !resolvedName.startsWith('LDraw Part (')) {
@@ -304,7 +306,7 @@ export function ensureLDrawPartRegistered(ldrawId: string, fallbackName?: string
     lengthStuds: 1,
     holeCount: 0,
     functionality: ['ldraw'],
-    massGrams: 0.5,
+    massGrams: getLegoPrimitiveMass(cleanId) ?? 0.5,
     defaultColor: '#a0a5a9',
     supportedConnections: ['pin', 'axial', 'rotational', 'rigid'],
     rotationAxes: [[0, 0, 1]],

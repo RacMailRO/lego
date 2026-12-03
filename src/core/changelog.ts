@@ -6,11 +6,23 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.19.0';
+export const APP_VERSION = '0.20.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.20.0',
+    date: '2026-12-03',
+    branch: 'feat/pdf-assisted-build',
+    title: 'Căutare în toate piesele LDraw, date oficiale LEGO (masă, Design ID, conectori), index de piese automat',
+    changes: [
+      'Căutarea din bara de piese și din fereastra de căutare găsește și piesele non-Technic (System, neoficiale, .dat puse manual): peste 25.000 de piese, încărcate la cerere.',
+      'Piesele se pot căuta și după Design ID-ul LEGO (de exemplu 63325 găsește placa de colț 2420).',
+      'Datele oficiale LEGO (394 de piese) dau masa reală și conectori pentru 118 piese pentru care LDraw nu are niciunul (de exemplu știfturile și locașurile plăcii de colț 2420); conectorii LDraw au în continuare prioritate.',
+      'Indexul de piese se reface automat la pornire și când se adaugă fișiere .dat în public/ldraw (npm run index:parts); indexul Technic include acum și piesele neoficiale (1537 de piese).',
+    ],
+  },
   {
     version: '0.19.0',
     date: '2026-12-03',

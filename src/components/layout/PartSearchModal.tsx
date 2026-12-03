@@ -4,6 +4,12 @@ import { PART_CATEGORIES, type PartCategory } from '../../core/constants';
 import type { PartDefinition } from '../../core/types';
 import { PARTS_LIBRARY } from '../../parts/library';
 import { matchesPartSearch } from '../../parts/ldrawCatalog';
+import {
+  isAllLDrawPartsLoaded,
+  loadAllLDrawPartsIndex,
+  searchExtendedLDrawParts,
+  subscribeAllLDrawPartsUpdated,
+} from '../../parts/allPartsCatalog';
 import { useStudioStore } from '../../store/useStudioStore';
 import { PartThumbnailImg } from './PartsSidebar';
 
@@ -23,7 +29,28 @@ export const PartSearchModal: React.FC = () => {
 
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | PartCategory>('ALL');
+  const [allPartsVersion, setAllPartsVersion] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return subscribeAllLDrawPartsUpdated(() => {
+      setAllPartsVersion((v) => v + 1);
+      if (open && query.trim().length >= 2) {
+        void loadAllLDrawPartsIndex().then(() => setAllPartsVersion((v) => v + 1));
+      }
+    });
+  }, [open, query]);
+
+  useEffect(() => {
+    if (!open || query.trim().length < 2 || isAllLDrawPartsLoaded()) return;
+    let cancelled = false;
+    void loadAllLDrawPartsIndex().then(() => {
+      if (!cancelled) setAllPartsVersion((v) => v + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, query]);
 
   useEffect(() => {
     if (!open) return;
@@ -50,12 +77,21 @@ export const PartSearchModal: React.FC = () => {
     }));
   }, [ldrawParts]);
 
+  const indexedLowerIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of ldrawParts) {
+      if (p.geometrySpec.kind === 'ldraw') set.add(p.geometrySpec.ldrawId.toLowerCase());
+    }
+    return set;
+  }, [ldrawParts]);
+
   const matches = useMemo<PartDefinition[]>(() => {
+    void allPartsVersion;
     const filtered = ldrawParts.filter((p) => {
       if (selectedCategory !== 'ALL' && p.category !== selectedCategory) return false;
       return matchesPartSearch(p, query);
     });
-    return filtered.sort((a, b) => {
+    const sorted = filtered.sort((a, b) => {
       const aVar = isStickerOrPatternVariant(a) ? 1 : 0;
       const bVar = isStickerOrPatternVariant(b) ? 1 : 0;
       if (aVar !== bVar) return aVar - bVar;
@@ -63,7 +99,11 @@ export const PartSearchModal: React.FC = () => {
       if (a.holeCount !== b.holeCount) return a.holeCount - b.holeCount;
       return a.name.localeCompare(b.name, undefined, { numeric: true });
     });
-  }, [ldrawParts, query, selectedCategory]);
+    if (selectedCategory === 'ALL' && query.trim().length >= 2) {
+      return [...sorted, ...searchExtendedLDrawParts(query, indexedLowerIds, 100)];
+    }
+    return sorted;
+  }, [ldrawParts, query, selectedCategory, allPartsVersion, indexedLowerIds]);
 
   if (!open) return null;
 

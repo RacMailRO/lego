@@ -25,6 +25,12 @@ import type { PartDefinition } from '../../core/types';
 import { PARTS_LIBRARY } from '../../parts/library';
 import { matchesPartSearch } from '../../parts/ldrawCatalog';
 import {
+  isAllLDrawPartsLoaded,
+  loadAllLDrawPartsIndex,
+  searchExtendedLDrawParts,
+  subscribeAllLDrawPartsUpdated,
+} from '../../parts/allPartsCatalog';
+import {
   getPartThumbnail,
   getPartThumbnailAsync,
   renderModelThumbnailAsync,
@@ -356,6 +362,7 @@ export const PartsSidebar: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fals
   const [search, setSearch] = useState('');
   const [lengthFilter, setLengthFilter] = useState<string>('ALL');
   const [holesFilter, setHolesFilter] = useState<string>('ALL');
+  const [allPartsVersion, setAllPartsVersion] = useState(0);
   const tab = useStudioStore((s) => s.leftSidebarTab);
   const setTab = useStudioStore((s) => s.setLeftSidebarTab);
   const setLeftSidebarOpen = useStudioStore((s) => s.setLeftSidebarOpen);
@@ -555,8 +562,37 @@ export const PartsSidebar: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fals
   const isFiltering =
     search.trim().length > 0 || lengthFilter !== 'ALL' || holesFilter !== 'ALL' || tab !== 'all';
 
+  useEffect(() => {
+    return subscribeAllLDrawPartsUpdated(() => {
+      setAllPartsVersion((v) => v + 1);
+      if (tab === 'all' && search.trim().length >= 2) {
+        void loadAllLDrawPartsIndex().then(() => setAllPartsVersion((v) => v + 1));
+      }
+    });
+  }, [tab, search]);
+
+  useEffect(() => {
+    if (tab !== 'all' || search.trim().length < 2 || isAllLDrawPartsLoaded()) return;
+    let cancelled = false;
+    void loadAllLDrawPartsIndex().then(() => {
+      if (!cancelled) setAllPartsVersion((v) => v + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, search]);
+
+  const indexedLowerIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of PARTS_LIBRARY) {
+      if (p.geometrySpec.kind === 'ldraw') set.add(p.geometrySpec.ldrawId.toLowerCase());
+    }
+    return set;
+  }, []);
+
   const filteredParts = useMemo(() => {
-    return PARTS_LIBRARY.filter((p) => {
+    void allPartsVersion;
+    const base = PARTS_LIBRARY.filter((p) => {
       if (p.geometrySpec.kind !== 'ldraw') return false;
       if (tab === 'favorites' && !favoritePartIds.includes(p.id)) return false;
       if (tab === 'scene' && !scenePartCounts.has(p.id)) return false;
@@ -565,7 +601,16 @@ export const PartsSidebar: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fals
       if (search.trim() && !matchesPartSearch(p, search)) return false;
       return true;
     });
-  }, [search, lengthFilter, holesFilter, tab, favoritePartIds, scenePartCounts]);
+    if (
+      tab === 'all' &&
+      search.trim().length >= 2 &&
+      lengthFilter === 'ALL' &&
+      holesFilter === 'ALL'
+    ) {
+      return [...base, ...searchExtendedLDrawParts(search, indexedLowerIds, 100)];
+    }
+    return base;
+  }, [search, lengthFilter, holesFilter, tab, favoritePartIds, scenePartCounts, allPartsVersion, indexedLowerIds]);
 
   const groupedByCategory = useMemo(() => {
     const map = new Map<PartCategory, PartDefinition[]>();

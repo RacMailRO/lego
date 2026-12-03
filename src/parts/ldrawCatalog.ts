@@ -1,5 +1,6 @@
 import { TECHNIC_COLORS, type PartCategory } from '../core/constants';
 import type { PartDefinition } from '../core/types';
+import { getLegoPrimitiveAliases, getLegoPrimitiveMass } from '../ldraw/legoPrimitiveRegistry';
 import technicIndex from '../ldraw/technicPartsIndex.json';
 
 interface RawLDrawEntry {
@@ -117,23 +118,34 @@ const SEARCH_SYNONYMS: Record<string, string> = {
 };
 
 /**
- * Tokenized, order-independent part search with common spelling normalization (e.g. axel -> axle, 5x11 -> 5 x 11).
+ * Tokenizes a part search query with dimension normalization (e.g. "5 x 11" -> "5x11")
+ * and common spelling synonyms (e.g. axel -> axle).
  */
-export function matchesPartSearch(part: PartDefinition, query: string): boolean {
+export function tokenizePartSearchQuery(query: string): string[] {
   const normalizedQuery = query
     .trim()
     .toLowerCase()
     .replace(/(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)/g, '$1x$2')
     .replace(/(\d+(?:\.\d+)?x\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)/g, '$1x$2');
 
-  const tokens = normalizedQuery
+  return normalizedQuery
     .split(/\s+/)
     .filter(Boolean)
     .map((t) => SEARCH_SYNONYMS[t] ?? t);
+}
 
+/**
+ * Tokenized, order-independent part search with common spelling normalization (e.g. axel -> axle, 5x11 -> 5 x 11).
+ */
+export function matchesPartSearch(part: PartDefinition, query: string): boolean {
+  const tokens = tokenizePartSearchQuery(query);
   if (tokens.length === 0) return true;
   const compactName = part.name.toLowerCase().replace(/\s*x\s*/g, 'x').replace(/\s+/g, ' ');
-  const hay = `${part.name} ${compactName} ${part.category} ${part.id} ${part.lengthStuds}m ${part.functionality.join(' ')}`
+  const aliases =
+    part.geometrySpec.kind === 'ldraw'
+      ? getLegoPrimitiveAliases(part.geometrySpec.ldrawId).join(' ')
+      : '';
+  const hay = `${part.name} ${compactName} ${part.category} ${part.id} ${aliases} ${part.lengthStuds}m ${part.functionality.join(' ')}`
     .toLowerCase()
     .replace(/\s+/g, ' ');
   return tokens.every((tok) => hay.includes(tok));
@@ -180,7 +192,7 @@ export const LDRAW_TECHNIC_PARTS: PartDefinition[] = (technicIndex as RawLDrawEn
       lengthStuds,
       holeCount,
       functionality: [category.toLowerCase(), 'ldraw'],
-      massGrams: Math.max(0.3, lengthStuds * 0.45),
+      massGrams: getLegoPrimitiveMass(entry.id) ?? Math.max(0.3, lengthStuds * 0.45),
       defaultColor: defaultColorForCategory(category),
       supportedConnections: ['pin', 'axial', 'rotational', 'rigid'],
       rotationAxes: [[0, 0, 1]],

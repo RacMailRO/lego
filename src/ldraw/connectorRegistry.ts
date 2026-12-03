@@ -17,6 +17,7 @@ import {
   type ExtractedConnector,
   type ExtractedConnectorKind,
 } from './connectorExtractor';
+import { getLegoPrimitive, getLegoPrimitiveConnectors } from './legoPrimitiveRegistry';
 import { fetchLDrawDatText, preloadLDrawDatBatch, printedVariantBase } from './ldrawLoader';
 
 interface StoredPart {
@@ -42,7 +43,17 @@ const overrides = overrideData as unknown as Record<
 const mergedCache = new Map<string, StoredPart>();
 
 function lookup(baseId: string): StoredPart | undefined {
-  const base = stored[baseId] ?? runtimeParts.get(baseId);
+  const ldrawBase = stored[baseId] ?? runtimeParts.get(baseId);
+  let base = ldrawBase;
+  if (!base || base.connectors.length === 0) {
+    const lpConnectors = getLegoPrimitiveConnectors(baseId);
+    if (lpConnectors.length > 0) {
+      base = {
+        description: base?.description ?? '',
+        connectors: lpConnectors,
+      };
+    }
+  }
   const extra = overrides[baseId];
   if (!extra) return base;
 
@@ -55,8 +66,8 @@ function lookup(baseId: string): StoredPart | undefined {
         ...extra.add.map((c, i) => ({ ...c, id: `${c.kind}-o${i}`, source: 'override' as const })),
       ],
     };
-    // Runtime extraction may still be pending for this part; only cache once the base is known
-    if (base) mergedCache.set(baseId, merged);
+    // Runtime extraction may still be pending for this part; only cache once the LDraw base is known
+    if (ldrawBase) mergedCache.set(baseId, merged);
   }
   return merged;
 }
@@ -90,7 +101,13 @@ export function getPartConnectors(ldrawId: string): ExtractedConnector[] {
 /** LDraw header description of the part ("Technic Gear 24 Tooth"), if known. */
 export function getPartDescription(ldrawId: string): string | undefined {
   const id = cleanId(ldrawId);
-  return lookup(id.endsWith(MIRROR_SUFFIX) ? id.slice(0, -MIRROR_SUFFIX.length) : id)?.description;
+  const baseId = id.endsWith(MIRROR_SUFFIX) ? id.slice(0, -MIRROR_SUFFIX.length) : id;
+  return lookup(baseId)?.description || undefined;
+}
+
+/** LEGO's own name of the part ("CORNER PLATE 1X2X2"): a last resort when LDraw names none. */
+export function getLegoDesignName(ldrawId: string): string | undefined {
+  return getLegoPrimitive(cleanId(ldrawId))?.designName;
 }
 
 /**

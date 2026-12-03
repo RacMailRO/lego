@@ -22,6 +22,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { buildPartsIndex } from './partsIndex.ts';
 
 const UPDATES_PAGE = 'https://library.ldraw.org/updates';
 const ZIP_BASE = 'https://library.ldraw.org/library/updates';
@@ -210,57 +211,6 @@ function regeneratePrimitiveLists(): string[] {
   return changed;
 }
 
-/** Adds new Technic parts from the update and refreshes renamed ones. Returns the number of changes. */
-function updateTechnicIndex(changedPartFiles: string[]): number {
-  const indexPath = path.join(srcLdraw, 'technicPartsIndex.json');
-  let index = readJsonWithBom<Array<{ id: string; name: string }>>(indexPath);
-  const byId = new Map(index.map((e) => [e.id.toLowerCase(), e]));
-  const removed = new Set<string>();
-  let changes = 0;
-  const describe = (id: string) => {
-    const file = path.join(ldrawRoot, 'parts', `${id}.dat`);
-    if (!fs.existsSync(file)) return null;
-    return (fs.readFileSync(file, 'latin1').split(/\r?\n/, 1)[0] ?? '').replace(/^0\s+/, '').trim();
-  };
-  const add = (id: string, name: string) => {
-    const entry = { id, name };
-    index.push(entry);
-    byId.set(id, entry);
-    changes++;
-  };
-  for (const rel of changedPartFiles) {
-    const m = rel.match(/^parts\/([^/]+)\.dat$/);
-    if (!m) continue;
-    const id = m[1];
-    const name = describe(id) ?? '';
-    const existing = byId.get(id);
-    const moved = name.match(/^~Moved to\s+(\S+)/i);
-    if (existing) {
-      if (moved || /^~|\(obsolete\)/i.test(name)) {
-        // Renumbered or retired: drop the old id, keep the part under its new number
-        removed.add(id);
-        byId.delete(id);
-        changes++;
-        const target = moved?.[1].replace(/\.dat$/i, '').toLowerCase();
-        const targetName = target ? describe(target) : null;
-        if (target && targetName && !byId.has(target)) add(target, targetName);
-      } else if (existing.name !== name) {
-        existing.name = name;
-        changes++;
-      }
-      continue;
-    }
-    if (!/technic/i.test(name) || /^[~_=]|moved to|\(obsolete\)/i.test(name)) continue;
-    add(id, name);
-  }
-  if (changes > 0) {
-    index = index.filter((e) => !removed.has(e.id.toLowerCase()));
-    index.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    writeJsonWithBom(indexPath, index);
-  }
-  return changes;
-}
-
 // ---------------------------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------------------------
@@ -365,8 +315,13 @@ async function main(): Promise<void> {
 /** Regenerates the data derived from the library for the given changed files and writes the report. */
 function rebuildDerived(files: string[], release: string): void {
   const derived = regeneratePrimitiveLists();
-  const indexChanges = updateTechnicIndex(files);
-  if (indexChanges > 0) derived.push(`technicPartsIndex.json (${indexChanges} piese noi/redenumite)`);
+  const idx = buildPartsIndex({ force: true });
+  if (idx.technicWritten) {
+    derived.push(`technicPartsIndex.json (${idx.technicCount} piese Technic)`);
+  }
+  if (idx.allWritten) {
+    derived.push(`allPartsIndex.json (${idx.allCount} piese totale)`);
+  }
 
   if (!SKIP_CONNECTORS) {
     log('Regenerez conectorii (scripts/extractConnectors.ts)…');

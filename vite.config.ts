@@ -6,6 +6,11 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, type Plugin } from 'vite';
 import { buildOmrCatalog, OMR_MODELS_DIR } from './scripts/modelIndex.ts';
+import {
+  buildPartsIndex,
+  LDRAW_OFFICIAL_PARTS_DIR,
+  LDRAW_UNOFFICIAL_PARTS_DIR,
+} from './scripts/partsIndex.ts';
 
 function getGitBranch(): string {
   try {
@@ -255,11 +260,63 @@ function omrModelIndexPlugin(): Plugin {
   };
 }
 
+/**
+ * Keeps src/ldraw/technicPartsIndex.json and public/ldraw/allPartsIndex.json in sync with
+ * public/ldraw/parts/ and public/ldraw/unofficial/parts/ at startup, build, and live in dev.
+ */
+function ldrawPartsIndexPlugin(): Plugin {
+  const run = (log: (msg: string) => void, force = false) => {
+    try {
+      const res = buildPartsIndex({ force });
+      if (res.technicWritten || res.allWritten) {
+        log(`[parts-index] ${res.technicCount} Technic + ${res.allCount} piese indexate`);
+      }
+      return res;
+    } catch (err) {
+      log(`[parts-index] eroare: ${String(err)}`);
+      return null;
+    }
+  };
+  return {
+    name: 'ldraw-parts-index',
+    buildStart() {
+      run((m) => this.info(m));
+    },
+    configureServer(server) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const watchers: fs.FSWatcher[] = [];
+      const onDatChange = (_event: string, filename: string | Buffer | null) => {
+        if (filename && !filename.toString().toLowerCase().endsWith('.dat')) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          ldrawFileCache.clear();
+          const res = run((m) => server.config.logger.info(m), true);
+          if (res?.allWritten) {
+            server.ws.send({ type: 'custom', event: 'ldraw:parts-index-updated' });
+          }
+        }, 300);
+      };
+      for (const dir of [LDRAW_OFFICIAL_PARTS_DIR, LDRAW_UNOFFICIAL_PARTS_DIR]) {
+        if (!fs.existsSync(dir)) continue;
+        try {
+          watchers.push(fs.watch(dir, { persistent: false }, onDatChange));
+        } catch {
+          // Ignore watch errors on unsupported filesystems
+        }
+      }
+      server.httpServer?.once('close', () => {
+        if (timer) clearTimeout(timer);
+        for (const w of watchers) w.close();
+      });
+    },
+  };
+}
+
 export default defineConfig({
   define: {
     __GIT_BRANCH__: JSON.stringify(getGitBranch()),
   },
-  plugins: [react(), tailwindcss(), ldrawStrict404Plugin(), omrModelIndexPlugin()],
+  plugins: [react(), tailwindcss(), ldrawStrict404Plugin(), omrModelIndexPlugin(), ldrawPartsIndexPlugin()],
   server: {
     port: customPort,
     strictPort: true,
