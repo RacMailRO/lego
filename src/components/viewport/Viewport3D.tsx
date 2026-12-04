@@ -38,6 +38,7 @@ import { SnapOverlay } from './SnapOverlay';
 import { HoverSnapPointsOverlay } from './HoverSnapPointsOverlay';
 import { ConnectToolOverlay } from './ConnectToolOverlay';
 import { CollisionXRayOverlay } from './CollisionXRayOverlay';
+import { MechanicalDirectionOverlay } from './MechanicalDirectionOverlay';
 import { MarqueeSelectionController, type MarqueeRect } from './MarqueeSelectionController';
 import { BuildStepsBar } from './BuildStepsBar';
 import { MobileEditHud, useMobileSelectionBarVisible } from './MobileEditHud';
@@ -542,6 +543,16 @@ export const Viewport3D: React.FC = () => {
             }}
           />
           <CollisionXRayOverlay />
+          <MechanicalDirectionOverlay
+            onKinematicDragStart={(label) => {
+              if (orbitRef.current) orbitRef.current.enabled = false;
+              setActiveMechanismLabel(label);
+            }}
+            onKinematicDragEnd={() => {
+              if (orbitRef.current) orbitRef.current.enabled = true;
+              setActiveMechanismLabel(null);
+            }}
+          />
         </group>
         <group>
           {interactiveParts.map((part) => (

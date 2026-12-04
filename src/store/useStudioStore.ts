@@ -161,6 +161,8 @@ export interface StudioState {
   previewModeValues: Record<string, number>;
   /** Motion the user is holding (dragging): rubber bands do not pull it back meanwhile */
   previewHeldModeId: string | null;
+  /** Currently selected movable part in Preview mode for direction arrows */
+  previewSelectedPart: { partId: string; localHitOffset: Vec3 | null } | null;
   /** Exact colliding parts & ghost pose when a simulation motion hits a collision or limit */
   previewCollisionDebug: BoundaryCollisionProbe | null;
   previewCollisionCount: number;
@@ -221,6 +223,9 @@ export interface StudioState {
   syncPreviewSession: () => void;
   setPreviewModeValue: (modeId: string, value: number) => void;
   setPreviewHeldMode: (modeId: string | null) => void;
+  setPreviewSelectedPart: (
+    selection: { partId: string; localHitOffset: Vec3 | null } | null
+  ) => void;
   /** Lets stretched rubber bands pull their motions back toward rest (one frame of dtSec) */
   relaxRubberBands: (dtSec: number) => void;
   setPreviewModesBatch: (
@@ -836,6 +841,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   previewSession: null,
   previewModeValues: {},
   previewHeldModeId: null,
+  previewSelectedPart: null,
   previewCollisionDebug: null,
   previewCollisionCount: 0,
   inspectedIssue: null,
@@ -907,6 +913,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         gearboxSlideX: 0,
         gearboxSelectorStates: {},
         isolatedAssemblyId: mode === 'edit' ? null : s.isolatedAssemblyId,
+        previewSelectedPart: null,
         selectedIds: mode === 'preview' ? [] : s.selectedIds,
         hoveredId: null,
         activeSnapCandidate: null,
@@ -929,6 +936,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         gearboxSlideX: 0,
         gearboxSelectorStates: {},
         isolatedAssemblyId: null,
+        previewSelectedPart: null,
       };
     }),
   setPreviewModeValue: (modeId, value) =>
@@ -1065,6 +1073,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       };
     }),
   setPreviewHeldMode: (modeId) => set({ previewHeldModeId: modeId }),
+  setPreviewSelectedPart: (selection) => set({ previewSelectedPart: selection }),
   relaxRubberBands: (dtSec) => {
     const s = get();
     const session = s.previewSession;
@@ -1848,7 +1857,13 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       };
     }),
 
-  clearSelection: () => set({ selectedIds: [], activeSnapCandidate: null, flexEditPoint: null }),
+  clearSelection: () =>
+    set({
+      selectedIds: [],
+      activeSnapCandidate: null,
+      flexEditPoint: null,
+      previewSelectedPart: null,
+    }),
 
   setFlexEditPoint: (v) => set({ flexEditPoint: v }),
 
@@ -3015,6 +3030,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       editorMode: 'edit',
       previewSession: null,
       previewModeValues: {},
+      previewHeldModeId: null,
+      previewSelectedPart: null,
       previewCollisionDebug: null,
       previewCollisionCount: 0,
       past: [],

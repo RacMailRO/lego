@@ -10,7 +10,7 @@ import {
   getLivePreviewPose,
   registerLiveBatchSlots,
 } from '../../simulation/livePreviewBridge';
-import { beginPreviewPartDrag } from './previewDrag';
+import { beginPreviewPartDrag, isMovablePreviewPart } from './previewDrag';
 
 interface InstancedBatchProps {
   partId: string;
@@ -221,12 +221,29 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
     return undefined;
   }, [instances, instancedEdgeGeo, renderStyle, editorMode]);
 
+  useEffect(() => {
+    return () => {
+      if (document.body.style.cursor === 'grab') {
+        document.body.style.cursor = 'auto';
+      }
+    };
+  }, [editorMode]);
+
   if (!def || !geometry || instances.length === 0) return null;
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
-    if (editorMode === 'preview') return;
-    e.stopPropagation();
     if (e.delta > 5) return;
+    if (editorMode === 'preview') {
+      if (e.instanceId === undefined) return;
+      const inst = instances[e.instanceId];
+      if (!inst) return;
+      if (!isMovablePreviewPart(useStudioStore.getState(), inst.id)) {
+        e.stopPropagation();
+        useStudioStore.getState().setPreviewSelectedPart(null);
+      }
+      return;
+    }
+    e.stopPropagation();
     if (activeTool === 'measure') {
       addMeasurePoint([e.point.x, e.point.y, e.point.z]);
       return;
@@ -239,7 +256,17 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
   };
 
   const handlePointerOver = (e: ThreeEvent<PointerEvent>) => {
-    if (editorMode === 'preview') return;
+    if (editorMode === 'preview') {
+      if (e.instanceId === undefined) return;
+      const inst = instances[e.instanceId];
+      if (inst && isMovablePreviewPart(useStudioStore.getState(), inst.id)) {
+        e.stopPropagation();
+        document.body.style.cursor = 'grab';
+      } else if (document.body.style.cursor === 'grab') {
+        document.body.style.cursor = 'auto';
+      }
+      return;
+    }
     e.stopPropagation();
     if (e.instanceId === undefined) return;
     const inst = instances[e.instanceId];
@@ -247,6 +274,12 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
   };
 
   const handlePointerOut = (e: ThreeEvent<PointerEvent>) => {
+    if (editorMode === 'preview') {
+      if (document.body.style.cursor === 'grab') {
+        document.body.style.cursor = 'auto';
+      }
+      return;
+    }
     if (e.instanceId === undefined) return;
     const inst = instances[e.instanceId];
     if (inst && useStudioStore.getState().hoveredId === inst.id) setHoveredId(null);

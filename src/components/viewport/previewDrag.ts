@@ -15,6 +15,44 @@ interface BeginPreviewPartDragParams {
   onKinematicDragEnd?: () => void;
 }
 
+function computeLocalHitOffset(
+  inst: PartInstance,
+  hitWorld: Vec3 | undefined,
+): Vec3 | null {
+  if (!hitWorld) return null;
+  const live = getLivePreviewPose(inst.id);
+  const pos = live?.position ?? inst.position;
+  const quat = live?.quaternion ?? inst.quaternion;
+  const invQuat = new THREE.Quaternion(quat[0], quat[1], quat[2], quat[3]).invert();
+  const local = new THREE.Vector3(
+    hitWorld[0] - pos[0],
+    hitWorld[1] - pos[1],
+    hitWorld[2] - pos[2],
+  ).applyQuaternion(invQuat);
+  return [local.x, local.y, local.z];
+}
+
+export function isMovablePreviewPart(
+  state: ReturnType<typeof useStudioStore.getState>,
+  partId: string,
+): boolean {
+  const session = state.previewSession;
+  if (!session) return false;
+  if (session.gearboxBaseX[partId] !== undefined) return true;
+  const selectors = session.analysis.gearboxSelectors ?? [];
+  if (
+    selectors.some(
+      (sel) =>
+        Boolean(sel.catchCluster?.modeId) &&
+        (sel.ringPartId === partId || Boolean(sel.catchCluster?.partIds.includes(partId))),
+    )
+  ) {
+    return true;
+  }
+  const assembly = session.analysis.assemblyByPartId.get(partId);
+  return Boolean(assembly && pickModeForPart(assembly, partId));
+}
+
 /**
  * Starts a pointer-tracked kinematic drag on a part in Preview mode, handling gearbox
  * selector catches, sliding gearbox shafts, and 3D camera-projected mechanism dragging.
@@ -32,7 +70,12 @@ export function beginPreviewPartDrag({
   const matchedSel = selectors.find(
     (sel) => sel.ringPartId === inst.id || Boolean(sel.catchCluster?.partIds.includes(inst.id)),
   );
+  const hitPt: Vec3 | undefined = e.point ? [e.point.x, e.point.y, e.point.z] : undefined;
   if (matchedSel?.catchCluster?.modeId) {
+    useStudioStore.getState().setPreviewSelectedPart({
+      partId: inst.id,
+      localHitOffset: computeLocalHitOffset(inst, hitPt),
+    });
     const catchModeId = matchedSel.catchCluster.modeId;
     const stepRad =
       matchedSel.catchCluster.angleForPosShift / (matchedSel.catchCluster.modeAxisSign ?? 1);
@@ -110,6 +153,11 @@ export function beginPreviewPartDrag({
   const picked = assembly ? pickModeForPart(assembly, inst.id) : null;
   const isSlidingPart = state.previewSession?.gearboxBaseX[inst.id] !== undefined;
   if (!picked && !isSlidingPart) return;
+
+  useStudioStore.getState().setPreviewSelectedPart({
+    partId: inst.id,
+    localHitOffset: computeLocalHitOffset(inst, hitPt),
+  });
 
   const activePointerId = e.nativeEvent.pointerId;
   e.stopPropagation();
