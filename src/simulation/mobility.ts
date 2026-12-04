@@ -52,6 +52,12 @@ export interface MobilityOptions {
   tolerance?: number;
   /** Pairs of parts known to be rigidly attached without a detectable mate (e.g. tyre on rim). */
   rigidLinks?: Array<[string, string]>;
+  /** Policy for selective locking of decorative friction pins (handled by sceneMobility). */
+  frictionPinPolicy?: 'auto' | 'none' | 'all';
+  /** Friction pin or attached part IDs explicitly freed on demand. */
+  freeFrictionPinIds?: ReadonlySet<string>;
+  /** Candidate friction-pin pairs used to rescue components exceeding MAX_UNKNOWNS. */
+  frictionPinMates?: Array<[string, string]>;
 }
 
 export interface MechanismMember {
@@ -305,7 +311,7 @@ class UnionFind {
 export function analyzeMobility(
   parts: MobilityPart[],
   mates: Mate[],
-  options: MobilityOptions = {}
+  options: MobilityOptions & { _rescued?: boolean } = {}
 ): MobilityResult {
   const lockAxles = options.lockAxlesInCrossHoles ?? true;
   const ignoreSliding = options.ignoreAxialSliding ?? true;
@@ -314,7 +320,17 @@ export function analyzeMobility(
   const spectrumGaps: MobilityResult['spectrumGaps'] = [];
 
   const partById = new Map(parts.map((p) => [p.id, p]));
-  const partOrder = new Map(parts.map((p, i) => [p.id, i]));
+  // Canonical spatial ordering keeps rigid-body merging and pin-host assignment independent of input array order or UUIDs
+  const canonicalParts = [...parts].sort(
+    (a, b) =>
+      Math.round(a.position[0] * 1e4) - Math.round(b.position[0] * 1e4) ||
+      Math.round(a.position[1] * 1e4) - Math.round(b.position[1] * 1e4) ||
+      Math.round(a.position[2] * 1e4) - Math.round(b.position[2] * 1e4) ||
+      (a.fixed ? 0 : 1) - (b.fixed ? 0 : 1) ||
+      (b.weight ?? 1) - (a.weight ?? 1) ||
+      (a.plainPin ? 1 : 0) - (b.plainPin ? 1 : 0)
+  );
+  const partOrder = new Map(canonicalParts.map((p, i) => [p.id, i]));
   const orderOf = (id: string): number => partOrder.get(id) ?? Number.MAX_SAFE_INTEGER;
   const uf = new UnionFind();
   const unionOrdered = (a: string, b: string): boolean => {
@@ -378,9 +394,14 @@ export function analyzeMobility(
       ...(m.gear ? { gear: m.gear } : {}),
     });
   }
-  for (const [pinId, list] of pinMates) {
+  for (const [pinId, list] of [...pinMates.entries()].sort((x, y) => orderOf(x[0]) - orderOf(y[0]))) {
     const hostOf = (m: Mate) => (m.partAId === pinId ? m.partBId : m.partAId);
-    const ordered = [...list].sort((a, b) => orderOf(hostOf(a)) - orderOf(hostOf(b)));
+    const ordered = [...list].sort(
+      (a, b) =>
+        (partById.get(hostOf(a))?.fixed ? 0 : 1) - (partById.get(hostOf(b))?.fixed ? 0 : 1) ||
+        (partById.get(hostOf(b))?.weight ?? 1) - (partById.get(hostOf(a))?.weight ?? 1) ||
+        orderOf(hostOf(a)) - orderOf(hostOf(b))
+    );
     const firstHost = hostOf(ordered[0]);
     unionOrdered(firstHost, pinId);
     for (const m of ordered) {
@@ -496,7 +517,7 @@ export function analyzeMobility(
   }
 
   const bodyParts = new Map<string, string[]>();
-  for (const p of parts) {
+  for (const p of canonicalParts) {
     const root = uf.find(p.id);
     const list = bodyParts.get(root) ?? [];
     list.push(p.id);
@@ -602,10 +623,14 @@ export function analyzeMobility(
     // The base of each connected assembly: all bodies marked fixed, otherwise the largest / most connected body
     const fixedGrounds = assembly.filter(bodyIsFixed);
     const groundScore = (b: string): number => bodyWeight(b) + (neighbours.get(b)?.size ?? 0) * 2;
+    const pickBestGround = (pool: string[]): string =>
+      pool.reduce((best, b) => {
+        const sb = groundScore(b);
+        const sBest = groundScore(best);
+        return sb > sBest || (sb === sBest && orderOf(b) < orderOf(best)) ? b : best;
+      });
     const groundSet = new Set<string>(
-      fixedGrounds.length > 0
-        ? fixedGrounds
-        : [assembly.reduce((best, b) => (groundScore(b) > groundScore(best) ? b : best))]
+      fixedGrounds.length > 0 ? fixedGrounds : [pickBestGround(assembly)]
     );
 
     // Every structural sub-assembly connected only via gear/chain mates also needs its own frame anchor;
@@ -617,7 +642,7 @@ export function analyzeMobility(
       if (comp.some((b) => groundSet.has(b))) continue;
       const framePool = comp.filter((b) => !gearBodies.has(b));
       const candidates = framePool.length > 0 ? framePool : comp;
-      groundSet.add(candidates.reduce((best, b) => (groundScore(b) > groundScore(best) ? b : best)));
+      groundSet.add(pickBestGround(candidates));
     }
 
     const computeDepths = (roots: Set<string>): Map<string, number> => {
@@ -698,6 +723,97 @@ export function analyzeMobility(
 
       const initial = runNullSpace(group);
       if (initial.tooLarge) {
+        if (!options._rescued && options.frictionPinMates && options.frictionPinMates.length > 0) {
+          const maxBodies = Math.floor(MAX_UNKNOWNS / 6);
+          const groupSet = new Set(group);
+          const candidateEdges: Array<{
+            link: [string, string];
+            ba: string;
+            bb: string;
+            priority: number;
+            score: number;
+          }> = [];
+          for (const link of options.frictionPinMates) {
+            if (!partById.has(link[0]) || !partById.has(link[1])) continue;
+            const ba = uf.find(link[0]);
+            const bb = uf.find(link[1]);
+            if (ba === bb) continue;
+            if (!groupSet.has(ba) && !groupSet.has(bb)) continue;
+            const aIn = groupSet.has(ba);
+            const bIn = groupSet.has(bb);
+            const aGround = groundSet.has(ba);
+            const bGround = groundSet.has(bb);
+            if ((!aIn && !aGround) || (!bIn && !bGround)) continue;
+            const hasGear = gearBodies.has(ba) || gearBodies.has(bb);
+            const touchesGround = aGround || bGround ? 0 : 1;
+            const minW = Math.min(bodyWeight(ba), bodyWeight(bb));
+            candidateEdges.push({
+              link,
+              ba,
+              bb,
+              priority: (hasGear ? 2 : 0) + touchesGround,
+              score: minW,
+            });
+          }
+          if (candidateEdges.length > 0) {
+            candidateEdges.sort(
+              (x, y) =>
+                x.priority - y.priority ||
+                x.score - y.score ||
+                orderOf(x.ba) - orderOf(y.ba) ||
+                orderOf(x.bb) - orderOf(y.bb)
+            );
+            // Simulate merging body-graph nodes until no free subgroup in `group` exceeds maxBodies
+            const simUf = new UnionFind();
+            const simGround = new Set<string>(groundSet);
+            const isSimGrounded = (b: string) => simGround.has(simUf.find(b));
+            const rescueLinks: Array<[string, string]> = [];
+            const maxFreeComponentSize = (): number => {
+              const seenSim = new Set<string>();
+              let largest = 0;
+              for (const node of group) {
+                const rn = simUf.find(node);
+                if (isSimGrounded(rn) || seenSim.has(rn)) continue;
+                let count = 0;
+                const q = [rn];
+                seenSim.add(rn);
+                for (let head = 0; head < q.length; head++) {
+                  const cur = q[head];
+                  count++;
+                  for (const candNode of group) {
+                    if (simUf.find(candNode) !== cur) continue;
+                    for (const nb of neighbours.get(candNode) ?? []) {
+                      const rnb = simUf.find(nb);
+                      if (isSimGrounded(rnb) || seenSim.has(rnb)) continue;
+                      seenSim.add(rnb);
+                      q.push(rnb);
+                    }
+                  }
+                }
+                if (count > largest) largest = count;
+              }
+              return largest;
+            };
+            for (const edge of candidateEdges) {
+              const ra = simUf.find(edge.ba);
+              const rb = simUf.find(edge.bb);
+              if (ra === rb) continue;
+              const ga = simGround.has(ra);
+              const gb = simGround.has(rb);
+              simUf.union(ra, rb);
+              if (ga || gb) simGround.add(simUf.find(ra));
+              rescueLinks.push(edge.link);
+              if (rescueLinks.length % 10 === 0 && maxFreeComponentSize() <= maxBodies) break;
+            }
+            if (rescueLinks.length > 0) {
+              return analyzeMobility(parts, mates, {
+                ...options,
+                rigidLinks: [...(options.rigidLinks ?? []), ...rescueLinks],
+                _rescued: true,
+              });
+            }
+          }
+        }
         warnings.push(
           `Subansamblu cu ${group.length} corpuri mobile: prea mare pentru analiză, tratat ca fix.`
         );

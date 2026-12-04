@@ -347,11 +347,15 @@ describe('rigidBodySolver (exact SE(3)^N continuation for closed-loop mechanisms
     );
     expect(limits.boundedNeg).toBe(true);
     expect(limits.boundedPos).toBe(true);
-    expect(limits.minRad).toBeLessThan((-32 * Math.PI) / 180);
-    expect(limits.maxRad).toBeGreaterThan((8 * Math.PI) / 180);
+    // Mode direction sign depends on canonical ordering; keep travel check sign-agnostic.
+    const boomSign = Math.abs(limits.minRad) >= Math.abs(limits.maxRad) ? 1 : -1;
+    expect(boomSign === 1 ? -limits.minRad : limits.maxRad).toBeGreaterThan((32 * Math.PI) / 180);
+    expect(boomSign === 1 ? limits.maxRad : -limits.minRad).toBeGreaterThan((8 * Math.PI) / 180);
 
     for (const deg of [-35, -19, 0, 10]) {
-      const r = composePreviewPosesWithMeta(analysis, rest, { [modeBoom.id]: (deg * Math.PI) / 180 });
+      const r = composePreviewPosesWithMeta(analysis, rest, {
+        [modeBoom.id]: ((deg * boomSign) * Math.PI) / 180,
+      });
       expect(r.feasible).toBe(true);
       const poseMap = buildPoseMap(parts, r.updates);
       expect(measureMaxRigidBodyTear(comp.bodies, rest, poseMap)).toBeLessThan(1e-4);
@@ -370,7 +374,9 @@ describe('rigidBodySolver (exact SE(3)^N continuation for closed-loop mechanisms
     }
 
     // Past positive toggle (+25°): returns feasible=false cleanly with zero tearing
-    const pastToggle = composePreviewPosesWithMeta(analysis, rest, { [modeBoom.id]: (25 * Math.PI) / 180 });
+    const pastToggle = composePreviewPosesWithMeta(analysis, rest, {
+      [modeBoom.id]: ((25 * boomSign) * Math.PI) / 180,
+    });
     expect(pastToggle.feasible).toBe(false);
     expect(measureMaxRigidBodyTear(comp.bodies, rest, buildPoseMap(parts, pastToggle.updates))).toBeLessThan(
       1e-4
@@ -471,9 +477,14 @@ describe('rigidBodySolver (exact SE(3)^N continuation for closed-loop mechanisms
     }
 
     // Combined multi-DOF check: raise/lower boom AND curl/uncurl bucket simultaneously
+    const boomSign = composePreviewPosesWithMeta(analysis, rest, {
+      [modeBoom.id]: (-20 * Math.PI) / 180,
+    }).feasible
+      ? 1
+      : -1;
     for (const [dBoom, dBucket] of [
-      [-20, -150 * flipSign],
-      [-20, 100 * flipSign],
+      [-20 * boomSign, -150 * flipSign],
+      [-20 * boomSign, 100 * flipSign],
     ]) {
       const comb = composePreviewPosesWithMeta(analysis, rest, {
         [modeBoom.id]: (dBoom * Math.PI) / 180,

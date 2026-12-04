@@ -18,6 +18,7 @@ import type {
   SliderCrank,
 } from './mechanismGraph';
 import { analyzeMobility, type Mechanism, type MobilityOptions, type MobilityPart, type MobilityResult } from './mobility';
+import { selectiveFrictionPinLinks } from './frictionPins';
 import { detectSceneMatesCached, findClosedLinkLoops } from './sceneMates';
 import { isRubberBandPart } from './rubberBands';
 import { getShiftDrumProfile, grooveOffsetAt, type ShiftDrumProfile } from './shiftDrums';
@@ -1895,16 +1896,32 @@ export function analyzeSceneMobility(
     proxSeedIds.add(a);
     proxSeedIds.add(b);
   }
+  const proxLinks = proximityLinks(parts, mates, excludeProxIds, matePartById, proxSeedIds);
+  const seriesFrictionLinks = frictionPinLinks(mates);
+  const diffCasingLinks = differentialCasingLinks(parts, matePartById);
+  const baseRigidLinks: Array<[string, string]> = [
+    ...(mobilityOptions.rigidLinks ?? []),
+    ...proxLinks,
+    ...tipLinks,
+    ...sLinks,
+    ...seriesFrictionLinks,
+    ...diffCasingLinks,
+  ];
+  const freeIds = mobilityOptions.freeFrictionPinIds;
+  const selectiveFriction = selectiveFrictionPinLinks(parts, mates, baseRigidLinks, matePartById, {
+    policy: mobilityOptions.frictionPinPolicy,
+    freeFrictionPinIds: freeIds,
+  });
+  const frictionPinMates: Array<[string, string]> = [];
+  for (const m of mates) {
+    if (m.joint !== 'revolute' || !m.friction) continue;
+    if (freeIds && (freeIds.has(m.id) || freeIds.has(m.partAId) || freeIds.has(m.partBId))) continue;
+    frictionPinMates.push([m.partAId, m.partBId]);
+  }
   const mobility = analyzeMobility(mobilityParts, mates, {
     ...mobilityOptions,
-    rigidLinks: [
-      ...(mobilityOptions.rigidLinks ?? []),
-      ...proximityLinks(parts, mates, excludeProxIds, matePartById, proxSeedIds),
-      ...tipLinks,
-      ...sLinks,
-      ...frictionPinLinks(mates),
-      ...differentialCasingLinks(parts, matePartById),
-    ],
+    rigidLinks: [...baseRigidLinks, ...selectiveFriction],
+    frictionPinMates,
   });
   const t2 = now();
   const nameOf = (id: string): string => partById.get(id)?.name ?? id;
