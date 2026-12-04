@@ -12,6 +12,7 @@ import {
 import { arePointsCompatible, getWorldConnectionPoints } from '../snap/snapEngine';
 import { isRubberBandPart } from './rubberBands';
 import { getShiftDrumProfile } from './shiftDrums';
+import { isShockAbsorberPartId } from '../snap/universalJointSplit';
 
 export interface OBB {
   center: THREE.Vector3;
@@ -30,6 +31,7 @@ export interface CollisionContext {
   localCenterById: Map<string, THREE.Vector3>;
   localSubBoxesById: Map<string, LocalSubBox[]>;
   localSymmetryAxesById?: Map<string, number>;
+  ignoredPartIds?: Set<string>;
   matedPairs: Set<string>;
   restOverlaps: Set<string>;
   restOverlapDepths: Map<string, number>;
@@ -37,6 +39,10 @@ export interface CollisionContext {
   spatialGrid?: Map<string, string[]>;
   restPartById?: Map<string, PartInstance>;
   checkedRestOverlaps?: boolean;
+}
+
+function isNonSolidElasticPart(p: Pick<PartInstance, 'id' | 'partId' | 'name'>): boolean {
+  return isRubberBandPart(p) || isShockAbsorberPartId(p.partId) || p.id.endsWith('__shS');
 }
 
 export interface CollisionResult {
@@ -571,7 +577,7 @@ function subBoxesMaxDepth(listA: OBB[], listB: OBB[]): number {
 }
 
 /** Snap point kinds that join parts without a mechanical mate (tyre on rim, brick on studs). */
-const SEAT_POINT_KINDS = new Set(['tyre', 'rim', 'stud', 'anti_stud']);
+const SEAT_POINT_KINDS = new Set(['tyre', 'rim', 'stud', 'anti_stud', 'pin_hole']);
 
 /**
  * Parts seated on each other through a snap point that is not a mechanical mate: a tyre is
@@ -602,9 +608,17 @@ export function addSeatedPointPairs(parts: PartInstance[], matedPairs: Set<strin
         if (a.partInstanceId >= b.partInstanceId) continue;
         const pk = pairKey(a.partInstanceId, b.partInstanceId);
         if (matedPairs.has(pk)) continue;
-        if (a.worldPos.distanceTo(b.worldPos) > 0.1) continue;
         if (Math.abs(a.worldAxis.dot(b.worldAxis)) < 0.98) continue;
         if (!arePointsCompatible(a.point, b.point)) continue;
+        const gap = b.worldPos.clone().sub(a.worldPos);
+        if (a.point.kind === 'pin_hole' || b.point.kind === 'pin_hole') {
+          // A stud sits with its base at the hole's mouth, half a stud from the hole's point
+          const hole = a.point.kind === 'pin_hole' ? a : b;
+          const along = Math.abs(gap.dot(a.worldAxis));
+          const depth = 0.5 * Math.min(1, hole.point.segmentLength ?? 1);
+          if (gap.clone().addScaledVector(a.worldAxis, -gap.dot(a.worldAxis)).length() > 0.1) continue;
+          if (Math.abs(along - depth) > 0.1) continue;
+        } else if (gap.length() > 0.1) continue;
         matedPairs.add(pk);
       }
     }
@@ -1097,6 +1111,58 @@ function querySpatialGrid(grid: Map<string, string[]>, obb: OBB, out: Set<string
   }
 }
 
+interface BarAxis {
+  a: THREE.Vector3;
+  dir: THREE.Vector3;
+  length: number;
+}
+
+/**
+ * A bar: a part whose only studs are its two ends, facing away from each other along the line
+ * through them. Named "Bar ..." in LDraw, but also a light sword blade (30374), an antenna...
+ */
+export function barAxisOf(p: PartInstance): BarAxis | null {
+  const conns = getPartLocalConnectors(p);
+  const studs = toWorldConnectors({ id: p.id, position: p.position, quaternion: p.quaternion, connectors: conns }).filter(
+    (wc) => wc.connector.kind === 'stud'
+  );
+  if (studs.length < 2) return null;
+  const first = studs[0];
+  const last = studs[studs.length - 1];
+  const a = new THREE.Vector3(...first.o);
+  const dir = new THREE.Vector3(...last.o).sub(a);
+  const length = dir.length();
+  if (length < 0.9) return null;
+  dir.divideScalar(length);
+  const named = /^Bar/i.test(getPartDefinition(p.partId)?.name ?? p.name ?? '');
+  if (!named) {
+    if (studs.length !== 2) return null;
+    const axA = new THREE.Vector3(...first.a);
+    const axB = new THREE.Vector3(...last.a);
+    // ends face outward, along the bar
+    if (axA.dot(dir) > -0.95 || axB.dot(dir) < 0.95) return null;
+  }
+  return { a, dir, length };
+}
+
+/** A stud or hole of q sits on the bar's axis, inside its length: the bar is pushed into / through q. */
+export function isOnBarAxis(bar: BarAxis, q: PartInstance): boolean {
+  const points = toWorldConnectors({
+    id: q.id,
+    position: q.position,
+    quaternion: q.quaternion,
+    connectors: getPartLocalConnectors(q),
+  });
+  return points.some((wc) => {
+    const kind = wc.connector.kind;
+    if (kind !== 'stud' && kind !== 'pin_hole' && kind !== 'axle_bore') return false;
+    if (kind !== 'stud' && Math.abs(new THREE.Vector3(...wc.a).dot(bar.dir)) < 0.95) return false;
+    const w = new THREE.Vector3(...wc.o).sub(bar.a);
+    const t = w.dot(bar.dir);
+    return t > -0.5 && t < bar.length + 0.5 && w.addScaledVector(bar.dir, -t).length() < 0.1;
+  });
+}
+
 /**
  * Parts that sit inside another by design, with no mate between them:
  *  - a rubber band wraps the pins it loops (it is posed from them, rubberBands.ts),
@@ -1138,33 +1204,9 @@ export function addDesignedInsidePairs(
         }
       }
     }
-    // A bar pushed into a hollow stud (a 1/2 pin's open end, a bar holder): the stud point
-    // lies on the bar's axis, the line through its two end studs
-    const barEnds = /^Bar\b/i.test(nameOf(p))
-      ? toWorldConnectors({ id: p.id, position: p.position, quaternion: p.quaternion, connectors: conns }).filter(
-          (wc) => wc.connector.kind === 'stud'
-        )
-      : [];
-    if (barEnds.length >= 2) {
-      const a = new THREE.Vector3(...barEnds[0].o);
-      const dir = new THREE.Vector3(...barEnds[barEnds.length - 1].o).sub(a);
-      const barLen = dir.length();
-      dir.normalize();
-      for (const q of overlapping(p)) {
-        const studs = toWorldConnectors({
-          id: q.id,
-          position: q.position,
-          quaternion: q.quaternion,
-          connectors: getPartLocalConnectors(q),
-        }).filter((wc) => wc.connector.kind === 'stud');
-        const onAxis = studs.some((wc) => {
-          const w = new THREE.Vector3(...wc.o).sub(a);
-          const t = w.dot(dir);
-          return t > -0.5 && t < barLen + 0.5 && w.addScaledVector(dir, -t).length() < 0.1;
-        });
-        if (onAxis) matedPairs.add(pairKey(p.id, q.id));
-      }
-    }
+    // A bar pushed into a hollow stud (a 1/2 pin's open end, a bar holder) or run through a hole
+    const bar = barAxisOf(p);
+    if (bar) for (const q of overlapping(p)) if (isOnBarAxis(bar, q)) matedPairs.add(pairKey(p.id, q.id));
     if (getShiftDrumProfile(p.partId)) {
       for (const q of overlapping(p)) {
         if (/towball/i.test(nameOf(q))) matedPairs.add(pairKey(p.id, q.id));
@@ -1194,6 +1236,7 @@ export function buildCollisionContext(
   const localCenterById = new Map<string, THREE.Vector3>();
   const localSubBoxesById = new Map<string, LocalSubBox[]>();
   const localSymmetryAxesById = new Map<string, number>();
+  const ignoredPartIds = new Set<string>();
   const restObbs = new Map<string, OBB>();
   const restPartById = new Map<string, PartInstance>();
   const spatialGrid = new Map<string, string[]>();
@@ -1206,6 +1249,10 @@ export function buildCollisionContext(
   }
 
   for (const p of parts) {
+    if (isNonSolidElasticPart(p)) {
+      ignoredPartIds.add(p.id);
+      continue;
+    }
     const { half, center, subBoxes, symmetryAxes } = getPartCollisionShape(p);
     localHalfById.set(p.id, half);
     localCenterById.set(p.id, center);
@@ -1243,7 +1290,8 @@ export function buildCollisionContext(
     const candidateIds = new Set<string>();
     for (let i = 0; i < parts.length; i++) {
       const pA = parts[i];
-      const obbA = restObbs.get(pA.id)!;
+      const obbA = restObbs.get(pA.id);
+      if (!obbA) continue;
       querySpatialGrid(spatialGrid, obbA, candidateIds);
       for (const idB of candidateIds) {
         if (idB <= pA.id) continue;
@@ -1269,6 +1317,7 @@ export function buildCollisionContext(
     localCenterById,
     localSubBoxesById,
     localSymmetryAxesById,
+    ignoredPartIds,
     matedPairs,
     restOverlaps,
     restOverlapDepths,
@@ -1301,6 +1350,7 @@ export function detectPoseCollisions(
   }> = [];
 
   for (const u of updates) {
+    if (context.ignoredPartIds?.has(u.id)) continue;
     if (skipUnchanged) {
       const restPart = context.restPartById?.get(u.id);
       if (restPart) {
@@ -2052,4 +2102,140 @@ export function autoResolvePartOverlaps(
   }
 
   return { parts: working, resolvedCount };
+}
+
+/** Largest centre-distance error (studs) of a perpendicular bevel pair that is seated at load. */
+const BEVEL_SEAT_MAX_ERROR = 0.2;
+const BEVEL_SEAT_MIN_ERROR = 0.03;
+
+/**
+ * Perpendicular bevel gears that almost mesh (a CAD placement slid a little along the axle):
+ * the gear sitting off its seat slides along its own axle until its centre lies at the bevel
+ * mesh radius from the partner's axis (12T 6589: 0.5, 0.75 or 1 stud), so the teeth engage
+ * instead of cutting through each other.
+ */
+export function seatNearMissBevelGears(parts: PartInstance[]): { parts: PartInstance[]; seatedCount: number } {
+  type G = { idx: number; o: THREE.Vector3; a: THREE.Vector3; teeth: number; pitch: number; type: string };
+  const gears: G[] = [];
+  parts.forEach((p, idx) => {
+    const cs = getPartLocalConnectors(p);
+    const g = cs.find((c) => c.kind === 'gear' && c.gear && (c.gear.type === 'bevel' || c.gear.type === 'double_bevel'));
+    if (!g?.gear || !cs.some((c) => c.kind === 'axle_bore')) return;
+    const q = new THREE.Quaternion(...p.quaternion);
+    gears.push({
+      idx,
+      o: new THREE.Vector3(...g.origin).applyQuaternion(q).add(new THREE.Vector3(...p.position)),
+      a: new THREE.Vector3(...g.axis).applyQuaternion(q).normalize(),
+      teeth: g.gear.teeth,
+      pitch: g.gear.pitchRadius,
+      type: g.gear.type,
+    });
+  });
+  if (gears.length < 2) return { parts, seatedCount: 0 };
+  const radiiOf = (g: G): number[] => {
+    const inner = (g.teeth - 4) / 16;
+    return g.type === 'bevel' ? [inner, g.pitch, inner + 0.5] : [inner, inner + 0.5];
+  };
+  // Signed position of a gear centre along its own axis from the point where the axes cross
+  const offsetFromApex = (g: G, other: G) => {
+    const n = new THREE.Vector3().crossVectors(g.a, other.a);
+    if (n.lengthSq() < 0.99) return null;
+    const d = other.o.clone().sub(g.o);
+    if (Math.abs(d.dot(n.normalize())) > 0.05) return null;
+    // apex on g's axis: the point closest to other's axis
+    const t = d.dot(g.a);
+    return -t; // g.o = apex + g.a * (-t)
+  };
+  const nearest = (value: number, options: number[]) =>
+    options.reduce((best, r) => (Math.abs(Math.abs(value) - r) < Math.abs(Math.abs(value) - best) ? r : best), options[0]);
+
+  const working = parts.slice();
+  let seatedCount = 0;
+  const moved = new Set<number>();
+  for (let i = 0; i < gears.length; i++) {
+    for (let j = 0; j < gears.length; j++) {
+      if (i === j) continue;
+      const g = gears[i];
+      const other = gears[j];
+      if (moved.has(g.idx) || Math.abs(g.a.dot(other.a)) > 0.035) continue;
+      const sG = offsetFromApex(g, other);
+      const sO = offsetFromApex(other, g);
+      if (sG === null || sO === null) continue;
+      // The partner must already sit on its seat; this gear is the one that is off
+      const errO = Math.abs(Math.abs(sO) - nearest(sO, radiiOf(g)));
+      const target = nearest(sG, radiiOf(other));
+      const errG = Math.abs(sG) - target;
+      if (errO > BEVEL_SEAT_MIN_ERROR) continue;
+      if (Math.abs(errG) <= BEVEL_SEAT_MIN_ERROR || Math.abs(errG) > BEVEL_SEAT_MAX_ERROR) continue;
+      const shift = g.a.clone().multiplyScalar(-Math.sign(sG) * errG);
+      const p = working[g.idx];
+      working[g.idx] = {
+        ...p,
+        position: [p.position[0] + shift.x, p.position[1] + shift.y, p.position[2] + shift.z] as Vec3,
+      };
+      g.o.add(shift);
+      moved.add(g.idx);
+      seatedCount++;
+    }
+  }
+  return { parts: seatedCount > 0 ? working : parts, seatedCount };
+}
+
+/**
+ * A part held by a single stud (a round 1x1 plate, a lamp 6141, a cone) that was saved just off
+ * a Technic hole: its stud on the hole's axis but short of the mouth, or a hair beside the axis.
+ * Slides it onto the hole's mouth, where addSeatedPointPairs counts it as seated. Parts already
+ * seated or holding anything else are left where they are.
+ */
+export function seatNearMissStudsInHoles(parts: PartInstance[]): { parts: PartInstance[]; seatedCount: number } {
+  const seatedPairs = new Set<string>();
+  addSeatedPointPairs(parts, seatedPairs);
+  const seatedIds = new Set<string>();
+  for (const key of seatedPairs) for (const id of key.split('|')) seatedIds.add(id);
+
+  const points = new Map(parts.map((p) => [p.id, getWorldConnectionPoints(p)]));
+  const occupied = (target: THREE.Vector3, exceptId: string): boolean =>
+    parts.some(
+      (q) =>
+        q.id !== exceptId &&
+        (points.get(q.id) ?? []).some(
+          (w) => (w.point.kind === 'stud' || w.point.kind === 'pin_male') && w.worldPos.distanceTo(target) < 0.15
+        )
+    );
+
+  let seatedCount = 0;
+  const out = parts.map((p) => {
+    if (seatedIds.has(p.id)) return p;
+    const own = points.get(p.id) ?? [];
+    const studs = own.filter((w) => w.point.kind === 'stud');
+    if (studs.length !== 1) return p;
+    if (own.some((w) => w.point.kind === 'pin_male' || w.point.kind === 'axle_shaft' || w.point.kind === 'pin_hole'))
+      return p;
+    const stud = studs[0];
+    const d = stud.worldAxis.clone().normalize();
+    let best: { move: THREE.Vector3; cost: number } | null = null;
+    for (const q of parts) {
+      if (q.id === p.id) continue;
+      for (const h of points.get(q.id) ?? []) {
+        if (h.point.kind !== 'pin_hole' || h.point.id.includes('@')) continue;
+        if (Math.abs(h.worldAxis.dot(d)) < 0.98) continue;
+        const rel = h.worldPos.clone().sub(stud.worldPos);
+        const along = rel.dot(d);
+        const perp = rel.clone().addScaledVector(d, -along).length();
+        const depth = 0.5 * Math.min(1, h.point.segmentLength ?? 1);
+        // the hole lies ahead of the stud, from just inside the mouth to 1.5 studs short of it
+        if (perp > 0.2 || along < depth - 0.3 || along > depth + 1.5) continue;
+        const target = h.worldPos.clone().addScaledVector(d, -depth);
+        if (occupied(target, p.id)) continue;
+        const move = target.clone().sub(stud.worldPos);
+        const cost = move.length();
+        if (!best || cost < best.cost) best = { move, cost };
+      }
+    }
+    if (!best || best.cost < 1e-4) return p;
+    seatedCount++;
+    const [x, y, z] = p.position;
+    return { ...p, position: [x + best.move.x, y + best.move.y, z + best.move.z] as Vec3 };
+  });
+  return { parts: out, seatedCount };
 }

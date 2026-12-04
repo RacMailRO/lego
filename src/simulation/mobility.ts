@@ -314,9 +314,17 @@ export function analyzeMobility(
   const spectrumGaps: MobilityResult['spectrumGaps'] = [];
 
   const partById = new Map(parts.map((p) => [p.id, p]));
+  const partOrder = new Map(parts.map((p, i) => [p.id, i]));
+  const orderOf = (id: string): number => partOrder.get(id) ?? Number.MAX_SAFE_INTEGER;
   const uf = new UnionFind();
+  const unionOrdered = (a: string, b: string): boolean => {
+    const ra = uf.find(a);
+    const rb = uf.find(b);
+    if (ra === rb) return false;
+    return orderOf(ra) <= orderOf(rb) ? uf.union(ra, rb) : uf.union(rb, ra);
+  };
   for (const [a, b] of options.rigidLinks ?? []) {
-    if (partById.has(a) && partById.has(b)) uf.union(a, b);
+    if (partById.has(a) && partById.has(b)) unionOrdered(a, b);
   }
 
   // --- 1. Joints, with plain pins replaced by direct hinges between the parts they join ---
@@ -372,9 +380,10 @@ export function analyzeMobility(
   }
   for (const [pinId, list] of pinMates) {
     const hostOf = (m: Mate) => (m.partAId === pinId ? m.partBId : m.partAId);
-    const firstHost = hostOf(list[0]);
-    uf.union(firstHost, pinId);
-    for (const m of list) {
+    const ordered = [...list].sort((a, b) => orderOf(hostOf(a)) - orderOf(hostOf(b)));
+    const firstHost = hostOf(ordered[0]);
+    unionOrdered(firstHost, pinId);
+    for (const m of ordered) {
       const host = hostOf(m);
       if (host === firstHost) continue;
       joints.push({ type: 'revolute', partA: firstHost, partB: host, point: m.point, axis: m.axis });
@@ -383,20 +392,33 @@ export function analyzeMobility(
 
   // --- 2. Rigid bodies: merge fixed joints upfront, then merge pairs whose mutual joints leave no relative motion ---
   for (const j of joints) {
-    if (j.type === 'fixed') uf.union(j.partA, j.partB);
+    if (j.type === 'fixed') unionOrdered(j.partA, j.partB);
   }
   const checkedCounts = new Map<string, number>();
+  const checkedTriangles = new Map<string, number>();
+  const pairKey = (a: string, b: string): string => (orderOf(a) <= orderOf(b) ? `${a}|${b}` : `${b}|${a}`);
   for (let changed = true; changed; ) {
     changed = false;
     const byPair = new Map<string, Joint[]>();
+    const nonGearByPair = new Map<string, Joint[]>();
+    const adj = new Map<string, Set<string>>();
     for (const j of joints) {
       const a = uf.find(j.partA);
       const b = uf.find(j.partB);
       if (a === b) continue;
-      const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+      const key = pairKey(a, b);
       const list = byPair.get(key) ?? [];
       list.push(j);
       byPair.set(key, list);
+      if (j.type !== 'gear') {
+        const ngList = nonGearByPair.get(key) ?? [];
+        ngList.push(j);
+        nonGearByPair.set(key, ngList);
+        if (!adj.has(a)) adj.set(a, new Set());
+        if (!adj.has(b)) adj.set(b, new Set());
+        adj.get(a)!.add(b);
+        adj.get(b)!.add(a);
+      }
     }
     for (const [key, list] of byPair) {
       if (checkedCounts.get(key) === list.length) continue;
@@ -410,7 +432,65 @@ export function analyzeMobility(
         for (const w of constraintVectors(j, list[0].point)) rows.push({ cols: [0, 1, 2, 3, 4, 5], vals: w });
       }
       if (rows.length >= 6 && nullSpace(rows, 6, tolerance).basis.length === 0) {
-        changed = uf.union(a, b) || changed;
+        changed = unionOrdered(a, b) || changed;
+      }
+    }
+    if (changed) continue;
+
+    // 3-body rigid triangles: three bodies joined by non-gear joints in a braced triangle
+    for (const a of adj.keys()) {
+      if (uf.find(a) !== a) continue;
+      const oa = orderOf(a);
+      const nbs = [...(adj.get(a) ?? [])]
+        .filter((x) => orderOf(x) > oa && uf.find(x) === x)
+        .sort((x, y) => orderOf(x) - orderOf(y));
+      for (let i = 0; i < nbs.length; i++) {
+        const b = nbs[i];
+        if (uf.find(b) !== b) continue;
+        for (let k = i + 1; k < nbs.length; k++) {
+          const c = nbs[k];
+          if (uf.find(c) !== c || !adj.get(b)?.has(c)) continue;
+          const eAB = nonGearByPair.get(pairKey(a, b)) ?? [];
+          const eAC = nonGearByPair.get(pairKey(a, c)) ?? [];
+          const eBC = nonGearByPair.get(pairKey(b, c)) ?? [];
+          const totalCount = eAB.length + eAC.length + eBC.length;
+          const triKey = `${a}|${b}|${c}`;
+          if (checkedTriangles.get(triKey) === totalCount) continue;
+          checkedTriangles.set(triKey, totalCount);
+          const ref = eAB[0]?.point ?? eAC[0]?.point ?? eBC[0]?.point;
+          if (!ref) continue;
+
+          // Hold body `a` fixed; unknowns 0..5 for `b`, 6..11 for `c`
+          const rows: SparseRow[] = [];
+          const pushEdge = (list: Joint[], colU: number, colV: number) => {
+            for (const j of list) {
+              for (const w of constraintVectors(j, ref)) {
+                const cols: number[] = [];
+                const vals: number[] = [];
+                for (let m = 0; m < 6; m++) {
+                  if (w[m] === 0) continue;
+                  if (colU >= 0) {
+                    cols.push(colU + m);
+                    vals.push(w[m]);
+                  }
+                  if (colV >= 0) {
+                    cols.push(colV + m);
+                    vals.push(-w[m]);
+                  }
+                }
+                if (cols.length > 0) rows.push({ cols, vals });
+              }
+            }
+          };
+          pushEdge(eAB, -1, 0);
+          pushEdge(eAC, -1, 6);
+          pushEdge(eBC, 0, 6);
+          if (rows.length >= 12 && nullSpace(rows, 12, tolerance).basis.length === 0) {
+            unionOrdered(a, b);
+            unionOrdered(a, c);
+            changed = true;
+          }
+        }
       }
     }
   }
@@ -614,7 +694,7 @@ export function analyzeMobility(
     for (const first of assembly) {
       if (seenFree.has(first)) continue;
       const group = collect(first, (b) => !groundSet.has(b), seenFree);
-      group.sort((x, y) => bodyWeight(y) - bodyWeight(x) || (x < y ? -1 : 1));
+      group.sort((x, y) => bodyWeight(y) - bodyWeight(x) || orderOf(x) - orderOf(y));
 
       const initial = runNullSpace(group);
       if (initial.tooLarge) {
@@ -662,7 +742,7 @@ export function analyzeMobility(
       for (const b of movingInGroup) {
         if (movingSeen.has(b)) continue;
         const subGroup = collect(b, (x) => movingInGroup.has(x), movingSeen);
-        subGroup.sort((x, y) => bodyWeight(y) - bodyWeight(x) || (x < y ? -1 : 1));
+        subGroup.sort((x, y) => bodyWeight(y) - bodyWeight(x) || orderOf(x) - orderOf(y));
         movingSubGroups.push(subGroup);
       }
 
@@ -728,8 +808,26 @@ export function analyzeMobility(
                     : [];
           const da = depth.get(a) ?? 0;
           const db = depth.get(b) ?? 0;
-          // The body further from the base is the one this joint carries
-          const carried = da >= db ? a : b;
+          // The body further from the base is the one this joint carries; break equal-depth ties cleanly
+          // so a passive slender/ball link is never arbitrary-host dependent.
+          const aSlender = bodyIsSlenderOnly(a) || Boolean(bodyIsBallOnly.get(a));
+          const bSlender = bodyIsSlenderOnly(b) || Boolean(bodyIsBallOnly.get(b));
+          const carried =
+            da !== db
+              ? da > db
+                ? a
+                : b
+              : aSlender !== bSlender
+                ? aSlender
+                  ? a
+                  : b
+                : bodyWeight(a) !== bodyWeight(b)
+                  ? bodyWeight(a) < bodyWeight(b)
+                    ? a
+                    : b
+                  : orderOf(a) < orderOf(b)
+                    ? a
+                    : b;
           const priority =
             joint.type === 'spherical'
               ? 2
@@ -758,7 +856,14 @@ export function analyzeMobility(
           }
         }
         // Prefer real mechanical joints nearest the base first, then slender/ball links, then spherical spin
-        coordinates.sort((x, y) => x.priority - y.priority || x.depth - y.depth || y.weight - x.weight);
+        coordinates.sort(
+          (x, y) =>
+            x.priority - y.priority ||
+            x.depth - y.depth ||
+            y.weight - x.weight ||
+            orderOf(x.a) - orderOf(y.a) ||
+            orderOf(x.b) - orderOf(y.b)
+        );
 
         // --- Differentials: a planet body P spins on a carrier C and meshes with two side bodies ---
         const differentialCoordinates = (

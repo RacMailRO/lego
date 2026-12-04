@@ -3,6 +3,7 @@ import type { Quat, Vec3 } from '../core/types';
 import type { AssemblyMode, GearboxSelectorSpec, MechanismAnalysis, MechanismAssembly } from './mechanismGraph';
 import { solveClosedLoopPoses } from './positionSolver';
 import { grooveOffsetAt } from './shiftDrums';
+import { camRimDistance } from './sceneMobility';
 import {
   findRigidCarrierDriverIds,
   needsNonlinearSolve,
@@ -129,6 +130,9 @@ export function composePreviewPosesWithMeta(
     for (const id of sel.drum!.followerPartIds) poseOf(id);
   }
 
+  const camFollowers = (analysis.camFollowers ?? []).filter((c) => c.modeId);
+  for (const cam of camFollowers) for (const id of cam.followerPartIds) poseOf(id);
+
   const rigidCarrierModeIds = new Set<string>();
   for (const comp of analysis.kinematicComponents ?? []) {
     for (const id of findRigidCarrierDriverIds(comp, values, solvedExactly)) {
@@ -240,6 +244,22 @@ export function composePreviewPosesWithMeta(
       activePartIds.add(id);
       selectorDrivenRingIds.add(id);
     }
+  }
+
+  // Crank disks: each piston slides along its own line to stay on the turning eccentric rim
+  for (const cam of camFollowers) {
+    const value = values[cam.modeId!] ?? 0;
+    if (value === 0) continue;
+    const turn = value * (cam.modeAxisSign ?? 1);
+    cam.followerPartIds.forEach((id, i) => {
+      const offset = camRimDistance(cam, i, turn) - cam.restDistances[i];
+      const pose = poseOf(id);
+      if (!pose || Math.abs(offset) < 1e-6) return;
+      axis.set(...cam.followerDirs[i]).normalize();
+      pose.position.addScaledVector(axis, offset);
+      activePartIds.add(id);
+      selectorDrivenRingIds.add(id);
+    });
   }
 
   // Stage 4 fallback: refine closed loops for synthetic analyses or oversized (>48-body) components

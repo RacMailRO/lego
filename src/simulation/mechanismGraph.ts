@@ -100,6 +100,28 @@ export interface GearboxSelectorSpec {
   };
 }
 
+/**
+ * An eccentric cam (Technic Engine Crank Disk) pushing pistons that ride on its rim: as the
+ * cam turns, each follower slides along its own line through the cam centre.
+ */
+export interface CamFollowerSpec {
+  camPartId: string;
+  followerPartIds: string[];
+  /** Cam centre and turning axis (world). */
+  centre: Vec3;
+  axis: Vec3;
+  /** Outward unit direction of each follower's line, its rest distance from the centre. */
+  followerDirs: Vec3[];
+  restDistances: number[];
+  /** Rim circle: offset of its centre from the cam axis (studs) and direction at rest (world). */
+  eccentricity: number;
+  restEccDir: Vec3;
+  /** Rim radius each follower rides on, so its rest distance holds at rest. */
+  radii: number[];
+  modeId?: string;
+  modeAxisSign?: number;
+}
+
 export interface MechanismAnalysis {
   anchoredIds: Set<string>;
   movableIds: Set<string>;
@@ -111,6 +133,7 @@ export interface MechanismAnalysis {
   sliderCranks?: SliderCrank[];
   kinematicComponents?: KinematicComponentSpec[];
   gearboxSelectors?: GearboxSelectorSpec[];
+  camFollowers?: CamFollowerSpec[];
 }
 
 /** The analysis is a pure function of the parts array, which the store replaces on every change. */

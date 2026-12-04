@@ -37,29 +37,6 @@
       { "kind": "pin_male", "origin": [0, 0.75, 0], "axis": [0, -1, 0], "length": 0.5, "friction": false }
     ]
   },
-  "42924": {
-    "note": "Technic Pin Long with Friction Type 2 (same 3L pin geometry as 6558 along local X).",
-    "add": [
-      { "kind": "pin_male", "origin": [-1, 0, 0], "axis": [-1, 0, 0], "length": 1 },
-      { "kind": "pin_male", "origin": [0, 0, 0], "axis": [1, 0, 0], "length": 1 },
-      { "kind": "pin_male", "origin": [1, 0, 0], "axis": [1, 0, 0], "length": 1 }
-    ]
-  },
-  "39888": {
-    "note": "Technic Pin Long without Friction Type 2 (3L pin along local X).",
-    "add": [
-      { "kind": "pin_male", "origin": [-1, 0, 0], "axis": [-1, 0, 0], "length": 1 },
-      { "kind": "pin_male", "origin": [0, 0, 0], "axis": [1, 0, 0], "length": 1 },
-      { "kind": "pin_male", "origin": [1, 0, 0], "axis": [1, 0, 0], "length": 1 }
-    ]
-  },
-  "61332": {
-    "note": "Technic Pin with Friction Type 2 (2L pin along local X, same as 2780).",
-    "add": [
-      { "kind": "pin_male", "origin": [-0.5, 0, 0], "axis": [-1, 0, 0], "length": 1 },
-      { "kind": "pin_male", "origin": [0.5, 0, 0], "axis": [1, 0, 0], "length": 1 }
-    ]
-  },
   "2851": {
     "note": "Engine Piston Round: slides in the cylinder bore along its own Y axis. The body spans y -0.4..0.8 around the ball socket at the origin.",
     "add": [
@@ -92,6 +69,12 @@
   },
   "32072": {
     "note": "Technic Gear 4 Knob: four rounded knobs 1.1 studs from the axle. Two knob wheels on perpendicular, intersecting axles mesh 1:1 when each centre sits 1 stud from the crossing point.",
+    "add": [
+      { "kind": "gear", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0, "gear": { "teeth": 4, "type": "knob", "pitchRadius": 1 } }
+    ]
+  },
+  "5405": {
+    "note": "Technic Gear 4 Knob 45 degree: same 4-knob meshing geometry as 32072, rotated 45 degrees about the axle.",
     "add": [
       { "kind": "gear", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0, "gear": { "teeth": 4, "type": "knob", "pitchRadius": 1 } }
     ]

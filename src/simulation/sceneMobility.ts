@@ -10,6 +10,7 @@ import { getPartDefinition } from '../parts/library';
 import { MATE_TOLERANCE, type Mate, type MatePart, type MateWarning } from './mateDetector';
 import type {
   AssemblyMode,
+  CamFollowerSpec,
   ChainLoop,
   GearboxSelectorSpec,
   MechanismAnalysis,
@@ -126,9 +127,10 @@ function proximityLinks(
   parts: PartInstance[],
   mates: Mate[],
   excludeIds?: ReadonlySet<string>,
-  matePartById?: Map<string, MatePart>
+  matePartById?: Map<string, MatePart>,
+  seedLinkedIds?: ReadonlySet<string>
 ): Array<[string, string]> {
-  const linked = new Set<string>();
+  const linked = new Set<string>(seedLinkedIds);
   for (const m of mates) {
     linked.add(m.partAId);
     linked.add(m.partBId);
@@ -144,7 +146,7 @@ function proximityLinks(
   // Precompute bounding boxes + bounding radii for parts that already belong to the structural graph
   const boxInfo = new Map<
     string,
-    { min: THREE.Vector3; max: THREE.Vector3; invQ: THREE.Quaternion; rad: number }
+    { min: THREE.Vector3; max: THREE.Vector3; invQ: THREE.Quaternion; rad: number; geom: THREE.BufferGeometry }
   >();
   for (const q of parts) {
     const def = getPartDefinition(q.partId);
@@ -166,6 +168,7 @@ function proximityLinks(
       max,
       invQ: new THREE.Quaternion(...q.quaternion).invert(),
       rad,
+      geom: g,
     });
   }
   const tmpLocal = new THREE.Vector3();
@@ -179,6 +182,26 @@ function proximityLinks(
     const dy = Math.max(info.min.y - tmpLocal.y, 0, tmpLocal.y - info.max.y);
     const dz = Math.max(info.min.z - tmpLocal.z, 0, tmpLocal.z - info.max.z);
     return Math.hypot(dx, dy, dz);
+  };
+  const pointToPartVertices = (pt: Vec3, q: PartInstance): number => {
+    const info = boxInfo.get(q.id);
+    const pos = info?.geom.getAttribute('position');
+    if (!info || !pos) return Infinity;
+    tmpLocal
+      .set(pt[0] - q.position[0], pt[1] - q.position[1], pt[2] - q.position[2])
+      .applyQuaternion(info.invQ);
+    const sx = q.scale ? q.scale[0] : 1;
+    const sy = q.scale ? q.scale[1] : 1;
+    const sz = q.scale ? q.scale[2] : 1;
+    let bestSq = Infinity;
+    for (let i = 0; i < pos.count; i += 3) {
+      const dx = pos.getX(i) * sx - tmpLocal.x;
+      const dy = pos.getY(i) * sy - tmpLocal.y;
+      const dz = pos.getZ(i) * sz - tmpLocal.z;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < bestSq) bestSq = dSq;
+    }
+    return Math.sqrt(bestSq);
   };
 
   const links: Array<[string, string]> = [];
@@ -223,6 +246,30 @@ function proximityLinks(
     const newlyLinked: PartInstance[] = [];
     for (const p of unlinked) {
       if (attached.has(p.id)) continue;
+      const conns = matePartById?.get(p.id)?.connectors;
+      // Inline flexible axles carry no axle_shaft connectors; an unlinked sleeve with an axle bore
+      // (such as 59443 joining flex axles on 42232's hood) rides on every touching __inline flex part.
+      if (conns?.some((c) => c.kind === 'axle_bore')) {
+        const flexHits: PartInstance[] = [];
+        for (const q of parts) {
+          if (q === p || !linked.has(q.id) || !q.partId.endsWith('__inline') || excludeIds?.has(q.id)) continue;
+          const centerDist = Math.hypot(
+            q.position[0] - p.position[0],
+            q.position[1] - p.position[1],
+            q.position[2] - p.position[2]
+          );
+          if (pointToPartBox(p.position, q, centerDist) < 0.25 && pointToPartVertices(p.position, q) < 0.25) {
+            flexHits.push(q);
+          }
+        }
+        if (flexHits.length > 0) {
+          for (const q of flexHits) links.push([q.id, p.id]);
+          attached.add(p.id);
+          newlyLinked.push(p);
+          added = true;
+          continue;
+        }
+      }
       const useBox = isConnectorless(p.id);
       let best: PartInstance | null = null;
       let bestScore = Infinity;
@@ -325,12 +372,15 @@ function localPartBox(part: PartInstance): THREE.Box3 | null {
   return new THREE.Box3(bb.min.clone().multiply(s), bb.max.clone().multiply(s));
 }
 
+/** Studless Technic shells (panels, fairings, mudguards) have hollow bounding boxes that must not catch adjacent System studs. */
+const STUDLESS_TECHNIC_SHELL = /^Technic (Panel|Fairing|Mudguard|Wheel Arch)\b/i;
+
 /**
  * Stud-and-tube (clutch) joints: a stud of one part pushed into the underside of another
  * holds the two rigidly, whatever other connectors they have (Technic bricks stacked on
- * plates, plates on bricks...). A stud counts as engaged when its middle lies inside the
- * other part's bounding box, just behind the face it enters through. Parts that already
- * share a moving joint (hinge, ball, gear) or that carry gear teeth are never welded.
+ * plates, plates on bricks...). Connects direct `stud` ↔ `anti_stud` connectors first (catching
+ * recessed anti-studs inside sloped/curved bricks), then falls back to bounding-box face
+ * entry for non-shell parts. Parts that already share a moving joint or carry gear teeth are never welded.
  */
 export function studLinks(
   parts: PartInstance[],
@@ -345,18 +395,84 @@ export function studLinks(
   }
   const hasGear = (id: string) => matePartById.get(id)?.connectors.some((c) => c.kind === 'gear') ?? false;
 
+  const links: Array<[string, string]> = [];
+  const linked = new Set<string>();
+  const CELL = 2;
+  const q = new THREE.Quaternion();
+  const p = new THREE.Vector3();
+  const d = new THREE.Vector3();
+
+  // Pass 1: direct stud <-> anti_stud connector matching (handles recessed anti-studs on slopes/curves)
+  interface WorldAntiStud {
+    partId: string;
+    pos: THREE.Vector3;
+    axis: THREE.Vector3;
+  }
+  const antiStudGrid = new Map<string, WorldAntiStud[]>();
+  for (const part of parts) {
+    if (hasGear(part.id)) continue;
+    const antiStuds = matePartById.get(part.id)?.connectors.filter((c) => c.kind === 'anti_stud') ?? [];
+    if (antiStuds.length === 0) continue;
+    q.set(...part.quaternion);
+    const basePos = new THREE.Vector3(...part.position);
+    for (const c of antiStuds) {
+      const pos = new THREE.Vector3(...c.origin).applyQuaternion(q).add(basePos);
+      const axis = new THREE.Vector3(...c.axis).applyQuaternion(q).normalize();
+      const key = `${Math.floor(pos.x / CELL)},${Math.floor(pos.y / CELL)},${Math.floor(pos.z / CELL)}`;
+      const bucket = antiStudGrid.get(key);
+      const entry: WorldAntiStud = { partId: part.id, pos, axis };
+      if (bucket) bucket.push(entry);
+      else antiStudGrid.set(key, [entry]);
+    }
+  }
+
+  const delta = new THREE.Vector3();
+  if (antiStudGrid.size > 0) {
+    for (const part of parts) {
+      const studs = matePartById.get(part.id)?.connectors.filter((c) => c.kind === 'stud') ?? [];
+      if (studs.length === 0 || hasGear(part.id)) continue;
+      q.set(...part.quaternion);
+      for (const stud of studs) {
+        p.set(...stud.origin).applyQuaternion(q).add(new THREE.Vector3(...part.position));
+        d.set(...stud.axis).applyQuaternion(q).normalize();
+        const x0 = Math.floor((p.x - 0.35) / CELL);
+        const x1 = Math.floor((p.x + 0.35) / CELL);
+        const y0 = Math.floor((p.y - 0.35) / CELL);
+        const y1 = Math.floor((p.y + 0.35) / CELL);
+        const z0 = Math.floor((p.z - 0.35) / CELL);
+        const z1 = Math.floor((p.z + 0.35) / CELL);
+        for (let cx = x0; cx <= x1; cx++) {
+          for (let cy = y0; cy <= y1; cy++) {
+            for (let cz = z0; cz <= z1; cz++) {
+              for (const as of antiStudGrid.get(`${cx},${cy},${cz}`) ?? []) {
+                if (as.partId === part.id) continue;
+                const k = pairKey(part.id, as.partId);
+                if (linked.has(k) || movingPairs.has(k)) continue;
+                if (Math.abs(d.dot(as.axis)) < 0.95) continue;
+                delta.copy(as.pos).sub(p);
+                const along = delta.dot(d);
+                if (Math.abs(along) > 0.35) continue;
+                if (delta.addScaledVector(d, -along).length() > 0.08) continue;
+                linked.add(k);
+                links.push([part.id, as.partId]);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Pass 2: bounding-box face entry fallback for parts without extracted anti-studs
   interface Receiver {
     part: PartInstance;
     box: THREE.Box3;
     invQ: THREE.Quaternion;
   }
-  // World AABB grid of every part that can receive studs (2-stud cells)
-  const CELL = 2;
   const grid = new Map<string, Receiver[]>();
   const corner = new THREE.Vector3();
-  const q = new THREE.Quaternion();
   for (const part of parts) {
-    if (hasGear(part.id)) continue;
+    if (hasGear(part.id) || STUDLESS_TECHNIC_SHELL.test(partTitle(part))) continue;
     const box = localPartBox(part);
     if (!box) continue;
     q.set(...part.quaternion);
@@ -383,10 +499,6 @@ export function studLinks(
     }
   }
 
-  const links: Array<[string, string]> = [];
-  const linked = new Set<string>();
-  const p = new THREE.Vector3();
-  const d = new THREE.Vector3();
   const local = new THREE.Vector3();
   const localDir = new THREE.Vector3();
   for (const part of parts) {
@@ -1247,6 +1359,70 @@ function describeClutchBranch(
   return `${roleLabel} (${best.members.length}p)`;
 }
 
+const partTitle = (p: PartInstance): string => getPartDefinition(p.partId)?.name ?? p.name ?? '';
+/** Rim offset of the Technic Engine Crank Disk (4368): 4 LDU towards its local +Y (LDraw -Y). */
+const CRANK_DISK_ECCENTRICITY = 0.2;
+
+/**
+ * Engine pistons (4369) whose line passes through a crank disk's (4368) centre, in its plane:
+ * the rounded tip rides the disk's eccentric rim.
+ */
+export function detectCamFollowers(parts: PartInstance[]): CamFollowerSpec[] {
+  const cams = parts.filter((p) => /Technic Engine Crank Disk/i.test(partTitle(p)));
+  const pistons = parts.filter((p) => /Technic Engine Piston with Stud/i.test(partTitle(p)));
+  if (cams.length === 0 || pistons.length === 0) return [];
+  const specs = new Map<string, CamFollowerSpec>();
+  for (const piston of pistons) {
+    const q = new THREE.Quaternion(...piston.quaternion);
+    const u = new THREE.Vector3(1, 0, 0).applyQuaternion(q).normalize();
+    let best: { cam: PartInstance; d: number; axis: THREE.Vector3 } | null = null;
+    for (const cam of cams) {
+      const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(new THREE.Quaternion(...cam.quaternion)).normalize();
+      if (Math.abs(axis.dot(u)) > 0.1) continue;
+      const v = new THREE.Vector3(...piston.position).sub(new THREE.Vector3(...cam.position));
+      if (Math.abs(v.dot(axis)) > 0.3) continue;
+      const d = v.dot(u);
+      if (d < 1 || d > 4.5) continue;
+      if (v.clone().addScaledVector(u, -d).length() > 0.3) continue;
+      if (!best || d < best.d) best = { cam, d, axis };
+    }
+    if (!best) continue;
+    const { cam, d, axis } = best;
+    let spec = specs.get(cam.id);
+    if (!spec) {
+      const ecc = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion(...cam.quaternion)).normalize();
+      spec = {
+        camPartId: cam.id,
+        followerPartIds: [],
+        centre: [...cam.position] as Vec3,
+        axis: [axis.x, axis.y, axis.z],
+        followerDirs: [],
+        restDistances: [],
+        eccentricity: CRANK_DISK_ECCENTRICITY,
+        restEccDir: [ecc.x, ecc.y, ecc.z],
+        radii: [],
+      };
+      specs.set(cam.id, spec);
+    }
+    const e = spec.eccentricity;
+    const k = u.dot(new THREE.Vector3(...spec.restEccDir));
+    spec.followerPartIds.push(piston.id);
+    spec.followerDirs.push([u.x, u.y, u.z]);
+    spec.restDistances.push(d);
+    spec.radii.push(Math.sqrt((d - e * k) ** 2 + e * e * (1 - k * k)));
+  }
+  return [...specs.values()];
+}
+
+/** Distance from the cam centre to its rim along `dir` once the cam has turned by `turn`. */
+export function camRimDistance(cam: CamFollowerSpec, index: number, turn: number): number {
+  const ecc = new THREE.Vector3(...cam.restEccDir).applyAxisAngle(new THREE.Vector3(...cam.axis).normalize(), turn);
+  const k = ecc.dot(new THREE.Vector3(...cam.followerDirs[index]));
+  const e = cam.eccentricity;
+  const r = cam.radii[index];
+  return e * k + Math.sqrt(Math.max(0, r * r - e * e * (1 - k * k)));
+}
+
 function enrichGearboxSelectors(
   selectors: GearboxSelectorSpec[],
   assemblies: MechanismAssembly[],
@@ -1454,12 +1630,18 @@ export function analyzeSceneMobility(
     const mp = describePart(p, mateParts[i].connectors);
     return turntableGroundIds.has(p.id) || bandIds.has(p.id) ? { ...mp, fixed: true } : mp;
   });
+  const sLinks = studLinks(parts, matePartById, mates);
+  const studLinkedIds = new Set<string>();
+  for (const [a, b] of sLinks) {
+    studLinkedIds.add(a);
+    studLinkedIds.add(b);
+  }
   const mobility = analyzeMobility(mobilityParts, mates, {
     ...mobilityOptions,
     rigidLinks: [
       ...(mobilityOptions.rigidLinks ?? []),
-      ...proximityLinks(parts, mates, new Set([...chainLoopPartIds, ...bandIds]), matePartById),
-      ...studLinks(parts, matePartById, mates),
+      ...proximityLinks(parts, mates, new Set([...chainLoopPartIds, ...bandIds]), matePartById, studLinkedIds),
+      ...sLinks,
       ...frictionPinLinks(mates),
       ...differentialCasingLinks(parts, matePartById),
     ],
@@ -1619,6 +1801,30 @@ export function analyzeSceneMobility(
   const gearboxSelectors = detectGearboxSelectors(parts, matePartById, mates);
   enrichGearboxSelectors(gearboxSelectors, assemblies, partById, matePartById);
 
+  const camFollowers = detectCamFollowers(parts);
+  for (const cam of camFollowers) {
+    const allModes = assemblies.flatMap((a) => a.modes ?? []);
+    let best: { mode: AssemblyMode; sign: number } | null = null;
+    for (const m of allModes) {
+      const mem = m.members.find((x) => x.partId === cam.camPartId && x.mode === 'rotate');
+      if (!mem || Math.abs(mem.ratio) < 1e-6) continue;
+      if (best && m.members.length >= best.mode.members.length) continue;
+      const a = cam.axis;
+      best = { mode: m, sign: mem.ratio * (mem.axis[0] * a[0] + mem.axis[1] * a[1] + mem.axis[2] * a[2]) };
+    }
+    if (!best) continue;
+    cam.modeId = best.mode.id;
+    cam.modeAxisSign = best.sign;
+    // The pistons move with the cam: they belong to its assembly
+    const camAsm = assemblyByPartId.get(cam.camPartId);
+    for (const id of cam.followerPartIds) {
+      anchoredIds.delete(id);
+      movableIds.add(id);
+      if (camAsm && !camAsm.partIds.includes(id)) camAsm.partIds.push(id);
+      if (camAsm) assemblyByPartId.set(id, camAsm);
+    }
+  }
+
   return {
     analysis: {
       anchoredIds,
@@ -1631,6 +1837,7 @@ export function analyzeSceneMobility(
       sliderCranks: sliderCranks.length > 0 ? sliderCranks : undefined,
       kinematicComponents: mobility.components.length > 0 ? mobility.components : undefined,
       gearboxSelectors: gearboxSelectors.length > 0 ? gearboxSelectors : undefined,
+      camFollowers: camFollowers.some((c) => c.modeId) ? camFollowers.filter((c) => c.modeId) : undefined,
     },
     mobility,
     mates,

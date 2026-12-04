@@ -1,6 +1,6 @@
 import type { Connection, PartInstance } from '../core/types';
 import { detectSceneMatesCached } from './sceneMates';
-import { addSeatedPointPairs } from './collision';
+import { addSeatedPointPairs, barAxisOf, isOnBarAxis } from './collision';
 import { detectRubberBands } from './rubberBands';
 
 export interface MechanicalValidationIssue {
@@ -37,6 +37,22 @@ export const structuralValidator: MechanicalSimulator = {
     const seated = new Set<string>();
     addSeatedPointPairs(parts, seated);
     for (const key of seated) for (const id of key.split('|')) connectedPartIds.add(id);
+    // ...and a bar pushed into a hollow stud or run through holes
+    for (const p of parts) {
+      const bar = barAxisOf(p);
+      if (!bar) continue;
+      const mid = bar.a.clone().addScaledVector(bar.dir, bar.length / 2);
+      const reach = bar.length / 2 + 4;
+      for (const q of parts) {
+        if (q.id === p.id) continue;
+        const [x, y, z] = q.position;
+        if (Math.hypot(x - mid.x, y - mid.y, z - mid.z) > reach) continue;
+        if (isOnBarAxis(bar, q)) {
+          connectedPartIds.add(p.id);
+          connectedPartIds.add(q.id);
+        }
+      }
+    }
     // ...and a rubber band looped around parts holds on them (as a spring)
     for (const band of detectRubberBands(parts)) connectedPartIds.add(band.bandId);
 

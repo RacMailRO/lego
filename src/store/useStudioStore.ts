@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { create } from 'zustand';
+import { ensureConnectorsExtracted } from '../ldraw/connectorRegistry';
 import type {
   CameraPreset,
   Connection,
@@ -41,6 +42,8 @@ import {
 } from '../simulation/gearboxCoupling';
 import {
   autoAlignGearPhases,
+  seatNearMissBevelGears,
+  seatNearMissStudsInHoles,
   autoResolvePartOverlaps,
   buildCollisionContext,
   detectPoseCollisions,
@@ -504,8 +507,20 @@ function getModeMaxScanRad(
   return Math.PI;
 }
 
-export function getPreviewModeLimits(session: PreviewSession, modeId: string): MotionLimits {
-  let cached = session.modeLimits.get(modeId);
+export function getPreviewModeLimits(
+  session: PreviewSession,
+  modeId: string,
+  activeModeValues?: Record<string, number>,
+  selectorStates?: Record<string, -1 | 0 | 1>
+): MotionLimits {
+  const otherActiveEntries = Object.entries(activeModeValues ?? {})
+    .filter(([k, v]) => k !== modeId && Math.abs(v) > 1e-4)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const cacheKey =
+    otherActiveEntries.length === 0
+      ? modeId
+      : `${modeId}|${otherActiveEntries.map(([k, v]) => `${k}=${v.toFixed(2)}`).join(',')}`;
+  let cached = session.modeLimits.get(cacheKey);
   if (!cached) {
     const catchSel = (session.analysis.gearboxSelectors ?? []).find(
       (sel) => sel.catchCluster?.modeId === modeId
@@ -523,24 +538,35 @@ export function getPreviewModeLimits(session: PreviewSession, modeId: string): M
         boundedNeg: true,
         boundedPos: true,
       };
-      session.modeLimits.set(modeId, cached);
+      session.modeLimits.set(cacheKey, cached);
       return cached;
     }
 
     const modeMovedIds = getModePartIds(session.analysis, modeId);
+    const otherValuesObj: Record<string, number> = {};
+    const allMovedIds = new Set(modeMovedIds);
+    for (const [k, v] of otherActiveEntries) {
+      otherValuesObj[k] = v;
+      for (const id of getModePartIds(session.analysis, k)) allMovedIds.add(id);
+    }
     const stationaryIds = new Set(
-      session.restParts.filter((p) => !modeMovedIds.has(p.id)).map((p) => p.id)
+      session.restParts.filter((p) => !allMovedIds.has(p.id)).map((p) => p.id)
     );
     const maxScanRad = getModeMaxScanRad(session.analysis, modeId, session.restParts);
     let lastFeasible = true;
     cached = findMotionLimits(
       (angleRad) => {
-        const res = composePreviewPosesWithMeta(session.analysis, session.rest, {
-          [modeId]: angleRad,
-        });
+        const res = composePreviewPosesWithMeta(
+          session.analysis,
+          session.rest,
+          otherActiveEntries.length === 0
+            ? { [modeId]: angleRad }
+            : { ...otherValuesObj, [modeId]: angleRad },
+          selectorStates
+        );
         lastFeasible = res.feasible;
-        return modeMovedIds.size > 0
-          ? res.updates.filter((u) => modeMovedIds.has(u.id))
+        return allMovedIds.size > 0
+          ? res.updates.filter((u) => allMovedIds.has(u.id))
           : res.updates;
       },
       session.restParts,
@@ -549,7 +575,12 @@ export function getPreviewModeLimits(session: PreviewSession, modeId: string): M
       maxScanRad,
       () => lastFeasible
     );
-    session.modeLimits.set(modeId, cached);
+    if (otherActiveEntries.length > 0 && session.modeLimits.size > 64) {
+      for (const k of session.modeLimits.keys()) {
+        if (k.includes('|')) session.modeLimits.delete(k);
+      }
+    }
+    session.modeLimits.set(cacheKey, cached);
   }
   return cached;
 }
@@ -696,9 +727,14 @@ function updateGroundSettle(
   if (!session.vehicleFootprint) return false;
   if (!session.restSettle) session.restSettle = computeGroundSettle(session.restParts, session.vehicleFootprint);
   const byId = new Map(updates.map((u) => [u.id, u]));
+  // A part spinning in place on its axle (a wheel, a crank disk, a cam) keeps its rest contact:
+  // an off-centre disk hanging below the chassis would otherwise lift the model on every turn
   const posed = session.restParts.map((p) => {
     const u = byId.get(p.id);
-    return u ? { ...p, position: u.position, quaternion: u.quaternion } : p;
+    if (!u) return p;
+    const spinsInPlace =
+      Math.hypot(u.position[0] - p.position[0], u.position[1] - p.position[1], u.position[2] - p.position[2]) < 1e-3;
+    return spinsInPlace ? p : { ...p, position: u.position, quaternion: u.quaternion };
   });
   const next = computeGroundSettle(posed, session.vehicleFootprint);
   const prev = session.vehicleSettle;
@@ -899,7 +935,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     set((s) => {
       const session = s.previewSession;
       if (!session) return s;
-      const limits = getPreviewModeLimits(session, modeId);
+      const limits = getPreviewModeLimits(
+        session,
+        modeId,
+        s.previewModeValues,
+        s.gearboxSelectorStates
+      );
       let clamped = value;
       if (limits.boundedNeg && clamped < limits.minRad) clamped = limits.minRad;
       if (limits.boundedPos && clamped > limits.maxRad) clamped = limits.maxRad;
@@ -1049,11 +1090,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const session = s.previewSession;
     if (!session) return { feasible: false, clampedValues: {} };
 
+    const combinedValues = { ...s.previewModeValues, ...nextValues };
     const clamped: Record<string, number> = {};
     for (const [modeId, raw] of Object.entries(nextValues)) {
       let val = raw;
       if (!options?.skipLimits) {
-        const limits = getPreviewModeLimits(session, modeId);
+        const limits = getPreviewModeLimits(
+          session,
+          modeId,
+          combinedValues,
+          s.gearboxSelectorStates
+        );
         if (limits.boundedNeg && val < limits.minRad) val = limits.minRad;
         if (limits.boundedPos && val > limits.maxRad) val = limits.maxRad;
       }
@@ -2898,9 +2945,27 @@ export const useStudioStore = create<StudioState>((set, get) => ({
 
       set({ modelLoadingProgress: { name: project.name, loaded: 88, total: 100, stage: 'Încărcare scenă 3D…' } });
       await yieldFrame();
+      // Parts outside the stored connector table (System parts, new LDraw parts) get their
+      // connectors now, so the mechanism analysis and the checks see their studs and pins
+      try {
+        const ids = new Set<string>();
+        for (const p of project.scene.parts) {
+          const def = getPartDefinition(p.partId);
+          if (def?.geometrySpec.kind === 'ldraw') ids.add(def.geometrySpec.ldrawId);
+        }
+        await ensureConnectorsExtracted([...ids]);
+      } catch (err) {
+        console.warn('Connector extraction failed during model load:', err);
+      }
       // CAD files (LDCad, Studio) leave meshing gears at whatever angle they were dropped in:
       // turn each gear (with its axle) by less than a tooth so the teeth interlock
       try {
+        // Bevel gears slid a little off their mesh along the axle go back onto it first
+        const seated = seatNearMissBevelGears(project.scene.parts);
+        if (seated.seatedCount > 0) project = { ...project, scene: { ...project.scene, parts: seated.parts } };
+        const studsSeated = seatNearMissStudsInHoles(project.scene.parts);
+        if (studsSeated.seatedCount > 0)
+          project = { ...project, scene: { ...project.scene, parts: studsSeated.parts } };
         const phased = autoAlignGearPhases(project.scene.parts);
         if (phased.alignedCount > 0) project = { ...project, scene: { ...project.scene, parts: phased.parts } };
       } catch (err) {

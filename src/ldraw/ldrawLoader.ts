@@ -44,13 +44,18 @@ interface CompiledLduTris {
   printedRgb: Float32Array;
 }
 
+interface CachedDatEntry {
+  text: string;
+  unofficial: boolean;
+}
+
 const ldrawGeometryCache = new Map<string, THREE.BufferGeometry>();
 const ldrawPrintedGeometryCache = new Map<string, THREE.BufferGeometry>();
 const inFlightLoads = new Map<string, Promise<THREE.BufferGeometry>>();
 
 const embeddedDatCache = new Map<string, string>();
-const ldrawDatTextCache = new Map<string, string | null>();
-const inFlightDatFetches = new Map<string, Promise<string | null>>();
+const ldrawDatTextCache = new Map<string, CachedDatEntry | null>();
+const inFlightDatFetches = new Map<string, Promise<CachedDatEntry | null>>();
 const parsedDatCache = new Map<string, ParsedDat>();
 const compiledSubCache = new Map<string, CompiledLduTris>();
 
@@ -132,7 +137,7 @@ function parseLDConfigText(text: string): void {
 async function ensureColorsLoaded(): Promise<void> {
   if (!colorsReadyPromise) {
     colorsReadyPromise = (async () => {
-      const cachedCfg = ldrawDatTextCache.get('ldconfig.ldr');
+      const cachedCfg = ldrawDatTextCache.get('ldconfig.ldr')?.text;
       if (cachedCfg) {
         parseLDConfigText(cachedCfg);
         return;
@@ -142,7 +147,7 @@ async function ensureColorsLoaded(): Promise<void> {
         const res = await fetch('/ldraw/LDConfig.ldr');
         if (res.ok) {
           const text = await res.text();
-          ldrawDatTextCache.set('ldconfig.ldr', text);
+          ldrawDatTextCache.set('ldconfig.ldr', { text, unofficial: false });
           parseLDConfigText(text);
         }
       } catch {
@@ -204,7 +209,9 @@ export function registerEmbeddedLDrawFiles(files: Map<string, string>): void {
     for (const k of [rawKey, normKey]) {
       if (!k) continue;
       parsedDatCache.delete(k);
+      parsedDatCache.delete(`u:${k}`);
       compiledSubCache.delete(k);
+      compiledSubCache.delete(`u:${k}`);
     }
     for (const geomKey of [idNoExt, `${idNoExt}${MIRROR_SUFFIX}`]) {
       ldrawGeometryCache.delete(geomKey);
@@ -271,20 +278,32 @@ export async function preloadLDrawDatBatch(ldrawIds: string[]): Promise<void> {
     }
     const data = (await res.json()) as {
       files?: Record<string, string>;
+      unofficialKeys?: string[];
+      officialFallbackKeys?: string[];
       missing?: string[];
     };
+    const unofficialSet = new Set(data.unofficialKeys ?? []);
     if (data.files) {
       for (const [k, text] of Object.entries(data.files)) {
-        ldrawDatTextCache.set(k, text);
+        ldrawDatTextCache.set(k, { text, unofficial: unofficialSet.has(k) });
         if (k === 'ldconfig.ldr') {
           parseLDConfigText(text);
           colorsReadyPromise = Promise.resolve();
         }
       }
     }
+    if (data.officialFallbackKeys) {
+      for (const k of data.officialFallbackKeys) {
+        const officialEntry = ldrawDatTextCache.get(k);
+        if (officialEntry) {
+          ldrawDatTextCache.set(`u:${k}`, { text: officialEntry.text, unofficial: false });
+        }
+      }
+    }
     if (data.missing) {
       for (const k of data.missing) {
-        if (getEmbeddedDatText(k) === null) {
+        const rawKey = k.startsWith('u:') ? k.slice(2) : k;
+        if (getEmbeddedDatText(rawKey) === null) {
           ldrawDatTextCache.set(k, null);
         }
       }
@@ -321,10 +340,13 @@ function scheduleCoalescedBatchPreload(key: string): Promise<void> {
  * Official library paths first, then the same paths in the LDraw unofficial library
  * (public/ldraw/unofficial, the Parts Tracker's ldrawunf.zip): new parts not yet released
  * (e.g. 4368 Technic Engine Crank Disk) render with real geometry instead of a placeholder.
+ * When a parent came from unofficial/, prefer unofficial subfiles first so updated
+ * unofficial subparts match the unofficial parent instead of mixing with official ones.
  */
-function getDatFetchCandidates(key: string): string[] {
+function getDatFetchCandidates(key: string, preferUnofficial = false): string[] {
   const official = getOfficialDatFetchCandidates(key);
-  return [...official, ...official.map((u) => u.replace(/^\/ldraw\//, '/ldraw/unofficial/'))];
+  const unofficial = official.map((u) => u.replace(/^\/ldraw\//, '/ldraw/unofficial/'));
+  return preferUnofficial ? [...unofficial, ...official] : [...official, ...unofficial];
 }
 
 function getOfficialDatFetchCandidates(key: string): string[] {
@@ -342,51 +364,66 @@ function getOfficialDatFetchCandidates(key: string): string[] {
   return [`/ldraw/parts/${key}`, `/ldraw/parts/s/${key}`, `/ldraw/p/${key}`];
 }
 
-/**
- * Fetches an LDraw .dat file from embedded MPD cache, shared text cache, or /ldraw/*.
- * Shared by both 3D geometry compilation and runtime connector extraction.
- */
-export async function fetchLDrawDatText(rawName: string): Promise<string | null> {
+async function fetchLDrawDatEntry(
+  rawName: string,
+  preferUnofficial = false
+): Promise<CachedDatEntry | null> {
   const key = normalizeDatKey(rawName);
   if (!key) return null;
 
   const embedded = getEmbeddedDatText(key);
-  if (embedded !== null) return embedded;
+  if (embedded !== null) return { text: embedded, unofficial: false };
 
-  const cached = ldrawDatTextCache.get(key);
+  const cacheKey = preferUnofficial ? `u:${key}` : key;
+  const cached = ldrawDatTextCache.get(cacheKey);
   if (cached !== undefined) return cached;
 
-  const inFlight = inFlightDatFetches.get(key);
+  const inFlight = inFlightDatFetches.get(cacheKey);
   if (inFlight) return inFlight;
 
   const promise = (async () => {
     if (typeof fetch !== 'function') {
-      ldrawDatTextCache.set(key, null);
-      inFlightDatFetches.delete(key);
+      ldrawDatTextCache.set(cacheKey, null);
+      inFlightDatFetches.delete(cacheKey);
       return null;
     }
 
-    for (const url of getDatFetchCandidates(key)) {
+    for (const url of getDatFetchCandidates(key, preferUnofficial)) {
       try {
         const res = await fetch(encodeURI(url));
         if (res.ok) {
           const text = await res.text();
-          ldrawDatTextCache.set(key, text);
-          inFlightDatFetches.delete(key);
-          return text;
+          const entry: CachedDatEntry = {
+            text,
+            unofficial: url.startsWith('/ldraw/unofficial/'),
+          };
+          ldrawDatTextCache.set(cacheKey, entry);
+          inFlightDatFetches.delete(cacheKey);
+          return entry;
         }
       } catch {
         // Try next candidate
       }
     }
 
-    ldrawDatTextCache.set(key, null);
-    inFlightDatFetches.delete(key);
+    ldrawDatTextCache.set(cacheKey, null);
+    inFlightDatFetches.delete(cacheKey);
     return null;
   })();
 
-  inFlightDatFetches.set(key, promise);
+  inFlightDatFetches.set(cacheKey, promise);
   return promise;
+}
+
+/**
+ * Fetches an LDraw .dat file from embedded MPD cache, shared text cache, or /ldraw/*.
+ * Shared by both 3D geometry compilation and runtime connector extraction.
+ */
+export async function fetchLDrawDatText(
+  rawName: string,
+  preferUnofficial = false
+): Promise<string | null> {
+  return (await fetchLDrawDatEntry(rawName, preferUnofficial))?.text ?? null;
 }
 
 function parseDatText(text: string): ParsedDat {
@@ -566,7 +603,8 @@ function appendTransformedTris(
 async function compileDatLdu(
   datKey: string,
   inheritedFixedColor: string,
-  depth = 0
+  depth = 0,
+  preferUnofficial = false
 ): Promise<{ compiled: CompiledLduTris; touchesEmbedded: boolean }> {
   const empty: CompiledLduTris = {
     main: new Float32Array(0),
@@ -575,7 +613,8 @@ async function compileDatLdu(
   };
   if (depth > 24) return { compiled: empty, touchesEmbedded: false };
 
-  const subCacheKey = inheritedFixedColor ? `${datKey}|${inheritedFixedColor}` : datKey;
+  const cacheBase = preferUnofficial ? `u:${datKey}` : datKey;
+  const subCacheKey = inheritedFixedColor ? `${cacheBase}|${inheritedFixedColor}` : cacheBase;
   const cachedSub = compiledSubCache.get(subCacheKey);
   if (cachedSub) {
     return { compiled: cachedSub, touchesEmbedded: false };
@@ -583,13 +622,22 @@ async function compileDatLdu(
 
   const embeddedText = getEmbeddedDatText(datKey);
   const fromEmbedded = embeddedText !== null;
-  const text = embeddedText ?? (await fetchLDrawDatText(datKey));
+  let text: string | null = embeddedText;
+  let fromUnofficial = false;
+  if (!fromEmbedded) {
+    const entry = await fetchLDrawDatEntry(datKey, preferUnofficial);
+    if (entry) {
+      text = entry.text;
+      fromUnofficial = entry.unofficial;
+    }
+  }
   if (!text) return { compiled: empty, touchesEmbedded: fromEmbedded };
 
-  let parsed = !fromEmbedded ? parsedDatCache.get(datKey) : undefined;
+  const parseKey = fromUnofficial ? `u:${datKey}` : datKey;
+  let parsed = !fromEmbedded ? parsedDatCache.get(parseKey) : undefined;
   if (!parsed) {
     parsed = parseDatText(text);
-    if (!fromEmbedded) parsedDatCache.set(datKey, parsed);
+    if (!fromEmbedded) parsedDatCache.set(parseKey, parsed);
   }
 
   const childResults =
@@ -598,7 +646,7 @@ async function compileDatLdu(
           parsed.refs.map((r) => {
             const childFixed =
               r.colorCode !== '16' && r.colorCode !== '24' ? r.colorCode : inheritedFixedColor;
-            return compileDatLdu(r.subKey, childFixed, depth + 1);
+            return compileDatLdu(r.subKey, childFixed, depth + 1, fromUnofficial);
           })
         )
       : [];

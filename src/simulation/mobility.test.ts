@@ -88,8 +88,24 @@ describe('analyzeMobility: pin-jointed beams', () => {
         mate('revolute', 'c', 'a', [1, 2, 0]),
       ]
     );
-    expect(result.bodies).toHaveLength(3);
+    expect(result.bodies).toHaveLength(1);
     expect(result.dof).toBe(0);
+    expect(result.anchoredPartIds.sort()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('collapses a 3-body rigid triangle into ground while keeping a 4th hinged arm mobile', () => {
+    const result = analyzeMobility(
+      [part('a', [0, 0, 0], { weight: 3 }), part('b', [2, 0, 0]), part('c', [1, 2, 0]), part('arm', [3, 0, 0])],
+      [
+        mate('revolute', 'a', 'b', [0, 0, 0]),
+        mate('revolute', 'b', 'c', [2, 0, 0]),
+        mate('revolute', 'c', 'a', [1, 2, 0]),
+        mate('revolute', 'arm', 'b', [2, 0, 0]),
+      ]
+    );
+    expect(result.bodies).toHaveLength(2);
+    expect(result.dof).toBe(1);
+    expect(result.movingPartIds).toEqual(['arm']);
     expect(result.anchoredPartIds.sort()).toEqual(['a', 'b', 'c']);
   });
 

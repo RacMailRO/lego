@@ -42,47 +42,56 @@ function readDiskEntry(relKey: string, fullPath: string): { key: string; content
 
 function resolveDatEntry(
   refName: string,
-  extraFiles?: Map<string, string>
-): { cacheKey: string; content: string; isExtra: boolean } | null {
+  extraFiles?: Map<string, string>,
+  preferUnofficial = false
+): { cacheKey: string; content: string; isExtra: boolean; unofficial: boolean } | null {
   const clean = refName.replace(/\\/g, '/').trim().toLowerCase();
   const rel = clean.replace(/^(?:(?:parts|p|models)\/)+/, '');
 
   if (extraFiles) {
     const direct = extraFiles.get(clean) ?? extraFiles.get(rel);
-    if (direct != null) return { cacheKey: `extra:${clean}`, content: direct, isExtra: true };
+    if (direct != null) return { cacheKey: `extra:${clean}`, content: direct, isExtra: true, unofficial: false };
     if (!rel.startsWith('s/')) {
       const withS = extraFiles.get(`s/${rel}`);
-      if (withS != null) return { cacheKey: `extra:s/${rel}`, content: withS, isExtra: true };
+      if (withS != null) return { cacheKey: `extra:s/${rel}`, content: withS, isExtra: true, unofficial: false };
     } else {
       const withoutS = extraFiles.get(rel.slice(2));
-      if (withoutS != null) return { cacheKey: `extra:${rel.slice(2)}`, content: withoutS, isExtra: true };
+      if (withoutS != null) return { cacheKey: `extra:${rel.slice(2)}`, content: withoutS, isExtra: true, unofficial: false };
     }
     const base = rel.split('/').pop() ?? rel;
     const baseHit = extraFiles.get(base);
-    if (baseHit != null) return { cacheKey: `extra:${base}`, content: baseHit, isExtra: true };
+    if (baseHit != null) return { cacheKey: `extra:${base}`, content: baseHit, isExtra: true, unofficial: false };
   }
 
   const root = getLDrawRootDir();
-  const candidates: string[] = [];
+  const officialCandidates: string[] = [];
   if (rel.startsWith('s/')) {
-    candidates.push(path.join(root, 'parts', rel));
+    officialCandidates.push(path.join(root, 'parts', rel));
   } else if (P_FILES_SET.has(rel)) {
     // Prefer standard-res primitives first for fast Node geometry & sub-box checks
-    candidates.push(path.join(root, 'p', rel));
+    officialCandidates.push(path.join(root, 'p', rel));
     if (!rel.includes('/') && HIRES_48_SET.has(rel)) {
-      candidates.push(path.join(root, 'p', '48', rel));
+      officialCandidates.push(path.join(root, 'p', '48', rel));
     }
   } else {
-    candidates.push(path.join(root, 'parts', rel));
-    candidates.push(path.join(root, 'parts', 's', rel));
-    candidates.push(path.join(root, 'p', rel));
+    officialCandidates.push(path.join(root, 'parts', rel));
+    officialCandidates.push(path.join(root, 'parts', 's', rel));
+    officialCandidates.push(path.join(root, 'p', rel));
   }
-  // Fallback: the LDraw unofficial library (parts not released officially yet)
-  candidates.push(...candidates.map((c) => path.join(root, 'unofficial', path.relative(root, c))));
+  const officialTagged = officialCandidates.map((filePath) => ({ filePath, unofficial: false }));
+  const unofficialTagged = officialCandidates.map((c) => ({
+    filePath: path.join(root, 'unofficial', path.relative(root, c)),
+    unofficial: true,
+  }));
+  // Fallback: the LDraw unofficial library (parts not released officially yet),
+  // preferring the same library scope when a parent came from unofficial/.
+  const candidates = preferUnofficial
+    ? [...unofficialTagged, ...officialTagged]
+    : [...officialTagged, ...unofficialTagged];
 
-  for (const filePath of candidates) {
+  for (const { filePath, unofficial } of candidates) {
     const entry = readDiskEntry(filePath, filePath);
-    if (entry !== null) return { cacheKey: filePath, content: entry.content, isExtra: false };
+    if (entry !== null) return { cacheKey: filePath, content: entry.content, isExtra: false, unofficial };
   }
   return null;
 }
@@ -94,10 +103,11 @@ function resolveDatEntry(
 function collectDatLocalTriangles(
   datRef: string,
   extraFiles?: Map<string, string>,
-  depth = 0
+  depth = 0,
+  preferUnofficial = false
 ): Float32Array {
   if (depth > 24) return new Float32Array(0);
-  const entry = resolveDatEntry(datRef, extraFiles);
+  const entry = resolveDatEntry(datRef, extraFiles, preferUnofficial);
   if (!entry) return new Float32Array(0);
 
   if (!entry.isExtra) {
@@ -128,7 +138,7 @@ function collectDatLocalTriangles(
       const h = parseFloat(tokens[12]);
       const i = parseFloat(tokens[13]);
       const subRef = tokens.slice(14).join(' ');
-      const subTris = collectDatLocalTriangles(subRef, extraFiles, depth + 1);
+      const subTris = collectDatLocalTriangles(subRef, extraFiles, depth + 1, entry.unofficial);
       for (let k = 0; k < subTris.length; k += 3) {
         const vx = subTris[k];
         const vy = subTris[k + 1];

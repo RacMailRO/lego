@@ -21,6 +21,8 @@ import {
   ListTree,
   Cog,
   AlertTriangle,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { LEGO_COLORS, TECHNIC_COLORS } from '../../core/constants';
 import { getPartDefinition } from '../../parts/library';
@@ -79,6 +81,8 @@ export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fa
   const [tab, setTab] = useState<InspectorTab>(editorMode === 'preview' ? 'mech' : 'part');
   const [mechGroupsOpen, setMechGroupsOpen] = useState(false);
   const [openVirtualAssemblies, setOpenVirtualAssemblies] = useState<Record<string, boolean>>({});
+  const [copiedPartId, setCopiedPartId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const treeScrollRef = useRef<HTMLDivElement>(null);
 
   // Entering the preview shows the mechanisms, going back to editing shows the part
@@ -131,6 +135,52 @@ export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fa
 
   const primary = selectedParts[0] ?? null;
   const primaryDef = primary ? getPartDefinition(primary.partId) : null;
+  const copiedName = Boolean(primary && copiedPartId === primary.id);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyPartName = async () => {
+    if (!primary) return;
+    const partId = primary.id;
+    const text = primary.name;
+    let copied = false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      // Fallback below
+    }
+    if (!copied && typeof document !== 'undefined') {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        copied = document.execCommand('copy');
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+    if (copied) {
+      setCopiedPartId(partId);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedPartId(null);
+        copyTimerRef.current = null;
+      }, 1500);
+    }
+  };
 
   const activeGroup = useMemo(() => {
     if (!primary?.groupId) return null;
@@ -245,12 +295,30 @@ export const InspectorPanel: React.FC<{ isDrawer?: boolean }> = ({ isDrawer = fa
           <>
             {/* Header Info */}
             <div className="bg-[#15181d] border border-neutral-800 rounded p-2.5">
-              <div className="text-xs font-semibold text-neutral-100">
-                {selectedParts.length > 1
-                  ? activeGroup
-                    ? `${activeGroup.name} (${selectedParts.length} piese)`
-                    : `Selecție multiplă (${selectedParts.length} piese)`
-                  : primary.name}
+              <div className="flex items-start justify-between gap-1.5">
+                <div className="text-xs font-semibold text-neutral-100 min-w-0 break-words">
+                  {selectedParts.length > 1
+                    ? activeGroup
+                      ? `${activeGroup.name} (${selectedParts.length} piese)`
+                      : `Selecție multiplă (${selectedParts.length} piese)`
+                    : primary.name}
+                </div>
+                {selectedParts.length === 1 && (
+                  <button
+                    type="button"
+                    onClick={handleCopyPartName}
+                    data-testid="copy-part-name-btn"
+                    aria-label="Copiază numele piesei"
+                    title={copiedName ? 'Copiat!' : 'Copiază numele piesei'}
+                    className="p-1 -mr-1 -mt-0.5 rounded shrink-0 text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800 transition"
+                  >
+                    {copiedName ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
               </div>
               <div className="text-[11px] text-neutral-400 mt-0.5">
                 {primaryDef?.category} • {primaryDef?.massGrams ?? 0}g

@@ -27,7 +27,7 @@ function getGitBranch(): string {
 const customPort = Number(process.env.PORT) || 4720;
 
 const ldrawRoot = path.resolve(process.cwd(), 'public', 'ldraw');
-const ldrawFileCache = new Map<string, string | null>();
+const ldrawFileCache = new Map<string, { text: string; unofficial: boolean } | null>();
 let pFilesSetCache: Set<string> | null = null;
 
 function getPFilesSet(): Set<string> {
@@ -49,28 +49,32 @@ function normalizeLDrawKey(rawName: string): string {
   return `${rel}.dat`;
 }
 
-function readLDrawDatCached(key: string): string | null {
-  const hit = ldrawFileCache.get(key);
+function readLDrawDatCached(
+  key: string,
+  preferUnofficial = false
+): { text: string; unofficial: boolean } | null {
+  const cacheKey = preferUnofficial ? `u:${key}` : key;
+  const hit = ldrawFileCache.get(cacheKey);
   if (hit !== undefined) return hit;
 
-  let candidates: string[];
+  let officialCandidates: string[];
   if (key === 'ldconfig.ldr') {
-    candidates = [path.join(ldrawRoot, 'LDConfig.ldr')];
+    officialCandidates = [path.join(ldrawRoot, 'LDConfig.ldr')];
   } else if (key.startsWith('s/')) {
-    candidates = [path.join(ldrawRoot, 'parts', key)];
+    officialCandidates = [path.join(ldrawRoot, 'parts', key)];
   } else if (key.startsWith('48/') || key.startsWith('8/')) {
-    candidates = [
+    officialCandidates = [
       path.join(ldrawRoot, 'p', key),
       path.join(ldrawRoot, 'p', key.replace(/^(48|8)\//, '')),
     ];
   } else if (getPFilesSet().has(key)) {
-    candidates = [
+    officialCandidates = [
       path.join(ldrawRoot, 'p', key),
       path.join(ldrawRoot, 'p', '48', key),
       path.join(ldrawRoot, 'parts', key),
     ];
   } else {
-    candidates = [
+    officialCandidates = [
       path.join(ldrawRoot, 'parts', key),
       path.join(ldrawRoot, 'parts', 's', key),
       path.join(ldrawRoot, 'p', key),
@@ -78,71 +82,96 @@ function readLDrawDatCached(key: string): string | null {
     ];
   }
 
-  // Fallback: the LDraw unofficial library (parts not released officially yet)
-  if (key !== 'ldconfig.ldr') {
-    candidates = [
-      ...candidates,
-      ...candidates.map((c) => path.join(ldrawRoot, 'unofficial', path.relative(ldrawRoot, c))),
-    ];
+  let candidates: Array<{ filePath: string; unofficial: boolean }>;
+  if (key === 'ldconfig.ldr') {
+    candidates = officialCandidates.map((filePath) => ({ filePath, unofficial: false }));
+  } else {
+    const officialEntries = officialCandidates.map((filePath) => ({ filePath, unofficial: false }));
+    const unofficialEntries = officialCandidates.map((c) => ({
+      filePath: path.join(ldrawRoot, 'unofficial', path.relative(ldrawRoot, c)),
+      unofficial: true,
+    }));
+    // Fallback: the LDraw unofficial library (parts not released officially yet),
+    // preferring the same library scope when a parent came from unofficial/.
+    candidates = preferUnofficial
+      ? [...unofficialEntries, ...officialEntries]
+      : [...officialEntries, ...unofficialEntries];
   }
 
-  for (const candidate of candidates) {
-    const resolved = path.resolve(candidate);
+  for (const { filePath, unofficial } of candidates) {
+    const resolved = path.resolve(filePath);
     if (!resolved.startsWith(ldrawRoot + path.sep)) continue;
     try {
       if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
         const text = fs.readFileSync(resolved, 'utf8');
-        ldrawFileCache.set(key, text);
-        return text;
+        const entry = { text, unofficial };
+        ldrawFileCache.set(cacheKey, entry);
+        return entry;
       }
     } catch {
       // Try next candidate
     }
   }
 
-  ldrawFileCache.set(key, null);
+  ldrawFileCache.set(cacheKey, null);
   return null;
 }
 
-function collectLDrawBatch(ids: string[]): { files: Record<string, string>; missing: string[] } {
+function collectLDrawBatch(ids: string[]): {
+  files: Record<string, string>;
+  unofficialKeys: string[];
+  officialFallbackKeys: string[];
+  missing: string[];
+} {
   const files: Record<string, string> = {};
+  const unofficialKeys: string[] = [];
+  const officialFallbackKeys: string[] = [];
   const missing: string[] = [];
   const visited = new Set<string>();
-  const queue: string[] = [];
+  const queue: Array<{ key: string; preferUnofficial: boolean }> = [];
 
   for (const raw of ids) {
     const k = normalizeLDrawKey(raw);
     if (k && !visited.has(k)) {
       visited.add(k);
-      queue.push(k);
+      queue.push({ key: k, preferUnofficial: false });
     }
   }
 
   for (let head = 0; head < queue.length; head++) {
-    const key = queue[head];
-    const content = readLDrawDatCached(key);
-    if (content === null) {
-      missing.push(key);
+    const { key, preferUnofficial } = queue[head];
+    const cacheKey = preferUnofficial ? `u:${key}` : key;
+    const entry = readLDrawDatCached(key, preferUnofficial);
+    if (entry === null) {
+      missing.push(cacheKey);
       continue;
     }
-    files[key] = content;
+    if (preferUnofficial && !entry.unofficial) {
+      if (!(key in files)) files[key] = entry.text;
+      officialFallbackKeys.push(key);
+    } else {
+      files[cacheKey] = entry.text;
+      if (entry.unofficial) unofficialKeys.push(cacheKey);
+    }
     if (key.endsWith('.ldr')) continue;
 
-    const lines = content.split(/\r?\n/);
+    const childPreferUnofficial = entry.unofficial;
+    const lines = entry.text.split(/\r?\n/);
     for (let li = 0; li < lines.length; li++) {
       const trimmed = lines[li].trimStart();
       if (!trimmed.startsWith('1 ')) continue;
       const tokens = trimmed.split(/\s+/);
       if (tokens.length < 15) continue;
       const subKey = normalizeLDrawKey(tokens.slice(14).join(' '));
-      if (subKey && !visited.has(subKey)) {
-        visited.add(subKey);
-        queue.push(subKey);
+      const subCacheKey = childPreferUnofficial ? `u:${subKey}` : subKey;
+      if (subKey && !visited.has(subCacheKey)) {
+        visited.add(subCacheKey);
+        queue.push({ key: subKey, preferUnofficial: childPreferUnofficial });
       }
     }
   }
 
-  return { files, missing };
+  return { files, unofficialKeys, officialFallbackKeys, missing };
 }
 
 function attachLDrawMiddlewares(middlewares: Connect.Server): void {
