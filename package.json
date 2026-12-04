@@ -11,6 +11,7 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
+    "bench:sim": "node --disable-warning=ExperimentalWarning scripts/simBenchmark.ts",
     "extract:connectors": "node --disable-warning=ExperimentalWarning scripts/extractConnectors.ts",
     "import:primitives": "node --disable-warning=ExperimentalWarning scripts/importLegoPrimitives.ts",
     "audit:snap": "node --disable-warning=ExperimentalWarning scripts/auditSnap.ts",
