@@ -227,7 +227,7 @@ describe('collision (Stage 5 OBB SAT & automatic travel limits)', () => {
       }
       const { mates } = detectSceneMatesCached(proj.scene.parts);
       const ctx = buildCollisionContext(proj.scene.parts, mates, { checkRestOverlaps: true });
-      expect(ctx.localSubBoxesById.size).toBeGreaterThan(0);
+      expect((ctx.localGeomById?.size ?? 0) + ctx.localSubBoxesById.size).toBeGreaterThan(0);
       expect(Array.from(ctx.restOverlaps)).toEqual([]);
     }
   });

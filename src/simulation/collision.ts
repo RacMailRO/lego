@@ -13,6 +13,12 @@ import { arePointsCompatible, getWorldConnectionPoints } from '../snap/snapEngin
 import { isRubberBandPart } from './rubberBands';
 import { getShiftDrumProfile } from './shiftDrums';
 import { isShockAbsorberPartId } from '../snap/universalJointSplit';
+import { BVH_PENETRATION_TOLERANCE, bvhGeometryPenetrationDepth } from './bvhCollision';
+
+const _bvhPosA = new THREE.Vector3();
+const _bvhPosB = new THREE.Vector3();
+const _bvhQuatA = new THREE.Quaternion();
+const _bvhQuatB = new THREE.Quaternion();
 
 export interface OBB {
   center: THREE.Vector3;
@@ -30,6 +36,7 @@ export interface CollisionContext {
   localHalfById: Map<string, THREE.Vector3>;
   localCenterById: Map<string, THREE.Vector3>;
   localSubBoxesById: Map<string, LocalSubBox[]>;
+  localGeomById?: Map<string, THREE.BufferGeometry>;
   localSymmetryAxesById?: Map<string, number>;
   ignoredPartIds?: Set<string>;
   matedPairs: Set<string>;
@@ -388,6 +395,7 @@ function getPartCollisionShape(part: PartInstance): {
   half: THREE.Vector3;
   center: THREE.Vector3;
   subBoxes: LocalSubBox[];
+  bvhGeom?: THREE.BufferGeometry;
   symmetryAxes: number;
 } {
   const def = getPartDefinition(part.partId);
@@ -396,6 +404,7 @@ function getPartCollisionShape(part: PartInstance): {
   let sz = def ? def.dimensions[2] : 1;
   const center = new THREE.Vector3(0, 0, 0);
   let subBoxes: LocalSubBox[] = [];
+  let bvhGeom: THREE.BufferGeometry | undefined;
   let symmetryAxes = 0;
 
   if (def?.geometrySpec.kind === 'ldraw') {
@@ -409,12 +418,30 @@ function getPartCollisionShape(part: PartInstance): {
         sz = bb.max.z - bb.min.z;
         bb.getCenter(center);
       }
-      let cached = geometrySubBoxCache.get(geom);
-      if (!cached) {
-        cached = buildGeometrySubBoxes(geom);
-        geometrySubBoxCache.set(geom, cached);
+
+      const posAttr = geom.getAttribute('position');
+      const triCount = posAttr
+        ? geom.index
+          ? Math.floor(geom.index.count / 3)
+          : Math.floor(posAttr.count / 3)
+        : 0;
+      const isUnitScale =
+        !part.scale ||
+        (Math.abs(part.scale[0] - 1) < 1e-6 &&
+          Math.abs(part.scale[1] - 1) < 1e-6 &&
+          Math.abs(part.scale[2] - 1) < 1e-6);
+
+      if (triCount >= 4 && isUnitScale) {
+        // BVH triangle narrowphase handles unscaled LDraw geometry directly without building sub-box grids.
+        bvhGeom = geom;
+      } else {
+        let cached = geometrySubBoxCache.get(geom);
+        if (!cached) {
+          cached = buildGeometrySubBoxes(geom);
+          geometrySubBoxCache.set(geom, cached);
+        }
+        subBoxes = cached;
       }
-      subBoxes = cached;
 
       let cachedSym = geometrySymmetryAxesCache.get(geom);
       if (cachedSym === undefined) {
@@ -446,7 +473,7 @@ function getPartCollisionShape(part: PartInstance): {
     Math.max(0.06, sy * 0.5 - inset),
     Math.max(0.06, sz * 0.5 - inset)
   );
-  return { half, center, subBoxes, symmetryAxes };
+  return { half, center, subBoxes, bvhGeom, symmetryAxes };
 }
 
 export function createOBB(pos: Vec3, quat: Quat, half: THREE.Vector3, localCenter?: THREE.Vector3): OBB {
@@ -1235,6 +1262,7 @@ export function buildCollisionContext(
   const localHalfById = new Map<string, THREE.Vector3>();
   const localCenterById = new Map<string, THREE.Vector3>();
   const localSubBoxesById = new Map<string, LocalSubBox[]>();
+  const localGeomById = new Map<string, THREE.BufferGeometry>();
   const localSymmetryAxesById = new Map<string, number>();
   const ignoredPartIds = new Set<string>();
   const restObbs = new Map<string, OBB>();
@@ -1253,11 +1281,14 @@ export function buildCollisionContext(
       ignoredPartIds.add(p.id);
       continue;
     }
-    const { half, center, subBoxes, symmetryAxes } = getPartCollisionShape(p);
+    const { half, center, subBoxes, bvhGeom, symmetryAxes } = getPartCollisionShape(p);
     localHalfById.set(p.id, half);
     localCenterById.set(p.id, center);
     if (subBoxes.length > 0) {
       localSubBoxesById.set(p.id, subBoxes);
+    }
+    if (bvhGeom) {
+      localGeomById.set(p.id, bvhGeom);
     }
     if (symmetryAxes !== 0) {
       localSymmetryAxesById.set(p.id, symmetryAxes);
@@ -1302,8 +1333,19 @@ export function buildCollisionContext(
         const obbB = restObbs.get(pB.id)!;
         const boxDepth = obbPenetrationDepth(obbA, obbB);
         if (boxDepth <= 0) continue;
-        const hasSubs = localSubBoxesById.has(pA.id) || localSubBoxesById.has(pB.id);
-        const depth = hasSubs ? subBoxesMaxDepth(getRestSubs(pA, obbA), getRestSubs(pB, obbB)) : boxDepth;
+        const geomA = localGeomById.get(pA.id);
+        const geomB = localGeomById.get(pB.id);
+        let depth: number;
+        if (geomA && geomB) {
+          _bvhPosA.set(pA.position[0], pA.position[1], pA.position[2]);
+          _bvhQuatA.set(pA.quaternion[0], pA.quaternion[1], pA.quaternion[2], pA.quaternion[3]);
+          _bvhPosB.set(pB.position[0], pB.position[1], pB.position[2]);
+          _bvhQuatB.set(pB.quaternion[0], pB.quaternion[1], pB.quaternion[2], pB.quaternion[3]);
+          depth = bvhGeometryPenetrationDepth(geomA, _bvhPosA, _bvhQuatA, geomB, _bvhPosB, _bvhQuatB);
+        } else {
+          const hasSubs = localSubBoxesById.has(pA.id) || localSubBoxesById.has(pB.id);
+          depth = hasSubs ? subBoxesMaxDepth(getRestSubs(pA, obbA), getRestSubs(pB, obbB)) : boxDepth;
+        }
         if (depth > 0.01) {
           restOverlaps.add(key);
           restOverlapDepths.set(key, depth);
@@ -1316,6 +1358,7 @@ export function buildCollisionContext(
     localHalfById,
     localCenterById,
     localSubBoxesById,
+    localGeomById,
     localSymmetryAxesById,
     ignoredPartIds,
     matedPairs,
@@ -1462,22 +1505,46 @@ export function detectPoseCollisions(
     const boxDepth = obbPenetrationDepth(m.obb, staticObb);
     if (boxDepth <= 0) return;
 
-    const subsM = context.localSubBoxesById.get(m.id);
-    const hasSubs = Boolean(subsM && subsM.length > 0) || context.localSubBoxesById.has(p.id);
-    let curDepth = boxDepth;
-    if (hasSubs) {
-      if (!m.subObbs) {
-        m.subObbs =
-          subsM && subsM.length > 0 ? transformSubBoxes(m.position, m.quaternion, subsM) : [m.obb];
-      }
-      curDepth = subBoxesMaxDepth(m.subObbs, getStaticSubs(p, staticObb));
-      if (curDepth <= 0) return;
-    }
+    const geomM = context.localGeomById?.get(m.id);
+    const geomP = context.localGeomById?.get(p.id);
+    const isRestOverlap = context.restOverlaps.has(key);
 
-    // Only suppress a rest-overlapping pair if its penetration depth has not grown during motion
-    if (context.restOverlaps.has(key)) {
-      const restDepth = context.restOverlapDepths.get(key) ?? Infinity;
-      if (curDepth <= restDepth + 0.04) return;
+    if (geomM && geomP) {
+      const restDepth = isRestOverlap ? (context.restOverlapDepths.get(key) ?? Infinity) : 0;
+      if (isRestOverlap && restDepth === Infinity) return;
+      const threshold = restDepth + BVH_PENETRATION_TOLERANCE;
+      _bvhPosA.set(m.position[0], m.position[1], m.position[2]);
+      _bvhQuatA.set(m.quaternion[0], m.quaternion[1], m.quaternion[2], m.quaternion[3]);
+      _bvhPosB.set(p.position[0], p.position[1], p.position[2]);
+      _bvhQuatB.set(p.quaternion[0], p.quaternion[1], p.quaternion[2], p.quaternion[3]);
+      const curDepth = bvhGeometryPenetrationDepth(
+        geomM,
+        _bvhPosA,
+        _bvhQuatA,
+        geomP,
+        _bvhPosB,
+        _bvhQuatB,
+        threshold,
+      );
+      if (curDepth <= threshold) return;
+    } else {
+      const subsM = context.localSubBoxesById.get(m.id);
+      const hasSubs = Boolean(subsM && subsM.length > 0) || context.localSubBoxesById.has(p.id);
+      let curDepth = boxDepth;
+      if (hasSubs) {
+        if (!m.subObbs) {
+          m.subObbs =
+            subsM && subsM.length > 0 ? transformSubBoxes(m.position, m.quaternion, subsM) : [m.obb];
+        }
+        curDepth = subBoxesMaxDepth(m.subObbs, getStaticSubs(p, staticObb));
+        if (curDepth <= 0) return;
+      }
+
+      // Only suppress a rest-overlapping pair if its penetration depth has not grown during motion
+      if (isRestOverlap) {
+        const restDepth = context.restOverlapDepths.get(key) ?? Infinity;
+        if (curDepth <= restDepth + 0.04) return;
+      }
     }
 
     count++;
@@ -2084,8 +2151,16 @@ export function autoResolvePartOverlaps(
       const oldDepth = ctx.restOverlapDepths.get(key) ?? 0;
       const subsM = ctx.localSubBoxesById.get(moving.id);
       const subsO = ctx.localSubBoxesById.get(other.id);
+      const geomM = ctx.localGeomById?.get(moving.id);
+      const geomO = ctx.localGeomById?.get(other.id);
       let newDepth = obbPenetrationDepth(candObb, otherObb);
-      if (newDepth > 0 && ((subsM && subsM.length > 0) || (subsO && subsO.length > 0))) {
+      if (newDepth > 0 && geomM && geomO) {
+        _bvhPosA.set(candPos[0], candPos[1], candPos[2]);
+        _bvhQuatA.set(moving.quaternion[0], moving.quaternion[1], moving.quaternion[2], moving.quaternion[3]);
+        _bvhPosB.set(other.position[0], other.position[1], other.position[2]);
+        _bvhQuatB.set(other.quaternion[0], other.quaternion[1], other.quaternion[2], other.quaternion[3]);
+        newDepth = bvhGeometryPenetrationDepth(geomM, _bvhPosA, _bvhQuatA, geomO, _bvhPosB, _bvhQuatB);
+      } else if (newDepth > 0 && ((subsM && subsM.length > 0) || (subsO && subsO.length > 0))) {
         const listM = subsM && subsM.length > 0 ? transformSubBoxes(candPos, moving.quaternion, subsM) : [candObb];
         const listO = subsO && subsO.length > 0 ? transformSubBoxes(other.position, other.quaternion, subsO) : [otherObb];
         newDepth = subBoxesMaxDepth(listM, listO);
