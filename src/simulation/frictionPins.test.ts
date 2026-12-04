@@ -99,15 +99,36 @@ describe('selectiveFrictionPinLinks & oversized component rescue', () => {
     expect(selectiveFrictionPinLinks(parts, loopMates, [])).toEqual([]);
   });
 
-  it('rescues an oversized (>120 body) chain via frictionPinMates instead of warning and freezing', () => {
-    // 130 independent rigid bodies in a chain exceeding MAX_UNKNOWNS/6 (120): 125 friction pins + 4 free hinges
-    const mobParts = Array.from({ length: 130 }, (_, i) => ({
+  it('solves 150-body chains directly under raised MAX_UNKNOWNS and rescues an oversized (>400 body) chain via frictionPinMates', () => {
+    const chain150Parts = Array.from({ length: 150 }, (_, i) => ({
+      id: `m150-${i}`,
+      position: [i * 2, 0, 0] as Vec3,
+      fixed: i === 0,
+      weight: i === 0 ? 10 : 1,
+    }));
+    const chain150Mates = Array.from({ length: 149 }, (_, i) => ({
+      id: `m150e-${i}`,
+      joint: 'revolute' as const,
+      partAId: `m150-${i}`,
+      connectorAId: 'cA',
+      partBId: `m150-${i + 1}`,
+      connectorBId: 'cB',
+      point: [i * 2 + 1, 0, 0] as Vec3,
+      axis: [0, 1, 0] as Vec3,
+      overlap: 1,
+    }));
+    const solved150 = analyzeMobility(chain150Parts, chain150Mates);
+    expect(solved150.warnings.some((w) => /prea mare/i.test(w))).toBe(false);
+
+    // 410 independent rigid bodies in a chain exceeding MAX_UNKNOWNS/6 (400): 405 friction pins + 4 free hinges
+    const count = 410;
+    const mobParts = Array.from({ length: count }, (_, i) => ({
       id: `p-${i}`,
       position: [i * 2, 0, 0] as Vec3,
       fixed: i === 0,
       weight: i === 0 ? 10 : 1,
     }));
-    const chainMates = Array.from({ length: 129 }, (_, i) => ({
+    const chainMates = Array.from({ length: count - 1 }, (_, i) => ({
       id: `m-${i}`,
       joint: 'revolute' as const,
       partAId: `p-${i}`,
@@ -117,7 +138,7 @@ describe('selectiveFrictionPinLinks & oversized component rescue', () => {
       point: [i * 2 + 1, 0, 0] as Vec3,
       axis: [0, 1, 0] as Vec3,
       overlap: 1,
-      friction: i < 125,
+      friction: i < count - 5,
     }));
 
     const withoutRescue = analyzeMobility(mobParts, chainMates);
@@ -129,5 +150,5 @@ describe('selectiveFrictionPinLinks & oversized component rescue', () => {
     const withRescue = analyzeMobility(mobParts, chainMates, { frictionPinMates });
     expect(withRescue.warnings.some((w) => /prea mare/i.test(w))).toBe(false);
     expect(withRescue.dof).toBeGreaterThanOrEqual(4);
-  });
+  }, 15_000);
 });

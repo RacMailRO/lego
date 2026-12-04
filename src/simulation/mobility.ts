@@ -187,8 +187,8 @@ const DEFAULT_TOLERANCE = 0.01;
 /** Twists smaller than this fraction of a mode's largest twist are numerical leakage. */
 const MOTION_FLOOR = 0.005;
 
-/** Largest number of unknowns solved in one piece (6 per body); beyond this the solve is too slow. */
-const MAX_UNKNOWNS = 720;
+/** Largest number of unknowns solved in one piece (6 per body) via sparse skyline solver. */
+const MAX_UNKNOWNS = 2400;
 
 type EffectiveJoint = 'revolute' | 'cylindrical' | 'prismatic' | 'fixed' | 'spherical' | 'gear';
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Quat, Vec3 } from '../core/types';
 import type { AssemblyMode, GearboxSelectorSpec, MechanismAnalysis, MechanismAssembly } from './mechanismGraph';
+import type { MechanismMember } from './mobility';
 import { solveClosedLoopPoses } from './positionSolver';
 import { grooveOffsetAt } from './shiftDrums';
 import { camRimDistance } from './sceneMobility';
@@ -48,13 +49,13 @@ export function getAssemblyModes(assembly: MechanismAssembly): AssemblyMode[] {
 export function pickModeForPart(
   assembly: MechanismAssembly,
   partId: string
-): { mode: AssemblyMode; ratio: number } | null {
-  let best: { mode: AssemblyMode; ratio: number } | null = null;
+): { mode: AssemblyMode; ratio: number; member: MechanismMember } | null {
+  let best: { mode: AssemblyMode; ratio: number; member: MechanismMember } | null = null;
   for (const mode of getAssemblyModes(assembly)) {
     const member = mode.members.find((m) => m.partId === partId);
     if (!member || Math.abs(member.ratio) < 1e-6) continue;
     if (!best || mode.members.length < best.mode.members.length) {
-      best = { mode, ratio: member.ratio };
+      best = { mode, ratio: member.ratio, member };
     }
   }
   return best;

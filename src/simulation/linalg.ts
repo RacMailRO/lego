@@ -238,6 +238,343 @@ export interface NullSpaceResult {
   singularValues: number[];
 }
 
+const SPARSE_NULL_SPACE_THRESHOLD = 180;
+
+function orthonormalizeDoubleMGS(
+  vec: Float64Array,
+  basisA: Float64Array[],
+  basisB?: Float64Array[],
+  limitB?: number,
+): number {
+  const n = vec.length;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < basisA.length; i++) {
+      const b = basisA[i];
+      let dot = 0;
+      for (let k = 0; k < n; k++) dot += vec[k] * b[k];
+      if (dot !== 0) {
+        for (let k = 0; k < n; k++) vec[k] -= dot * b[k];
+      }
+    }
+    if (basisB) {
+      const bLen = limitB ?? basisB.length;
+      for (let i = 0; i < bLen; i++) {
+        const b = basisB[i];
+        let dot = 0;
+        for (let k = 0; k < n; k++) dot += vec[k] * b[k];
+        if (dot !== 0) {
+          for (let k = 0; k < n; k++) vec[k] -= dot * b[k];
+        }
+      }
+    }
+  }
+  let normSq = 0;
+  for (let k = 0; k < n; k++) normSq += vec[k] * vec[k];
+  const norm = Math.sqrt(normSq);
+  if (norm > 1e-10) {
+    const inv = 1 / norm;
+    for (let k = 0; k < n; k++) vec[k] *= inv;
+  }
+  return norm;
+}
+
+/**
+ * Deterministic Reverse Cuthill-McKee ordering for symmetric column graph of `rows`,
+ * then skyline Cholesky shift-invert subspace iteration + exact Rayleigh-Ritz on J^T J.
+ * Keeps memory and runtime linear-bandwidth instead of allocating O(nCols^2) dense Gram matrices.
+ */
+export function sparseNullSpace(rows: SparseRow[], nCols: number, tolerance: number): NullSpaceResult {
+  if (nCols === 0) return { basis: [], singularValues: [] };
+
+  // 1. Build column adjacency and compute deterministic RCM permutation
+  const adjSets: Array<Set<number>> = Array.from({ length: nCols }, () => new Set<number>());
+  for (const row of rows) {
+    const rc = row.cols;
+    for (let i = 0; i < rc.length; i++) {
+      const ci = rc[i];
+      for (let j = i + 1; j < rc.length; j++) {
+        const cj = rc[j];
+        if (ci !== cj) {
+          adjSets[ci].add(cj);
+          adjSets[cj].add(ci);
+        }
+      }
+    }
+  }
+  const deg = new Int32Array(nCols);
+  for (let i = 0; i < nCols; i++) deg[i] = adjSets[i].size;
+  const adj: number[][] = Array.from({ length: nCols }, (_, i) =>
+    Array.from(adjSets[i]).sort((a, b) => deg[a] - deg[b] || a - b),
+  );
+
+  const visited = new Uint8Array(nCols);
+  const cmOrder: number[] = [];
+  while (cmOrder.length < nCols) {
+    let seed = -1;
+    let seedDeg = Infinity;
+    for (let i = 0; i < nCols; i++) {
+      if (visited[i]) continue;
+      if (deg[i] < seedDeg) {
+        seedDeg = deg[i];
+        seed = i;
+        if (seedDeg === 0) break;
+      }
+    }
+    if (seed < 0) break;
+    const compQueue = [seed];
+    visited[seed] = 1;
+    for (let q = 0; q < compQueue.length; q++) {
+      const cur = compQueue[q];
+      for (const nb of adj[cur]) {
+        if (!visited[nb]) {
+          visited[nb] = 1;
+          compQueue.push(nb);
+        }
+      }
+    }
+    for (let q = compQueue.length - 1; q >= 0; q--) {
+      cmOrder.push(compQueue[q]);
+    }
+  }
+
+  const perm = Int32Array.from(cmOrder); // perm[newIdx] = oldCol
+  const invPerm = new Int32Array(nCols);
+  for (let i = 0; i < nCols; i++) invPerm[perm[i]] = i;
+
+  const pRows: SparseRow[] = rows.map((row) => ({
+    cols: row.cols.map((c) => invPerm[c]),
+    vals: row.vals,
+  }));
+
+  // 2. Build lower-triangle skyline profile of G_sigma = P (J^T J + sigma I) P^T
+  const colStart = new Int32Array(nCols);
+  for (let i = 0; i < nCols; i++) colStart[i] = i;
+  for (const row of pRows) {
+    let minC = nCols;
+    for (let i = 0; i < row.cols.length; i++) {
+      if (row.cols[i] < minC) minC = row.cols[i];
+    }
+    for (let i = 0; i < row.cols.length; i++) {
+      const c = row.cols[i];
+      if (minC < colStart[c]) colStart[c] = minC;
+    }
+  }
+
+  const diagIdx = new Int32Array(nCols);
+  let totalEnv = 0;
+  for (let i = 0; i < nCols; i++) {
+    totalEnv += i - colStart[i] + 1;
+    diagIdx[i] = totalEnv - 1;
+  }
+
+  const profile = new Float64Array(totalEnv);
+  for (const row of pRows) {
+    const rc = row.cols;
+    const rv = row.vals;
+    for (let a = 0; a < rc.length; a++) {
+      const pa = rc[a];
+      const va = rv[a];
+      const rowBase = diagIdx[pa] - pa;
+      for (let b = 0; b < rc.length; b++) {
+        const pb = rc[b];
+        if (pb <= pa) {
+          profile[rowBase + pb] += va * rv[b];
+        }
+      }
+    }
+  }
+
+  const tolSq = tolerance * tolerance;
+  const sigma = Math.max(1e-9, Math.min(1e-5, tolSq * 1e-2));
+  for (let i = 0; i < nCols; i++) {
+    profile[diagIdx[i]] += sigma;
+  }
+
+  // In-place skyline Cholesky factorization G_sigma = L L^T
+  for (let i = 0; i < nCols; i++) {
+    const startI = colStart[i];
+    const rowIBase = diagIdx[i] - i;
+    for (let j = startI; j <= i; j++) {
+      const rowJBase = diagIdx[j] - j;
+      const startJ = colStart[j];
+      const kStart = startI > startJ ? startI : startJ;
+      let sum = profile[rowIBase + j];
+      for (let k = kStart; k < j; k++) {
+        sum -= profile[rowIBase + k] * profile[rowJBase + k];
+      }
+      if (j < i) {
+        profile[rowIBase + j] = sum / profile[rowJBase + j];
+      } else {
+        profile[rowIBase + i] = Math.sqrt(sum > 1e-18 ? sum : 1e-18);
+      }
+    }
+  }
+
+  const solveSkyline = (rhs: Float64Array, out: Float64Array): void => {
+    for (let i = 0; i < nCols; i++) {
+      const startI = colStart[i];
+      const rowIBase = diagIdx[i] - i;
+      let sum = rhs[i];
+      for (let k = startI; k < i; k++) sum -= profile[rowIBase + k] * out[k];
+      out[i] = sum / profile[rowIBase + i];
+    }
+    for (let m = nCols - 1; m >= 0; m--) {
+      const startM = colStart[m];
+      const rowMBase = diagIdx[m] - m;
+      const xm = (out[m] /= profile[rowMBase + m]);
+      for (let k = startM; k < m; k++) out[k] -= profile[rowMBase + k] * xm;
+    }
+  };
+
+  const sparseJNorm = (v: Float64Array): number => {
+    let sumSq = 0;
+    for (const row of pRows) {
+      let s = 0;
+      const rc = row.cols;
+      const rv = row.vals;
+      for (let k = 0; k < rc.length; k++) s += rv[k] * v[rc[k]];
+      sumSq += s * s;
+    }
+    return Math.sqrt(sumSq);
+  };
+
+  const basisU: Float64Array[] = [];
+  const basisSvs: number[] = [];
+  let minKept = Infinity;
+  let seedCounter = 0;
+  const CHUNK_SIZE = 16;
+  const SHIFT_INVERT_STEPS = 5;
+  const tmpSolve = new Float64Array(nCols);
+  const yScratch = new Float64Array(CHUNK_SIZE);
+  const H = new Float64Array(CHUNK_SIZE * CHUNK_SIZE);
+
+  const makeSeedVector = (seedIdx: number): Float64Array => {
+    const v = new Float64Array(nCols);
+    for (let i = 0; i < nCols; i++) {
+      const origCol = perm[i];
+      v[i] =
+        Math.cos(0.6180339887 * (origCol + 1) * (seedIdx + 1) + seedIdx * 0.37) +
+        0.5 * Math.sin(1.3247179572 * (origCol + 1) + seedIdx * 1.13);
+    }
+    return v;
+  };
+
+  // 3. Multi-chunk deflated shift-invert subspace iteration + exact Rayleigh-Ritz
+  while (basisU.length < nCols) {
+    const targetM = Math.min(CHUNK_SIZE, nCols - basisU.length);
+    const W: Float64Array[] = [];
+    let guard = 0;
+    while (W.length < targetM && guard < targetM * 4) {
+      guard++;
+      const s = makeSeedVector(seedCounter++);
+      const norm = orthonormalizeDoubleMGS(s, basisU, W);
+      if (norm > 1e-10) W.push(s);
+    }
+    if (W.length === 0) break;
+    const m = W.length;
+
+    for (let it = 0; it < SHIFT_INVERT_STEPS; it++) {
+      for (let b = 0; b < m; b++) {
+        solveSkyline(W[b], tmpSolve);
+        W[b].set(tmpSolve);
+        const norm = orthonormalizeDoubleMGS(W[b], basisU, W, b);
+        if (norm <= 1e-10) {
+          // Rare exact breakdown: replace with fresh orthogonal direction
+          const repl = makeSeedVector(seedCounter++);
+          const rNorm = orthonormalizeDoubleMGS(repl, basisU, W, b);
+          if (rNorm > 1e-10) {
+            solveSkyline(repl, tmpSolve);
+            W[b].set(tmpSolve);
+            orthonormalizeDoubleMGS(W[b], basisU, W, b);
+          }
+        }
+      }
+    }
+
+    // Form exact m x m Rayleigh-Ritz matrix H = (J W)^T (J W)
+    const HSize = m * m;
+    for (let i = 0; i < HSize; i++) H[i] = 0;
+    for (const row of pRows) {
+      for (let b = 0; b < m; b++) yScratch[b] = 0;
+      const rc = row.cols;
+      const rv = row.vals;
+      for (let k = 0; k < rc.length; k++) {
+        const col = rc[k];
+        const val = rv[k];
+        for (let b = 0; b < m; b++) yScratch[b] += val * W[b][col];
+      }
+      for (let a = 0; a < m; a++) {
+        const ya = yScratch[a];
+        if (ya === 0) continue;
+        for (let b = a; b < m; b++) {
+          H[a * m + b] += ya * yScratch[b];
+        }
+      }
+    }
+    for (let a = 0; a < m; a++) {
+      for (let b = a + 1; b < m; b++) {
+        H[b * m + a] = H[a * m + b];
+      }
+    }
+
+    const hSub = m === CHUNK_SIZE ? H : H.subarray(0, m * m);
+    const eig = m <= 12 ? symmetricEigen(hSub, m) : symmetricEigenQL(hSub, m);
+
+    let added = 0;
+    for (let e = 0; e < m; e++) {
+      const ev = eig.vectors[e];
+      const ritz = new Float64Array(nCols);
+      for (let b = 0; b < m; b++) {
+        const c = ev[b];
+        if (c === 0) continue;
+        const wb = W[b];
+        for (let i = 0; i < nCols; i++) ritz[i] += c * wb[i];
+      }
+      const sv = sparseJNorm(ritz);
+      if (sv < tolerance) {
+        const norm = orthonormalizeDoubleMGS(ritz, basisU);
+        if (norm > 0.5) {
+          const exactSv = sparseJNorm(ritz);
+          if (exactSv < tolerance) {
+            basisU.push(ritz);
+            basisSvs.push(exactSv);
+            added++;
+          } else if (exactSv < minKept) {
+            minKept = exactSv;
+          }
+        }
+      } else if (sv < minKept) {
+        minKept = sv;
+      }
+    }
+    if (added === 0) break;
+  }
+
+  // 4. Unpermute back to original column order, canonicalize signs, sort ascending
+  const paired = basisU.map((u, idx) => {
+    const orig = new Float64Array(nCols);
+    for (let i = 0; i < nCols; i++) orig[perm[i]] = u[i];
+    for (let k = 0; k < nCols; k++) {
+      if (Math.abs(orig[k]) > 1e-6) {
+        if (orig[k] < 0) {
+          for (let j = 0; j < nCols; j++) orig[j] = -orig[j];
+        }
+        break;
+      }
+    }
+    return { vec: orig, sv: basisSvs[idx] };
+  });
+  paired.sort((a, b) => a.sv - b.sv);
+
+  const singularValues = paired.map((p) => p.sv);
+  if (minKept < Infinity) singularValues.push(minKept);
+
+  return {
+    basis: paired.map((p) => p.vec),
+    singularValues,
+  };
+}
+
 /**
  * Null space of a sparse constraint matrix with `nCols` unknowns: every direction whose
  * singular value is below `tolerance`. Uses the eigenvectors of J^T J, so a slightly
@@ -246,6 +583,9 @@ export interface NullSpaceResult {
  */
 export function nullSpace(rows: SparseRow[], nCols: number, tolerance: number): NullSpaceResult {
   if (nCols === 0) return { basis: [], singularValues: [] };
+  if (nCols > SPARSE_NULL_SPACE_THRESHOLD) {
+    return sparseNullSpace(rows, nCols, tolerance);
+  }
   const gram = new Float64Array(nCols * nCols);
   for (const row of rows) {
     for (let i = 0; i < row.cols.length; i++) {
@@ -254,7 +594,7 @@ export function nullSpace(rows: SparseRow[], nCols: number, tolerance: number): 
       }
     }
   }
-  // Jacobi for tiny systems (the pairwise rigidity tests), QL for everything else
+  // Jacobi for tiny systems (the pairwise rigidity tests), QL for medium systems
   const { values, vectors } = nCols <= 12 ? symmetricEigen(gram, nCols) : symmetricEigenQL(gram, nCols);
   const singularValues = Array.from(values, (lambda) => Math.sqrt(Math.max(lambda, 0)));
   return {

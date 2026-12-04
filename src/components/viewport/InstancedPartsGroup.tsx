@@ -6,11 +6,11 @@ import { getPartDefinition } from '../../parts/library';
 import { usePartGeometry, usePartPrintedGeometry } from '../../geometry/usePartGeometry';
 import { getCleanEdgesGeometry } from '../../geometry/cleanEdgesGeometry';
 import { useStudioStore } from '../../store/useStudioStore';
-import { pickModeForPart } from '../../simulation/kinematicSolver';
 import {
   getLivePreviewPose,
   registerLiveBatchSlots,
 } from '../../simulation/livePreviewBridge';
+import { beginPreviewPartDrag } from './previewDrag';
 
 interface InstancedBatchProps {
   partId: string;
@@ -256,173 +256,14 @@ const InstancedBatch: React.FC<InstancedBatchProps> = React.memo(
     if (editorMode !== 'preview' || e.button !== 0 || e.instanceId === undefined) return;
     const inst = instances[e.instanceId];
     if (!inst) return;
-
-    const state = useStudioStore.getState();
-    const selectors = state.previewSession?.analysis.gearboxSelectors ?? [];
-    const matchedSel = selectors.find(
-      (sel) => sel.ringPartId === inst.id || Boolean(sel.catchCluster?.partIds.includes(inst.id))
-    );
-    if (matchedSel?.catchCluster?.modeId) {
-      const catchModeId = matchedSel.catchCluster.modeId;
-      const stepRad =
-        matchedSel.catchCluster.angleForPosShift / (matchedSel.catchCluster.modeAxisSign ?? 1);
-      const activePointerId = e.nativeEvent.pointerId;
-      e.stopPropagation();
-      const startX = e.nativeEvent.clientX;
-      const startY = e.nativeEvent.clientY;
-      const startValue = state.previewModeValues[catchModeId] ?? 0;
-      const livePos = getLivePreviewPose(inst.id)?.position ?? inst.position;
-      const p0 = new THREE.Vector3(...livePos).project(camera);
-      const p1 = new THREE.Vector3(
-        livePos[0] + matchedSel.slideAxis[0],
-        livePos[1] + matchedSel.slideAxis[1],
-        livePos[2] + matchedSel.slideAxis[2]
-      ).project(camera);
-      const ax = ((p1.x - p0.x) * size.width) / 2;
-      const ay = (-(p1.y - p0.y) * size.height) / 2;
-      const axisLen = Math.hypot(ax, ay);
-      const ux = axisLen > 4 ? ax / axisLen : 1;
-      const uy = axisLen > 4 ? ay / axisLen : 0;
-
-      onKinematicDragStart?.(matchedSel.label);
-      useStudioStore.getState().setPreviewHeldMode(catchModeId);
-
-      let finished = false;
-      let rafId = 0;
-      let pendingDx = 0;
-      let pendingDy = 0;
-      const flushMove = () => {
-        rafId = 0;
-        const along = pendingDx * ux + pendingDy * uy;
-        useStudioStore
-          .getState()
-          .setPreviewModeValue(catchModeId, startValue + along * 0.015 * stepRad);
-      };
-      const onMove = (ev: PointerEvent) => {
-        if (ev.pointerId !== activePointerId) return;
-        pendingDx = ev.clientX - startX;
-        pendingDy = ev.clientY - startY;
-        if (!rafId) rafId = window.requestAnimationFrame(flushMove);
-      };
-      const finishDrag = () => {
-        if (finished) return;
-        finished = true;
-        if (rafId) {
-          window.cancelAnimationFrame(rafId);
-          flushMove();
-        }
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-        window.removeEventListener('pointerdown', onSecondTouch);
-        useStudioStore.getState().commitGearboxSelectorFromMode(catchModeId);
-        useStudioStore.getState().setPreviewHeldMode(null);
-        onKinematicDragEnd?.();
-      };
-      const onUp = (ev: PointerEvent) => {
-        if (ev.pointerId !== activePointerId) return;
-        finishDrag();
-      };
-      const onSecondTouch = (ev: PointerEvent) => {
-        if (ev.pointerType === 'touch' && ev.pointerId !== activePointerId) {
-          finishDrag();
-        }
-      };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
-      window.addEventListener('pointerdown', onSecondTouch);
-      return;
-    }
-
-    const assembly = state.previewSession?.analysis.assemblyByPartId.get(inst.id);
-    // Of the motions that move the grabbed part, drive the most local one
-    const picked = assembly ? pickModeForPart(assembly, inst.id) : null;
-    const isSlidingPart = state.previewSession?.gearboxBaseX[inst.id] !== undefined;
-    if (!picked && !isSlidingPart) return;
-
-    const activePointerId = e.nativeEvent.pointerId;
-    e.stopPropagation();
-    const startX = e.nativeEvent.clientX;
-    const startY = e.nativeEvent.clientY;
-    const startValue = picked ? (state.previewModeValues[picked.mode.id] ?? 0) : 0;
-    const startSlideX = state.gearboxSlideX;
-
-    // Project the +X shaft axis onto screen space so drag along the axis slides and perpendicular rotates
-    const livePos = getLivePreviewPose(inst.id)?.position ?? inst.position;
-    const p0 = new THREE.Vector3(...livePos).project(camera);
-    const p1 = new THREE.Vector3(livePos[0] + 1, livePos[1], livePos[2]).project(camera);
-    const ax = ((p1.x - p0.x) * size.width) / 2;
-    const ay = (-(p1.y - p0.y) * size.height) / 2;
-    const axisLen = Math.hypot(ax, ay) || 1;
-    const ux = ax / axisLen;
-    const uy = ay / axisLen;
-
-    let gesture: 'slide' | 'rotate' | null = isSlidingPart ? null : 'rotate';
-    onKinematicDragStart?.(isSlidingPart ? 'Ax culisant (glisare / rotire)' : picked!.mode.name);
-    // While held, a rubber band on this motion does not pull it back
-    useStudioStore.getState().setPreviewHeldMode(picked?.mode.id ?? null);
-
-    let finished = false;
-    let rafId = 0;
-    let pendingDx = 0;
-    let pendingDy = 0;
-    const flushMove = () => {
-      rafId = 0;
-      const dx = pendingDx;
-      const dy = pendingDy;
-      if (!gesture && Math.hypot(dx, dy) > 4) {
-        const along0 = Math.abs(dx * ux + dy * uy);
-        const perp0 = Math.abs(dx * -uy + dy * ux);
-        gesture = !picked || along0 >= perp0 ? 'slide' : 'rotate';
-      }
-      if (gesture === 'slide') {
-        const along = dx * ux + dy * uy;
-        useStudioStore.getState().setGearboxSlideX(startSlideX + along * 0.012);
-      } else if (gesture === 'rotate' && picked) {
-        const perp = isSlidingPart ? dx * -uy + dy * ux : dx;
-        useStudioStore
-          .getState()
-          .setPreviewModeValue(picked.mode.id, startValue + (perp * 0.015) / picked.ratio);
-      }
-    };
-    const onMove = (ev: PointerEvent) => {
-      if (ev.pointerId !== activePointerId) return;
-      pendingDx = ev.clientX - startX;
-      pendingDy = ev.clientY - startY;
-      if (!rafId) {
-        rafId = window.requestAnimationFrame(flushMove);
-      }
-    };
-    const finishDrag = () => {
-      if (finished) return;
-      finished = true;
-      if (rafId) {
-        window.cancelAnimationFrame(rafId);
-        flushMove();
-      }
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      window.removeEventListener('pointerdown', onSecondTouch);
-      // A changeover drum engages the gears its grooves have pushed the rings onto
-      if (picked) useStudioStore.getState().commitGearboxSelectorFromMode(picked.mode.id);
-      useStudioStore.getState().setPreviewHeldMode(null);
-      onKinematicDragEnd?.();
-    };
-    const onUp = (ev: PointerEvent) => {
-      if (ev.pointerId !== activePointerId) return;
-      finishDrag();
-    };
-    const onSecondTouch = (ev: PointerEvent) => {
-      if (ev.pointerType === 'touch' && ev.pointerId !== activePointerId) {
-        finishDrag();
-      }
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    window.addEventListener('pointerdown', onSecondTouch);
+    beginPreviewPartDrag({
+      inst,
+      e,
+      camera,
+      size,
+      onKinematicDragStart,
+      onKinematicDragEnd,
+    });
   };
 
   return (

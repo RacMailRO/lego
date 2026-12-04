@@ -545,7 +545,18 @@ export const Viewport3D: React.FC = () => {
         </group>
         <group>
           {interactiveParts.map((part) => (
-            <PartMesh key={part.id} instance={part} />
+            <PartMesh
+              key={part.id}
+              instance={part}
+              onKinematicDragStart={(label) => {
+                if (orbitRef.current) orbitRef.current.enabled = false;
+                setActiveMechanismLabel(label);
+              }}
+              onKinematicDragEnd={() => {
+                if (orbitRef.current) orbitRef.current.enabled = true;
+                setActiveMechanismLabel(null);
+              }}
+            />
           ))}
         </group>
 

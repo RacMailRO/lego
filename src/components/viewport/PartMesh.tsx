@@ -1,11 +1,12 @@
 import React, { useMemo } from 'react';
 import * as THREE from 'three';
-import type { ThreeEvent } from '@react-three/fiber';
+import { useThree, type ThreeEvent } from '@react-three/fiber';
 import type { PartInstance } from '../../core/types';
 import { getPartDefinition } from '../../parts/library';
 import { usePartGeometry, usePartPrintedGeometry } from '../../geometry/usePartGeometry';
 import { getCleanEdgesGeometry } from '../../geometry/cleanEdgesGeometry';
 import { useStudioStore } from '../../store/useStudioStore';
+import { beginPreviewPartDrag } from './previewDrag';
 
 // Edge outlines are drawn inside the part's mesh, so their hits would bubble to its pointer
 // handlers; three.js lines hit within 1 unit (= 1 stud), which made a selected part grab
@@ -14,10 +15,14 @@ const noRaycast = () => null;
 
 interface PartMeshProps {
   instance: PartInstance;
+  onKinematicDragStart?: (label: string) => void;
+  onKinematicDragEnd?: () => void;
 }
 
-export const PartMesh: React.FC<PartMeshProps> = React.memo(({ instance }) => {
+export const PartMesh: React.FC<PartMeshProps> = React.memo(
+  ({ instance, onKinematicDragStart, onKinematicDragEnd }) => {
   const def = getPartDefinition(instance.partId);
+  const editorMode = useStudioStore((s) => s.editorMode);
   const selectedIds = useStudioStore((s) => s.selectedIds);
   const hoveredId = useStudioStore((s) => s.hoveredId);
   const activeTool = useStudioStore((s) => s.activeTool);
@@ -26,6 +31,7 @@ export const PartMesh: React.FC<PartMeshProps> = React.memo(({ instance }) => {
   const selectPart = useStudioStore((s) => s.selectPart);
   const setHoveredId = useStudioStore((s) => s.setHoveredId);
   const addMeasurePoint = useStudioStore((s) => s.addMeasurePoint);
+  const { camera, size } = useThree();
 
   const isSelected = selectedIds.includes(instance.id);
   const isHovered = hoveredId === instance.id;
@@ -72,6 +78,18 @@ export const PartMesh: React.FC<PartMeshProps> = React.memo(({ instance }) => {
     if (hoveredId === instance.id) setHoveredId(null);
   };
 
+  const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
+    if (editorMode !== 'preview' || e.button !== 0) return;
+    beginPreviewPartDrag({
+      inst: instance,
+      e,
+      camera,
+      size,
+      onKinematicDragStart,
+      onKinematicDragEnd,
+    });
+  };
+
   return (
     <group position={instance.position} quaternion={instance.quaternion} scale={instance.scale}>
       <mesh
@@ -81,6 +99,7 @@ export const PartMesh: React.FC<PartMeshProps> = React.memo(({ instance }) => {
         onClick={handleClick}
         onPointerOver={handlePointerOver}
         onPointerOut={handlePointerOut}
+        onPointerDown={handlePointerDown}
       >
         <meshStandardMaterial
           color={renderStyle === 'clay' ? '#d4d8e0' : instance.color}
@@ -123,6 +142,7 @@ export const PartMesh: React.FC<PartMeshProps> = React.memo(({ instance }) => {
           onClick={handleClick}
           onPointerOver={handlePointerOver}
           onPointerOut={handlePointerOut}
+          onPointerDown={handlePointerDown}
         >
           <meshStandardMaterial
             vertexColors

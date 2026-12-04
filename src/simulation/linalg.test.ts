@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { nullSpace, reducedRowEchelon, symmetricEigen, symmetricEigenQL } from './linalg';
+import {
+  nullSpace,
+  reducedRowEchelon,
+  sparseNullSpace,
+  symmetricEigen,
+  symmetricEigenQL,
+  type SparseRow,
+} from './linalg';
 
 /** Deterministic pseudo-random numbers in [-1, 1). */
 function makeRandom(seed: number) {
@@ -91,6 +98,68 @@ describe('nullSpace', () => {
     ];
     expect(nullSpace(rows, 2, 0.01).basis).toHaveLength(1);
     expect(nullSpace(rows, 2, 1e-5).basis).toHaveLength(0);
+  });
+
+  it('sparseNullSpace matches exact nullity across multiplicity-5, near-redundant, and rigid large systems', () => {
+    // 240-col block-tridiagonal constraint graph with 5 exact null directions + 1 near-redundant direction (sv ~ 0.004)
+    const nCols = 240;
+    const rows: SparseRow[] = [];
+    // Lock blocks except 5 free hinges (at cols 30, 75, 120, 165, 210) and 1 soft hinge (col 190)
+    const exactFree = new Set([30, 75, 120, 165, 210]);
+    const softCol = 190;
+    for (let c = 0; c < nCols; c++) {
+      if (exactFree.has(c)) continue;
+      if (c === softCol) {
+        rows.push({ cols: [c], vals: [0.004] });
+        continue;
+      }
+      if (c + 1 < nCols && !exactFree.has(c + 1) && c + 1 !== softCol) {
+        rows.push({ cols: [c, c + 1], vals: [1.5, -0.7] });
+      }
+      rows.push({ cols: [c], vals: [1.0] });
+    }
+
+    // Compare sparseNullSpace directly at tol = 0.01 (5 exact + 1 soft = 6 null) vs tol = 0.001 (5 exact)
+    const resTol01 = sparseNullSpace(rows, nCols, 0.01);
+    expect(resTol01.basis).toHaveLength(6);
+    for (const v of resTol01.basis) {
+      let normSq = 0;
+      for (let i = 0; i < v.length; i++) normSq += v[i] * v[i];
+      expect(Math.sqrt(normSq)).toBeCloseTo(1, 6);
+    }
+
+    const resTol001 = sparseNullSpace(rows, nCols, 0.001);
+    expect(resTol001.basis).toHaveLength(5);
+
+    // Determinism check: identical call returns bitwise-identical basis
+    const repeat = sparseNullSpace(rows, nCols, 0.01);
+    expect(repeat.basis.length).toBe(resTol01.basis.length);
+    for (let i = 0; i < repeat.basis.length; i++) {
+      expect(Array.from(repeat.basis[i])).toEqual(Array.from(resTol01.basis[i]));
+    }
+
+    // Rigid system (k = 0)
+    const rigidRows: SparseRow[] = Array.from({ length: nCols }, (_, i) => ({
+      cols: i + 1 < nCols ? [i, i + 1] : [i],
+      vals: i + 1 < nCols ? [1, 0.25] : [1],
+    }));
+    expect(nullSpace(rigidRows, nCols, 0.01).basis).toHaveLength(0);
+
+    // Benchmark-sized 600-unknown chain finishes well under 150ms
+    const n600 = 600;
+    const rows600: SparseRow[] = [];
+    for (let c = 0; c < n600; c++) {
+      if (c === 100 || c === 350 || c === 500) continue;
+      rows600.push({
+        cols: c + 1 < n600 ? [c, c + 1] : [c],
+        vals: c + 1 < n600 ? [1.2, -0.4] : [1.0],
+      });
+    }
+    const t0 = performance.now();
+    const res600 = nullSpace(rows600, n600, 0.01);
+    const dt = performance.now() - t0;
+    expect(res600.basis).toHaveLength(3);
+    expect(dt).toBeLessThan(150);
   });
 });
 

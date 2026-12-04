@@ -16,7 +16,7 @@ import type {
 } from './mobility';
 
 const WORM_ADVANCE_PER_RADIAN = 0.0625;
-const MAX_NONLINEAR_BODIES = 96;
+const MAX_NONLINEAR_BODIES = 256;
 const MAX_SUBSTEP_ROT = (10 * Math.PI) / 180;
 const MAX_SUBSTEP_SCREW_ROT = (30 * Math.PI) / 180;
 const MAX_SUBSTEP_SLIDE = 0.35;
@@ -437,6 +437,7 @@ export function solveKinematicComponent(
   if (!ctx || !ctx.hasCycle) return null;
 
   const { activeDrivers, trackedDrivers, activeBodyIds, activeBodySet, excludedBodySet } = ctx;
+  const nActiveDrivers = activeDrivers.length;
   const nActive = activeBodyIds.length;
   const nCols = nActive * 6;
   const slotOfBody = new Int32Array(component.bodies.length).fill(-1);
@@ -558,14 +559,19 @@ export function solveKinematicComponent(
     }
   };
 
-  const accumulatePairRow = (slotA: number, slotB: number, rhsVal: number): void => {
+  const accumulatePairRow = (
+    slotA: number,
+    slotB: number,
+    rhsVal: number,
+    weight = 1
+  ): void => {
     let cnt = 0;
     if (slotA >= 0) {
       const base = slotA * 6;
       for (let k = 0; k < 6; k++) {
         if (wA[k] !== 0) {
           denseRowCols[cnt] = base + k;
-          denseRowVals[cnt] = wA[k];
+          denseRowVals[cnt] = wA[k] * weight;
           cnt++;
         }
       }
@@ -575,15 +581,16 @@ export function solveKinematicComponent(
       for (let k = 0; k < 6; k++) {
         if (wB[k] !== 0) {
           denseRowCols[cnt] = base + k;
-          denseRowVals[cnt] = -wB[k];
+          denseRowVals[cnt] = -wB[k] * weight;
           cnt++;
         }
       }
     }
+    const weightedRhs = rhsVal * weight;
     for (let i = 0; i < cnt; i++) {
       const ci = denseRowCols[i];
       const vi = denseRowVals[i];
-      atb[ci] += vi * rhsVal;
+      atb[ci] += vi * weightedRhs;
       const rowOff = ci * nCols;
       for (let j = 0; j < cnt; j++) {
         ata[rowOff + denseRowCols[j]] += vi * denseRowVals[j];
@@ -814,6 +821,9 @@ export function solveKinematicComponent(
       for (let di = 0; di < driverMeta.length; di++) {
         const dm = driverMeta[di];
         const delta = driverDeltas ? (driverDeltas[di] ?? 0) : 0;
+        // Tiered holds: actively driven DOFs keep full stiffness (1.0), held sibling
+        // drivers keep soft regularization (0.25) so cross-DOF loops stay unlocked.
+        const rowWeight = di < nActiveDrivers ? 1 : 0.25;
         const jd = dm.spec.jointDriver;
         if (jd) {
           const sA = slotOfBody[jd.bodyA];
@@ -828,7 +838,7 @@ export function solveKinematicComponent(
           if (jd.kind === 'rotate') {
             setAngRow(wA, ax, ay, az);
             setAngRow(wB, ax, ay, az);
-            accumulatePairRow(sA, sB, delta);
+            accumulatePairRow(sA, sB, delta, rowWeight);
           } else {
             readPose(state, jd.bodyA, 0);
             readPose(state, jd.bodyB, 7);
@@ -844,7 +854,7 @@ export function solveKinematicComponent(
             );
             setPointRow(wA, vecScratch[14], vecScratch[15], vecScratch[16], ax, ay, az);
             setPointRow(wB, vecScratch[17], vecScratch[18], vecScratch[19], ax, ay, az);
-            accumulatePairRow(sA, sB, delta);
+            accumulatePairRow(sA, sB, delta, rowWeight);
           }
         } else if (dm.spec.fallbackTwist) {
           const ft = dm.spec.fallbackTwist;
@@ -857,15 +867,16 @@ export function solveKinematicComponent(
               const v = ft[srcBase + k];
               if (v !== 0) {
                 denseRowCols[cnt] = dstBase + k;
-                denseRowVals[cnt] = v;
+                denseRowVals[cnt] = v * rowWeight;
                 cnt++;
               }
             }
           }
+          const weightedDelta = delta * rowWeight;
           for (let i = 0; i < cnt; i++) {
             const ci = denseRowCols[i];
             const vi = denseRowVals[i];
-            atb[ci] += vi * delta;
+            atb[ci] += vi * weightedDelta;
             const rowOff = ci * nCols;
             for (let j = 0; j < cnt; j++) {
               ata[rowOff + denseRowCols[j]] += vi * denseRowVals[j];
@@ -930,7 +941,6 @@ export function solveKinematicComponent(
     return { maxStep, maxLinearStep };
   };
 
-  const nActiveDrivers = activeDrivers.length;
   const targetU = activeDrivers.map((d) => values[`mode-${d.mechanismId}`] ?? 0);
   const deltaBuf = new Array<number>(trackedDrivers.length).fill(0);
 
