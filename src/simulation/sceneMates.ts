@@ -133,24 +133,24 @@ export interface SceneMateResult {
   partsWithoutConnectors: string[];
 }
 
-const matesCache = new WeakMap<PartInstance[], { mateParts: MatePart[]; mates: Mate[]; warnings: MateWarning[] }>();
+type CachedSceneMates = { mateParts: MatePart[]; mates: Mate[]; warnings: MateWarning[] };
+const matesCache = new WeakMap<PartInstance[], CachedSceneMates>();
+const looseMatesCache = new WeakMap<PartInstance[], CachedSceneMates>();
 
 /**
  * Cached mate detection keyed on the immutable `parts` array reference so
  * import (`detectSceneConnections`), Preview (`analyzeSceneMobility`), and
  * ProblemsPanel share one pass without re-running `detectMates`.
  */
-export function detectSceneMatesCached(parts: PartInstance[]): {
-  mateParts: MatePart[];
-  mates: Mate[];
-  warnings: MateWarning[];
-} {
-  let cached = matesCache.get(parts);
+export function detectSceneMatesCached(parts: PartInstance[], looseFits = false): CachedSceneMates {
+  const cache = looseFits ? looseMatesCache : matesCache;
+  let cached = cache.get(parts);
   if (!cached) {
-    const mateParts = parts.map(toMatePart);
-    const { mates, warnings } = detectMates(mateParts);
+    const base = looseFits ? matesCache.get(parts) : undefined;
+    const mateParts = base?.mateParts ?? parts.map(toMatePart);
+    const { mates, warnings } = detectMates(mateParts, looseFits ? { looseFits: true } : undefined);
     cached = { mateParts, mates, warnings };
-    matesCache.set(parts, cached);
+    cache.set(parts, cached);
   }
   return cached;
 }

@@ -122,7 +122,169 @@ export function frictionPinLinks(mates: Mate[]): Array<[string, string]> {
   return links;
 }
 
-/** Parts that engage nothing are attached iteratively to already-linked neighbours (by centre or touching LDraw bounds). */
+/** Deterministic spatial key for breaking ties independently of input array order or UUIDs. */
+function comparePartSpatial(a: PartInstance, b: PartInstance): number {
+  return (
+    a.position[0] - b.position[0] ||
+    a.position[1] - b.position[1] ||
+    a.position[2] - b.position[2] ||
+    a.partId.localeCompare(b.partId)
+  );
+}
+
+/** Identifies dedicated non-root submodels (< 40% of parts) so rideAlong prefers same-subassembly hosts. */
+function buildSpecificSubmodels(parts: PartInstance[]): Set<string> {
+  const counts = new Map<string, number>();
+  for (const p of parts) {
+    if (!p.submodel) continue;
+    counts.set(p.submodel, (counts.get(p.submodel) ?? 0) + 1);
+  }
+  const limit = parts.length * 0.4;
+  const specific = new Set<string>();
+  for (const [sub, count] of counts) {
+    if (count > 1 && count < limit) specific.add(sub);
+  }
+  return specific;
+}
+
+/**
+ * Unmated parts (caps, bushes, 1x1 plates/tiles) seated coaxially right on the protruding tip
+ * of a linked axle or pin attach rigidly to that axle/pin host (preferring same submodel).
+ */
+export function axleTipLinks(
+  parts: PartInstance[],
+  matePartById: Map<string, MatePart>,
+  mates: Mate[],
+  excludeIds?: ReadonlySet<string>,
+  seedLinkedIds?: ReadonlySet<string>
+): Array<[string, string]> {
+  const linked = new Set<string>(seedLinkedIds);
+  for (const m of mates) {
+    linked.add(m.partAId);
+    linked.add(m.partBId);
+  }
+  const unlinked = parts.filter((p) => !linked.has(p.id) && !excludeIds?.has(p.id));
+  if (unlinked.length === 0) return [];
+
+  const specificSubmodels = buildSpecificSubmodels(parts);
+  const q = new THREE.Quaternion();
+  const basePos = new THREE.Vector3();
+
+  interface TipEntry {
+    part: PartInstance;
+    pos: THREE.Vector3;
+    axis: THREE.Vector3;
+  }
+  const CELL = 1.0;
+  const tipGrid = new Map<string, TipEntry[]>();
+  const addTip = (part: PartInstance, pos: THREE.Vector3, axis: THREE.Vector3) => {
+    const key = `${Math.floor(pos.x / CELL)},${Math.floor(pos.y / CELL)},${Math.floor(pos.z / CELL)}`;
+    const bucket = tipGrid.get(key);
+    const entry: TipEntry = { part, pos, axis };
+    if (bucket) bucket.push(entry);
+    else tipGrid.set(key, [entry]);
+  };
+
+  for (const host of parts) {
+    if (!linked.has(host.id) || excludeIds?.has(host.id)) continue;
+    const conns = matePartById.get(host.id)?.connectors;
+    if (!conns) continue;
+    q.set(...host.quaternion);
+    basePos.set(...host.position);
+    for (const c of conns) {
+      if ((c.kind !== 'axle_shaft' && c.kind !== 'pin_male') || c.length <= 0) continue;
+      const o = new THREE.Vector3(...c.origin).applyQuaternion(q).add(basePos);
+      const ax = new THREE.Vector3(...c.axis).applyQuaternion(q).normalize();
+      const half = c.length * 0.5;
+      if (!c.stops?.pos) addTip(host, o.clone().addScaledVector(ax, half), ax.clone());
+      if (!c.stops?.neg) addTip(host, o.clone().addScaledVector(ax, -half), ax.clone().negate());
+    }
+  }
+  if (tipGrid.size === 0) return [];
+
+  const links: Array<[string, string]> = [];
+  const tmpPt = new THREE.Vector3();
+  const delta = new THREE.Vector3();
+
+  for (const p of unlinked) {
+    const conns = matePartById.get(p.id)?.connectors ?? [];
+    if (conns.some((c) => c.kind === 'gear')) continue;
+
+    q.set(...p.quaternion);
+    basePos.set(...p.position);
+    const anchors: Array<{ pt: THREE.Vector3; ax: THREE.Vector3 | null }> = [];
+    for (const c of conns) {
+      if (c.kind === 'axle_bore' || c.kind === 'pin_hole' || c.kind === 'anti_stud') {
+        anchors.push({
+          pt: new THREE.Vector3(...c.origin).applyQuaternion(q).add(basePos),
+          ax: new THREE.Vector3(...c.axis).applyQuaternion(q).normalize(),
+        });
+      }
+    }
+    if (anchors.length === 0) {
+      const dims = sortedDimensions(p);
+      if (dims[0] <= 1.55) {
+        anchors.push({ pt: basePos.clone(), ax: null });
+      }
+    }
+    if (anchors.length === 0) continue;
+
+    let bestTip: TipEntry | null = null;
+    let bestTier = 2;
+    let bestErr = Infinity;
+
+    for (const anc of anchors) {
+      const cx = Math.floor(anc.pt.x / CELL);
+      const cy = Math.floor(anc.pt.y / CELL);
+      const cz = Math.floor(anc.pt.z / CELL);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            for (const tip of tipGrid.get(`${cx + dx},${cy + dy},${cz + dz}`) ?? []) {
+              if (tip.part.id === p.id) continue;
+              if (!anc.ax && p.submodel && specificSubmodels.has(p.submodel) && tip.part.submodel !== p.submodel) {
+                continue;
+              }
+              if (anc.ax && Math.abs(anc.ax.dot(tip.axis)) < 0.98) continue;
+              delta.copy(anc.pt).sub(tip.pos);
+              const along = delta.dot(tip.axis);
+              if (Math.abs(along) > 0.25) continue;
+              tmpPt.copy(delta).addScaledVector(tip.axis, -along);
+              const radial = tmpPt.length();
+              if (radial > 0.1) continue;
+              const tier =
+                p.submodel &&
+                tip.part.submodel &&
+                p.submodel === tip.part.submodel &&
+                specificSubmodels.has(p.submodel)
+                  ? 0
+                  : 1;
+              const err = radial * 2 + Math.abs(along);
+              if (
+                tier < bestTier ||
+                (tier === bestTier &&
+                  (err < bestErr - 1e-6 ||
+                    (Math.abs(err - bestErr) <= 1e-6 &&
+                      bestTip !== null &&
+                      comparePartSpatial(tip.part, bestTip.part) < 0)))
+              ) {
+                bestTier = tier;
+                bestErr = err;
+                bestTip = tip;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (bestTip) {
+      links.push([bestTip.part.id, p.id]);
+    }
+  }
+  return links;
+}
+
+/** Parts that engage nothing are attached iteratively to already-linked neighbours (by submodel, centre, or touching LDraw bounds). */
 function proximityLinks(
   parts: PartInstance[],
   mates: Mate[],
@@ -135,42 +297,109 @@ function proximityLinks(
     linked.add(m.partAId);
     linked.add(m.partBId);
   }
-  const unlinked = parts.filter((p) => !linked.has(p.id) && !excludeIds?.has(p.id));
+  const unlinked = parts
+    .filter((p) => !linked.has(p.id) && !excludeIds?.has(p.id))
+    .sort(comparePartSpatial);
   if (unlinked.length === 0) return [];
 
+  const specificSubmodels = buildSpecificSubmodels(parts);
   const isConnectorless = (id: string): boolean => {
     const conns = matePartById?.get(id)?.connectors;
     return !conns || !conns.some((c) => c.kind !== 'stud');
   };
+  const hasGear = (id: string): boolean =>
+    Boolean(matePartById?.get(id)?.connectors.some((c) => c.kind === 'gear'));
 
-  // Precompute bounding boxes + bounding radii for parts that already belong to the structural graph
+  // Precompute bounding boxes + bounding radii + volumes for all parts
   const boxInfo = new Map<
     string,
-    { min: THREE.Vector3; max: THREE.Vector3; invQ: THREE.Quaternion; rad: number; geom: THREE.BufferGeometry }
+    {
+      min: THREE.Vector3;
+      max: THREE.Vector3;
+      invQ: THREE.Quaternion;
+      rad: number;
+      vol: number;
+      geom: THREE.BufferGeometry;
+    }
   >();
+  const CELL = 2.0;
+  const partGrid = new Map<string, PartInstance[]>();
+  const qTmp = new THREE.Quaternion();
+  const cornerTmp = new THREE.Vector3();
+
   for (const q of parts) {
     const def = getPartDefinition(q.partId);
     const g =
       def?.geometrySpec.kind === 'ldraw' ? getCachedLDrawGeometry(def.geometrySpec.ldrawId) : null;
-    if (!g) continue;
-    if (!g.boundingBox) g.computeBoundingBox();
-    const bb = g.boundingBox;
-    if (!bb) continue;
-    const min = q.scale
-      ? new THREE.Vector3(bb.min.x * q.scale[0], bb.min.y * q.scale[1], bb.min.z * q.scale[2])
-      : bb.min;
-    const max = q.scale
-      ? new THREE.Vector3(bb.max.x * q.scale[0], bb.max.y * q.scale[1], bb.max.z * q.scale[2])
-      : bb.max;
-    const rad = Math.max(min.length(), max.length());
-    boxInfo.set(q.id, {
-      min,
-      max,
-      invQ: new THREE.Quaternion(...q.quaternion).invert(),
-      rad,
-      geom: g,
-    });
+    const worldBox = new THREE.Box3(
+      new THREE.Vector3(
+        q.position[0] - PROXIMITY_LINK_DISTANCE - 0.05,
+        q.position[1] - PROXIMITY_LINK_DISTANCE - 0.05,
+        q.position[2] - PROXIMITY_LINK_DISTANCE - 0.05
+      ),
+      new THREE.Vector3(
+        q.position[0] + PROXIMITY_LINK_DISTANCE + 0.05,
+        q.position[1] + PROXIMITY_LINK_DISTANCE + 0.05,
+        q.position[2] + PROXIMITY_LINK_DISTANCE + 0.05
+      )
+    );
+    if (g) {
+      if (!g.boundingBox) g.computeBoundingBox();
+      const bb = g.boundingBox;
+      if (bb) {
+        const min = q.scale
+          ? new THREE.Vector3(bb.min.x * q.scale[0], bb.min.y * q.scale[1], bb.min.z * q.scale[2])
+          : bb.min;
+        const max = q.scale
+          ? new THREE.Vector3(bb.max.x * q.scale[0], bb.max.y * q.scale[1], bb.max.z * q.scale[2])
+          : bb.max;
+        const rad = Math.max(min.length(), max.length());
+        const vol = Math.max(
+          0.01,
+          (max.x - min.x) * (max.y - min.y) * (max.z - min.z)
+        );
+        qTmp.set(...q.quaternion);
+        boxInfo.set(q.id, {
+          min,
+          max,
+          invQ: qTmp.clone().invert(),
+          rad,
+          vol,
+          geom: g,
+        });
+        const posVec = new THREE.Vector3(...q.position);
+        for (let ci = 0; ci < 8; ci++) {
+          cornerTmp
+            .set(ci & 1 ? max.x : min.x, ci & 2 ? max.y : min.y, ci & 4 ? max.z : min.z)
+            .applyQuaternion(qTmp)
+            .add(posVec);
+          worldBox.expandByPoint(
+            cornerTmp.set(cornerTmp.x - 0.3, cornerTmp.y - 0.3, cornerTmp.z - 0.3)
+          );
+          worldBox.expandByPoint(
+            cornerTmp.set(cornerTmp.x + 0.6, cornerTmp.y + 0.6, cornerTmp.z + 0.6)
+          );
+        }
+      }
+    }
+    const x0 = Math.floor(worldBox.min.x / CELL);
+    const x1 = Math.floor(worldBox.max.x / CELL);
+    const y0 = Math.floor(worldBox.min.y / CELL);
+    const y1 = Math.floor(worldBox.max.y / CELL);
+    const z0 = Math.floor(worldBox.min.z / CELL);
+    const z1 = Math.floor(worldBox.max.z / CELL);
+    for (let ix = x0; ix <= x1; ix++) {
+      for (let iy = y0; iy <= y1; iy++) {
+        for (let iz = z0; iz <= z1; iz++) {
+          const key = `${ix},${iy},${iz}`;
+          const bucket = partGrid.get(key);
+          if (bucket) bucket.push(q);
+          else partGrid.set(key, [q]);
+        }
+      }
+    }
   }
+
   const tmpLocal = new THREE.Vector3();
   const pointToPartBox = (pt: Vec3, q: PartInstance, centerDist: number): number => {
     const info = boxInfo.get(q.id);
@@ -194,7 +423,8 @@ function proximityLinks(
     const sy = q.scale ? q.scale[1] : 1;
     const sz = q.scale ? q.scale[2] : 1;
     let bestSq = Infinity;
-    for (let i = 0; i < pos.count; i += 3) {
+    const stride = pos.count > 600 ? Math.max(3, Math.floor(pos.count / 240)) : 3;
+    for (let i = 0; i < pos.count; i += stride) {
       const dx = pos.getX(i) * sx - tmpLocal.x;
       const dy = pos.getY(i) * sy - tmpLocal.y;
       const dz = pos.getZ(i) * sz - tmpLocal.z;
@@ -215,19 +445,21 @@ function proximityLinks(
     const clips = matePartById?.get(p.id)?.connectors.filter((c) => c.kind === 'clip') ?? [];
     if (clips.length === 0) continue;
     const q = new THREE.Quaternion(...p.quaternion);
+    const posVec = new THREE.Vector3(...p.position);
     for (const c of clips) {
-      tmpClip.set(...c.origin).applyQuaternion(q).add(new THREE.Vector3(...p.position));
+      tmpClip.set(...c.origin).applyQuaternion(q).add(posVec);
       const pt: Vec3 = [tmpClip.x, tmpClip.y, tmpClip.z];
+      const cellKey = `${Math.floor(pt[0] / CELL)},${Math.floor(pt[1] / CELL)},${Math.floor(pt[2] / CELL)}`;
       let holder: PartInstance | null = null;
       let smallest = Infinity;
-      for (const h of parts) {
+      for (const h of partGrid.get(cellKey) ?? []) {
         if (h === p || excludeIds?.has(h.id)) continue;
         const info = boxInfo.get(h.id);
         if (!info) continue;
         const centerDist = Math.hypot(h.position[0] - pt[0], h.position[1] - pt[1], h.position[2] - pt[2]);
         if (pointToPartBox(pt, h, centerDist) > 0.05) continue;
-        const volume = (info.max.x - info.min.x) * (info.max.y - info.min.y) * (info.max.z - info.min.z);
-        if (volume < smallest) {
+        const volume = info.vol;
+        if (volume < smallest || (Math.abs(volume - smallest) <= 1e-6 && holder && comparePartSpatial(h, holder) < 0)) {
           smallest = volume;
           holder = h;
         }
@@ -246,12 +478,16 @@ function proximityLinks(
     const newlyLinked: PartInstance[] = [];
     for (const p of unlinked) {
       if (attached.has(p.id)) continue;
+      const cellKey = `${Math.floor(p.position[0] / CELL)},${Math.floor(p.position[1] / CELL)},${Math.floor(p.position[2] / CELL)}`;
+      const candidates = partGrid.get(cellKey);
+      if (!candidates || candidates.length === 0) continue;
+
       const conns = matePartById?.get(p.id)?.connectors;
       // Inline flexible axles carry no axle_shaft connectors; an unlinked sleeve with an axle bore
       // (such as 59443 joining flex axles on 42232's hood) rides on every touching __inline flex part.
       if (conns?.some((c) => c.kind === 'axle_bore')) {
         const flexHits: PartInstance[] = [];
-        for (const q of parts) {
+        for (const q of candidates) {
           if (q === p || !linked.has(q.id) || !q.partId.endsWith('__inline') || excludeIds?.has(q.id)) continue;
           const centerDist = Math.hypot(
             q.position[0] - p.position[0],
@@ -270,33 +506,49 @@ function proximityLinks(
           continue;
         }
       }
+
       const useBox = isConnectorless(p.id);
+      const pIsGear = hasGear(p.id);
+      const pHasSpecificSub = Boolean(p.submodel && specificSubmodels.has(p.submodel));
       let best: PartInstance | null = null;
+      let bestTier = 2;
       let bestScore = Infinity;
-      for (const q of parts) {
+
+      for (const q of candidates) {
         if (q === p || !linked.has(q.id)) continue;
         const centerDist = Math.hypot(
           q.position[0] - p.position[0],
           q.position[1] - p.position[1],
           q.position[2] - p.position[2]
         );
+        const sameSpecificSub = pHasSpecificSub && q.submodel === p.submodel;
+        const tier = sameSpecificSub ? 0 : 1;
+        if (tier > bestTier) continue;
+
+        let score = Infinity;
         if (centerDist < PROXIMITY_LINK_DISTANCE) {
-          const score = centerDist;
-          if (score < bestScore) {
-            bestScore = score;
-            best = q;
-          }
-          continue;
-        }
-        if (useBox) {
+          score = centerDist;
+        } else if (!pIsGear) {
           const boxGap = pointToPartBox(p.position, q, centerDist);
-          if (boxGap < 0.25) {
-            const score = 0.75 + boxGap * 0.5 + centerDist * 0.01;
-            if (score < bestScore) {
-              bestScore = score;
-              best = q;
-            }
+          if (useBox && boxGap < 0.25) {
+            score = 0.75 + boxGap * 0.5 + centerDist * 0.01;
+          } else if (
+            boxGap < 0.12 &&
+            (sameSpecificSub || pointToPartVertices(p.position, q) < 0.3)
+          ) {
+            const qVol = boxInfo.get(q.id)?.vol ?? 10;
+            score = 1.0 + boxGap * 0.5 + Math.min(qVol, 100) * 0.001 + centerDist * 0.01;
           }
+        }
+        if (!Number.isFinite(score)) continue;
+        if (
+          tier < bestTier ||
+          score < bestScore - 1e-6 ||
+          (Math.abs(score - bestScore) <= 1e-6 && best !== null && comparePartSpatial(q, best) < 0)
+        ) {
+          bestTier = tier;
+          bestScore = score;
+          best = q;
         }
       }
       if (best) {
@@ -1534,7 +1786,7 @@ export function analyzeSceneMobility(
 ): SceneMobilityReport {
   const t0 = now();
   const partById = new Map(parts.map((p) => [p.id, p]));
-  const { mateParts, mates: rawMates, warnings: mateWarnings } = detectSceneMatesCached(parts);
+  const { mateParts, mates: rawMates, warnings: mateWarnings } = detectSceneMatesCached(parts, true);
   const matePartById = new Map(mateParts.map((mp) => [mp.id, mp]));
   // Only true rotary motors spin their output axle freely; linear actuators & brackets keep axial locks intact.
   const isMotor = (id: string): boolean => {
@@ -1631,16 +1883,24 @@ export function analyzeSceneMobility(
     return turntableGroundIds.has(p.id) || bandIds.has(p.id) ? { ...mp, fixed: true } : mp;
   });
   const sLinks = studLinks(parts, matePartById, mates);
-  const studLinkedIds = new Set<string>();
+  const excludeProxIds = new Set([...chainLoopPartIds, ...bandIds]);
+  const tipSeedIds = new Set<string>();
   for (const [a, b] of sLinks) {
-    studLinkedIds.add(a);
-    studLinkedIds.add(b);
+    tipSeedIds.add(a);
+    tipSeedIds.add(b);
+  }
+  const tipLinks = axleTipLinks(parts, matePartById, mates, excludeProxIds, tipSeedIds);
+  const proxSeedIds = new Set<string>(tipSeedIds);
+  for (const [a, b] of tipLinks) {
+    proxSeedIds.add(a);
+    proxSeedIds.add(b);
   }
   const mobility = analyzeMobility(mobilityParts, mates, {
     ...mobilityOptions,
     rigidLinks: [
       ...(mobilityOptions.rigidLinks ?? []),
-      ...proximityLinks(parts, mates, new Set([...chainLoopPartIds, ...bandIds]), matePartById, studLinkedIds),
+      ...proximityLinks(parts, mates, excludeProxIds, matePartById, proxSeedIds),
+      ...tipLinks,
       ...sLinks,
       ...frictionPinLinks(mates),
       ...differentialCasingLinks(parts, matePartById),

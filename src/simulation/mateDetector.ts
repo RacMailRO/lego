@@ -106,6 +106,11 @@ export const MATE_TOLERANCE = {
   looseFitCos: 0.9397,
   /** Axis-line distance accepted when either connector is a `looseFit` fork. */
   looseFitAxisDistance: 0.3,
+  /** Second-chance tolerances for otherwise unmated parts (~2.2 LDU offset, 5 deg tilt). */
+  secondChanceParallelCos: 0.9962,
+  secondChanceAxisDistance: 0.11,
+  secondChanceMinOverlap: 0.12,
+  secondChanceBallDistance: 0.22,
   /** Gear centre-distance error accepted as meshing. */
   gearDistance: 0.08,
   /** Gear centre-distance error reported as "almost meshing". */
@@ -180,16 +185,29 @@ export interface ConnectorMatch {
   cvAxisB?: V3;
 }
 
+export interface ConnectorToleranceOverride {
+  parallelCos: number;
+  axisDistance: number;
+  minOverlap: number;
+  ballDistance: number;
+}
+
 /**
  * Tests whether a male connector is engaged in a female one. Returns the joint geometry,
  * or null when the kinds are incompatible or the connectors are not coaxial and overlapping.
  */
-export function matchConnectors(male: WorldConnector, female: WorldConnector): ConnectorMatch | null {
+export function matchConnectors(
+  male: WorldConnector,
+  female: WorldConnector,
+  toleranceOverride?: ConnectorToleranceOverride
+): ConnectorMatch | null {
   const joint = jointFor(male.connector.kind, female.connector.kind);
   if (!joint) return null;
 
+  const tol = toleranceOverride ?? MATE_TOLERANCE;
+
   if (joint === 'spherical') {
-    if (len(sub(male.o, female.o)) > MATE_TOLERANCE.ballDistance) return null;
+    if (len(sub(male.o, female.o)) > tol.ballDistance) return null;
     const isCv = Boolean(male.connector.cv && female.connector.cv);
     return {
       joint,
@@ -201,11 +219,11 @@ export function matchConnectors(male: WorldConnector, female: WorldConnector): C
   }
 
   const loose = Boolean(male.connector.looseFit || female.connector.looseFit);
-  const minCos = loose ? MATE_TOLERANCE.looseFitCos : MATE_TOLERANCE.parallelCos;
+  const minCos = loose ? MATE_TOLERANCE.looseFitCos : tol.parallelCos;
   if (Math.abs(dot(male.a, female.a)) < minCos) return null;
   const w = sub(male.o, female.o);
   const t = dot(w, female.a);
-  const maxAxisDistance = loose ? MATE_TOLERANCE.looseFitAxisDistance : MATE_TOLERANCE.axisDistance;
+  const maxAxisDistance = loose ? MATE_TOLERANCE.looseFitAxisDistance : tol.axisDistance;
   const axisDistance = len(sub(w, scl(female.a, t)));
   if (axisDistance > maxAxisDistance) return null;
 
@@ -214,7 +232,7 @@ export function matchConnectors(male: WorldConnector, female: WorldConnector): C
   const lo = Math.max(t - halfM, -halfF);
   const hi = Math.min(t + halfM, halfF);
   const overlap = hi - lo;
-  if (overlap < MATE_TOLERANCE.minOverlap) return null;
+  if (overlap < tol.minOverlap) return null;
 
   // A fork that only roughly holds its cross: an exact revolute would over-constrain the
   // shaft / cross / shaft loop and lock it. Keep the cross on the fork's shaft axis and pass
@@ -435,8 +453,13 @@ function samplePoints(c: WorldConnector): V3[] {
 
 /**
  * Finds every mate in the scene. Connectors of the same part never mate with each other.
+ * When `options.looseFits` is true, runs a second-chance pass for otherwise unmated parts
+ * within ~2.2 LDU / 5 deg (ideal for hand-authored OMR models during mobility simulation).
  */
-export function detectMates(parts: MatePart[]): MateDetectionResult {
+export function detectMates(
+  parts: MatePart[],
+  options: { looseFits?: boolean } = {}
+): MateDetectionResult {
   const males: WorldConnector[] = [];
   const females: WorldConnector[] = [];
   const gears: WorldConnector[] = [];
@@ -468,8 +491,25 @@ export function detectMates(parts: MatePart[]): MateDetectionResult {
 
   const mates: Mate[] = [];
   const warnings: MateWarning[] = [];
+  const strictMateCountByPart = new Map<string, number>();
+  const matchedConns = new Set<string>();
+  const matedPartPairs = new Set<string>();
+  const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  const connKey = (wc: WorldConnector) => `${wc.partId}/${wc.connector.id}`;
+  const isPinOnlyPart = new Set<string>();
+  for (const part of parts) {
+    if (
+      part.connectors.length > 0 &&
+      part.connectors.every((c) => c.kind === 'pin_male' || c.kind === 'axle_shaft')
+    ) {
+      isPinOnlyPart.add(part.id);
+    }
+  }
 
-  for (const male of males) {
+  const candidatesByMale: number[][] = [];
+
+  for (let mi = 0; mi < males.length; mi++) {
+    const male = males[mi];
     const candidates = new Set<number>();
     for (const p of samplePoints(male)) {
       const cx = Math.floor(p[0]);
@@ -484,11 +524,18 @@ export function detectMates(parts: MatePart[]): MateDetectionResult {
         }
       }
     }
-    for (const index of Array.from(candidates).sort((x, y) => x - y)) {
+    const sortedCandidates = Array.from(candidates).sort((x, y) => x - y);
+    candidatesByMale.push(sortedCandidates);
+    for (const index of sortedCandidates) {
       const female = females[index];
       if (female.partId === male.partId) continue;
       const match = matchConnectors(male, female);
       if (!match) continue;
+      matchedConns.add(connKey(male));
+      matchedConns.add(connKey(female));
+      matedPartPairs.add(pairKey(male.partId, female.partId));
+      strictMateCountByPart.set(male.partId, (strictMateCountByPart.get(male.partId) ?? 0) + 1);
+      strictMateCountByPart.set(female.partId, (strictMateCountByPart.get(female.partId) ?? 0) + 1);
       mates.push({
         id: `mate-${mates.length}`,
         joint: match.joint,
@@ -501,6 +548,80 @@ export function detectMates(parts: MatePart[]): MateDetectionResult {
         overlap: match.overlap,
         ...(male.connector.kind === 'pin_male' ? { friction: Boolean(male.connector.friction) } : {}),
         // Unlike an axle in a cross hole, a slider is meant to travel: never treat it as held by friction
+        ...(male.connector.kind === 'slider' ? { freeSlide: true } : {}),
+        ...(match.slideLimits ? { slideLimits: match.slideLimits } : {}),
+        ...(match.cv ? { cv: true, cvAxisA: match.cvAxisA, cvAxisB: match.cvAxisB } : {}),
+      });
+    }
+  }
+
+  // Second-chance looseFits pass: recover slightly misaligned (~2.2 LDU / 5 deg) joints for
+  // unmatched connectors where at least one part has no strict mates (or is a 1-sided pin).
+  if (options.looseFits) {
+    const looseTol: ConnectorToleranceOverride = {
+      parallelCos: MATE_TOLERANCE.secondChanceParallelCos,
+      axisDistance: MATE_TOLERANCE.secondChanceAxisDistance,
+      minOverlap: MATE_TOLERANCE.secondChanceMinOverlap,
+      ballDistance: MATE_TOLERANCE.secondChanceBallDistance,
+    };
+    const needsRescue = (partId: string): boolean => {
+      const cnt = strictMateCountByPart.get(partId) ?? 0;
+      return cnt === 0 || (cnt <= 1 && isPinOnlyPart.has(partId));
+    };
+    const looseCandidates: Array<{
+      male: WorldConnector;
+      female: WorldConnector;
+      match: ConnectorMatch;
+      err: number;
+    }> = [];
+    for (let mi = 0; mi < males.length; mi++) {
+      const male = males[mi];
+      if (matchedConns.has(connKey(male))) continue;
+      for (const index of candidatesByMale[mi]) {
+        const female = females[index];
+        if (female.partId === male.partId) continue;
+        if (matchedConns.has(connKey(female))) continue;
+        if (matedPartPairs.has(pairKey(male.partId, female.partId))) continue;
+        if (!needsRescue(male.partId) && !needsRescue(female.partId)) continue;
+        const match = matchConnectors(male, female, looseTol);
+        if (!match) continue;
+        const w = sub(male.o, female.o);
+        const t = dot(w, female.a);
+        const err =
+          match.joint === 'spherical'
+            ? len(w)
+            : len(sub(w, scl(female.a, t))) + (1 - Math.abs(dot(male.a, female.a))) * 2;
+        looseCandidates.push({ male, female, match, err });
+      }
+    }
+    looseCandidates.sort(
+      (x, y) =>
+        x.err - y.err ||
+        x.male.o[0] - y.male.o[0] ||
+        x.male.o[1] - y.male.o[1] ||
+        x.male.o[2] - y.male.o[2] ||
+        x.female.o[0] - y.female.o[0] ||
+        x.female.o[1] - y.female.o[1] ||
+        x.female.o[2] - y.female.o[2]
+    );
+    for (const cand of looseCandidates) {
+      const { male, female, match } = cand;
+      if (matchedConns.has(connKey(male)) || matchedConns.has(connKey(female))) continue;
+      if (matedPartPairs.has(pairKey(male.partId, female.partId))) continue;
+      matchedConns.add(connKey(male));
+      matchedConns.add(connKey(female));
+      matedPartPairs.add(pairKey(male.partId, female.partId));
+      mates.push({
+        id: `mate-${mates.length}`,
+        joint: match.joint,
+        partAId: male.partId,
+        connectorAId: male.connector.id,
+        partBId: female.partId,
+        connectorBId: female.connector.id,
+        point: match.point,
+        axis: match.axis,
+        overlap: match.overlap,
+        ...(male.connector.kind === 'pin_male' ? { friction: Boolean(male.connector.friction) } : {}),
         ...(male.connector.kind === 'slider' ? { freeSlide: true } : {}),
         ...(match.slideLimits ? { slideLimits: match.slideLimits } : {}),
         ...(match.cv ? { cv: true, cvAxisA: match.cvAxisA, cvAxisB: match.cvAxisB } : {}),
