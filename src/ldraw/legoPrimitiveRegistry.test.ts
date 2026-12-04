@@ -80,4 +80,15 @@ describe('legoPrimitiveRegistry', () => {
     expect(snapPoints.some((p) => p.kind === 'stud')).toBe(true);
     expect(snapPoints.some((p) => p.kind === 'anti_stud')).toBe(true);
   });
+
+  it('supplements missing structural connectors from legoPrimitives without duplicating covered axes', () => {
+    // 59443 already has a 2-stud axle_bore in connectors.json; supplementing must NOT duplicate it into extra bores
+    const c59443 = getPartConnectors('59443');
+    expect(c59443.filter((c) => c.kind === 'axle_bore')).toHaveLength(1);
+
+    // 35186 (rotary catch) gets its missing pin_hole supplemented from legoPrimitives without adding extra gears
+    const c35186 = getPartConnectors('35186');
+    expect(c35186.some((c) => c.kind === 'pin_hole' && c.source === 'lego_primitive')).toBe(true);
+    expect(c35186.filter((c) => c.kind === 'gear').length).toBeLessThanOrEqual(1);
+  });
 });

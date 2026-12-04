@@ -42,9 +42,49 @@ const overrides = overrideData as unknown as Record<
 >;
 const mergedCache = new Map<string, StoredPart>();
 
+const LP_SUPPLEMENT_KINDS = new Set<ExtractedConnectorKind>([
+  'pin_hole',
+  'axle_bore',
+  'pin_male',
+  'axle_shaft',
+  'ball_stud',
+  'ball_socket',
+  'clip',
+  'anti_stud',
+]);
+
+function sameConnectorFamily(a: ExtractedConnectorKind, b: ExtractedConnectorKind): boolean {
+  if (a === b) return true;
+  if ((a === 'pin_hole' || a === 'axle_bore') && (b === 'pin_hole' || b === 'axle_bore')) return true;
+  if ((a === 'pin_male' || a === 'axle_shaft') && (b === 'pin_male' || b === 'axle_shaft')) return true;
+  return false;
+}
+
+function isCoveredByExisting(c: ExtractedConnector, existing: ExtractedConnector[]): boolean {
+  for (const e of existing) {
+    if (!sameConnectorFamily(c.kind, e.kind)) continue;
+    const dx = c.origin[0] - e.origin[0];
+    const dy = c.origin[1] - e.origin[1];
+    const dz = c.origin[2] - e.origin[2];
+    if (Math.hypot(dx, dy, dz) <= 0.18) return true;
+    if (e.length > 0) {
+      const dotAx = Math.abs(c.axis[0] * e.axis[0] + c.axis[1] * e.axis[1] + c.axis[2] * e.axis[2]);
+      if (dotAx > 0.96) {
+        const along = dx * e.axis[0] + dy * e.axis[1] + dz * e.axis[2];
+        const radial = Math.hypot(dx - e.axis[0] * along, dy - e.axis[1] * along, dz - e.axis[2] * along);
+        if (radial <= 0.15 && Math.abs(along) <= e.length * 0.5 + 0.12) return true;
+      }
+    }
+  }
+  return false;
+}
+
+const supplementedCache = new Map<string, StoredPart>();
+
 function lookup(baseId: string): StoredPart | undefined {
   const ldrawBase = stored[baseId] ?? runtimeParts.get(baseId);
   let base = ldrawBase;
+  const lp = getLegoPrimitive(baseId);
   if (!base || base.connectors.length === 0) {
     const lpConnectors = getLegoPrimitiveConnectors(baseId);
     if (lpConnectors.length > 0) {
@@ -53,6 +93,22 @@ function lookup(baseId: string): StoredPart | undefined {
         connectors: lpConnectors,
       };
     }
+  } else if (lp?.hasLDrawTransform) {
+    let cachedSup = supplementedCache.get(baseId);
+    if (!cachedSup) {
+      const lpConnectors = getLegoPrimitiveConnectors(baseId).filter(
+        (c) => LP_SUPPLEMENT_KINDS.has(c.kind) && !isCoveredByExisting(c, base!.connectors)
+      );
+      cachedSup =
+        lpConnectors.length > 0
+          ? {
+              description: base.description,
+              connectors: [...base.connectors, ...lpConnectors],
+            }
+          : base;
+      if (ldrawBase) supplementedCache.set(baseId, cachedSup);
+    }
+    base = cachedSup;
   }
   const extra = overrides[baseId];
   if (!extra) return base;

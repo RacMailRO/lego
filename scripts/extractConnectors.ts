@@ -23,11 +23,27 @@ function readLDrawFile(name: string): string | null {
       ? [path.join(ldrawRoot, 'p', name)]
       : [path.join(ldrawRoot, 'parts', name), path.join(ldrawRoot, 'p', name)];
   // Fallback: the LDraw unofficial library, for parts not released officially yet
-  const all = [...candidates, ...candidates.map((c) => path.join(ldrawRoot, 'unofficial', path.relative(ldrawRoot, c)))];
+  const all = [...candidates, ...candidates.map((c) => path.join(ldrawRoot, 'unofficial', path.relative(rootOrShadow(ldrawRoot), c)))];
   for (const file of all) {
-    if (fs.existsSync(file)) return fs.readFileSync(file, 'latin1');
+    if (!fs.existsSync(file)) continue;
+    const content = fs.readFileSync(file, 'latin1');
+    // Append optional LDCad shadow SNAP metas if present
+    const shadowFile = path.join(ldrawRoot, 'shadow', path.relative(ldrawRoot, file));
+    if (fs.existsSync(shadowFile)) {
+      const shadowSnap = fs
+        .readFileSync(shadowFile, 'latin1')
+        .split(/\r?\n/)
+        .filter((l) => /^0\s+!LDCAD\s+SNAP_/i.test(l.trim()))
+        .join('\n');
+      if (shadowSnap) return `${content}\n${shadowSnap}`;
+    }
+    return content;
   }
   return null;
+}
+
+function rootOrShadow(root: string): string {
+  return root;
 }
 
 if (!fs.existsSync(path.join(ldrawRoot, 'parts'))) {

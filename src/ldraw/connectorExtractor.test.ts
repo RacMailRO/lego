@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { extractConnectors, type ExtractedConnector } from './connectorExtractor';
+import { extractConnectors, parseLDCadSnapLine, type ExtractedConnector } from './connectorExtractor';
 
 /** A quad spanning the given Y range: enough for the extractor to measure a primitive's length. */
 const quadY = (y0: number, y1: number) => `4 16 -6 ${y0} -6 6 ${y0} -6 6 ${y1} 6 -6 ${y1} 6`;
@@ -136,6 +136,40 @@ describe('connector extraction (synthetic parts)', () => {
     const result = await extractConnectors('broken.dat', readerFor({ 'broken.dat': part }));
     expect(result.connectors).toHaveLength(0);
     expect(result.missing).toEqual(['s/nothere.dat']);
+  });
+
+  it('parses !LDCAD SNAP_CYL, SNAP_CLP, and deduplicates against existing primitive connectors', async () => {
+    const cyl = parseLDCadSnapLine(
+      '0 !LDCAD SNAP_CYL [gender=F] [secs=R 6 20] [pos=0 -10 0] [ori=1 0 0 0 1 0 0 0 1]'
+    );
+    expect(cyl).toMatchObject({
+      kind: 'pin_hole',
+      origin: [0, 0, 0],
+      axis: [0, 1, 0],
+      length: 1,
+    });
+
+    const clp = parseLDCadSnapLine(
+      '0 !LDCAD SNAP_CLP [gender=F] [pos=20 0 -10] [ori=1 0 0 0 0 1 0 -1 0] [length=8]'
+    );
+    expect(clp).toMatchObject({
+      kind: 'clip',
+      origin: [1, 0, 0.5],
+      axis: [0, 0, 1],
+      length: 0.4,
+    });
+
+    const part = [
+      '0 Test Beam With Shadow',
+      '1 16 0 0 0 1 0 0 0 1 0 0 0 1 beamhole.dat',
+      // Duplicate at origin + new hole at x = +20 LDU + clip at x = -20 LDU
+      '0 !LDCAD SNAP_CYL [gender=F] [secs=R 6 20] [pos=0 -10 0] [ori=1 0 0 0 1 0 0 0 1]',
+      '0 !LDCAD SNAP_CYL [gender=F] [secs=R 6 20] [pos=20 -10 0] [ori=1 0 0 0 1 0 0 0 1]',
+      '0 !LDCAD SNAP_CLP [gender=F] [pos=-20 0 0] [ori=1 0 0 0 1 0 0 0 1] [length=8]',
+    ].join('\n');
+    const res = await extractConnectors('snap.dat', readerFor({ 'snap.dat': part }));
+    expect(ofKind(res.connectors, 'pin_hole')).toHaveLength(2);
+    expect(ofKind(res.connectors, 'clip')).toHaveLength(1);
   });
 });
 

@@ -479,5 +479,12 @@
     "add": [
       { "kind": "pin_male", "origin": [-0.5, 0, 0], "axis": [-1, 0, 0], "length": 1 }
     ]
+  },
+  "48729b": {
+    "note": "Bar 1.5L with Clip (raw triangles): claw grips a bar at the origin along local Z, bar shaft extends along Studio -Y (tip at y -1.35).",
+    "add": [
+      { "kind": "clip", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0.4 },
+      { "kind": "stud", "origin": [0, -1.35, 0], "axis": [0, -1, 0], "length": 0.2 }
+    ]
   }
 }

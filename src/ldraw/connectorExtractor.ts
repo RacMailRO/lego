@@ -129,9 +129,19 @@ const norm = (a: V3): V3 => {
   return l > 1e-12 ? scl(a, 1 / l) : [0, 0, 0];
 };
 
+interface ParsedLdcadSnap {
+  kind: SegmentKind | 'ball_stud' | 'ball_socket' | 'clip';
+  m: Mat;
+  /** Local segment endpoints (in LDU, relative to `m`). */
+  a: V3;
+  b: V3;
+  radius?: number;
+}
+
 interface ParsedFile {
   description: string;
   refs: Array<{ m: Mat; name: string; invert: boolean }>;
+  ldcadSnaps: ParsedLdcadSnap[];
   /** Bounding box of this file's own polygons, or null when it has none. */
   ownBox: number[] | null;
   /** This file's own polygon vertices, flat x,y,z. */
@@ -155,8 +165,137 @@ function baseName(name: string): string {
   );
 }
 
+function parseLdcadTag(line: string, name: string): string | null {
+  const re = new RegExp(`\\[${name}=([^\\]]+)\\]`, 'i');
+  return line.match(re)?.[1]?.trim() ?? null;
+}
+
+function parseLdcadMatrix(line: string): Mat {
+  const posRaw = parseLdcadTag(line, 'pos')?.split(/\s+/).map(Number);
+  const oriRaw = parseLdcadTag(line, 'ori')?.split(/\s+/).map(Number);
+  const [x, y, z] =
+    posRaw && posRaw.length >= 3 && posRaw.slice(0, 3).every(Number.isFinite) ? posRaw : [0, 0, 0];
+  const [a, b, c, d, e, f, g, h, i] =
+    oriRaw && oriRaw.length >= 9 && oriRaw.slice(0, 9).every(Number.isFinite)
+      ? oriRaw
+      : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  return [a, b, c, x, d, e, f, y, g, h, i, z];
+}
+
+function parseLdcadSnapInternal(line: string): ParsedLdcadSnap | null {
+  const match = line.match(/^0\s+!LDCAD\s+(SNAP_CYL|SNAP_CLP|SNAP_GEN|SNAP_FGR)\b/i);
+  if (!match) return null;
+  const tag = match[1].toUpperCase();
+  const gender = (parseLdcadTag(line, 'gender') ?? 'M').toUpperCase();
+  const isFemale = gender === 'F';
+  const m = parseLdcadMatrix(line);
+
+  if (tag === 'SNAP_CLP') {
+    if (!isFemale) return null;
+    const lenTag = Number(parseLdcadTag(line, 'length'));
+    const clipLen = Number.isFinite(lenTag) && lenTag > 0 ? lenTag : 8;
+    const half = clipLen * 0.5;
+    return { kind: 'clip', m, a: [0, -half, 0], b: [0, half, 0] };
+  }
+
+  if (tag === 'SNAP_GEN' || tag === 'SNAP_FGR') {
+    const rTag = Number(parseLdcadTag(line, 'radius'));
+    const secs = parseLdcadTag(line, 'secs') ?? '';
+    const secMatch = secs.match(/\bR\s+([\d.]+)/i);
+    const radius =
+      Number.isFinite(rTag) && rTag > 0 ? rTag : secMatch ? parseFloat(secMatch[1]) : 0;
+    if (radius >= 5 && radius <= 9.5) {
+      return {
+        kind: isFemale ? 'ball_socket' : 'ball_stud',
+        m,
+        a: [0, 0, 0],
+        b: [0, 0, 0],
+        radius,
+      };
+    }
+    return null;
+  }
+
+  // SNAP_CYL
+  const secs = parseLdcadTag(line, 'secs') ?? '';
+  const typeTag = (parseLdcadTag(line, 'type') ?? '').toLowerCase();
+  const centerTag = (parseLdcadTag(line, 'center') ?? '').toLowerCase() === 'true';
+  let totalLen = 0;
+  let mainR = 0;
+  const tokens = secs.split(/\s+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; ) {
+    const tok = tokens[i].toUpperCase();
+    if ((tok === 'R' || tok === 'A' || tok === 'C') && i + 2 < tokens.length) {
+      const r = parseFloat(tokens[i + 1]);
+      const l = parseFloat(tokens[i + 2]);
+      if (Number.isFinite(r) && Number.isFinite(l) && l > 0) {
+        totalLen += l;
+        if (mainR === 0 || (r >= 3.5 && r <= 6.5)) mainR = r;
+      }
+      i += 3;
+      continue;
+    }
+    i++;
+  }
+  if (totalLen <= 0) totalLen = Number(parseLdcadTag(line, 'length')) || 20;
+  if (mainR <= 0) {
+    const rTag = Number(parseLdcadTag(line, 'radius'));
+    mainR = Number.isFinite(rTag) && rTag > 0 ? rTag : 6;
+  }
+  const a: V3 = centerTag ? [0, -totalLen * 0.5, 0] : [0, 0, 0];
+  const b: V3 = centerTag ? [0, totalLen * 0.5, 0] : [0, totalLen, 0];
+
+  const isAxle = typeTag.includes('axle') || /\baxle\b|^C\s/i.test(secs);
+  if (mainR >= 3.4 && mainR <= 4.6 && isFemale) {
+    return { kind: 'clip', m, a, b };
+  }
+  if (mainR >= 5.3 && mainR <= 6.7) {
+    const kind: SegmentKind = isAxle
+      ? isFemale
+        ? 'axle_bore'
+        : 'axle_shaft'
+      : isFemale
+        ? 'pin_hole'
+        : 'pin_male';
+    return { kind, m, a, b };
+  }
+  return null;
+}
+
+/**
+ * Parses a standalone `0 !LDCAD SNAP_*` meta line into Studio coordinates (`1 stud = 20 LDU`).
+ */
+export function parseLDCadSnapLine(line: string): Omit<ExtractedConnector, 'id'> | null {
+  const snap = parseLdcadSnapInternal(line.trim());
+  if (!snap) return null;
+  const wa = tp(snap.m, snap.a);
+  const wb = tp(snap.m, snap.b);
+  if (snap.kind === 'ball_stud' || snap.kind === 'ball_socket') {
+    return {
+      kind: snap.kind,
+      origin: toStudioPoint(wa),
+      axis: [0, 1, 0],
+      length: 0,
+      ...(snap.radius ? { radius: round(snap.radius * LDU_TO_STUD) } : {}),
+      source: 'primitive',
+    };
+  }
+  const diff = sub(wb, wa);
+  const l = len(diff);
+  const dir = l > 1e-6 ? scl(diff, 1 / l) : norm(td(snap.m, [0, 1, 0]));
+  const mid = scl(add(wa, wb), 0.5);
+  return {
+    kind: snap.kind,
+    origin: toStudioPoint(mid),
+    axis: snap.kind === 'pin_male' ? toStudioDir(dir) : canonicalAxis(toStudioDir(dir)),
+    length: round(l * LDU_TO_STUD),
+    source: 'primitive',
+  };
+}
+
 function parseFile(text: string): ParsedFile {
   const refs: ParsedFile['refs'] = [];
+  const ldcadSnaps: ParsedLdcadSnap[] = [];
   let description = '';
   let sawFirstLine = false;
   let invertNext = false;
@@ -177,6 +316,10 @@ function parseFile(text: string): ParsedFile {
         description = line.replace(/^0\s*/, '').trim();
       }
       if (k[1] === 'BFC' && k.includes('INVERTNEXT')) invertNext = true;
+      if (k[1] === '!LDCAD' && /^SNAP_/i.test(k[2] ?? '')) {
+        const snap = parseLdcadSnapInternal(line);
+        if (snap) ldcadSnaps.push(snap);
+      }
       continue;
     }
     sawFirstLine = true;
@@ -219,7 +362,7 @@ function parseFile(text: string): ParsedFile {
       invertNext = false;
     }
   }
-  return { description, refs, ownBox: box, verts, polys };
+  return { description, refs, ldcadSnaps, ownBox: box, verts, polys };
 }
 
 type SegmentKind = 'pin_hole' | 'axle_bore' | 'axle_shaft' | 'pin_male';
@@ -240,7 +383,9 @@ interface PrimitiveSpec {
  */
 function classifyPrimitive(base: string, inverted: boolean): PrimitiveSpec | null {
   if (/^peghole\d?$|^npeghol\d*$/.test(base)) return { kind: 'pin_hole', axisIndex: 1, holeEnd: true };
-  if (base === 'beamhole' || /^connhol(e|2|3)$/.test(base)) return { kind: 'pin_hole', axisIndex: 1 };
+  if (base === 'beamhole' || /^connhol(e|2|3)$/.test(base) || /^wpinhole\d*$/.test(base)) {
+    return { kind: 'pin_hole', axisIndex: 1 };
+  }
   // "Axle Hole ... Perimeter" variants (reduced, semi-reduced, rounded) are always holes
   if (/^(axlehole|axlehol[0245679]|axl\d*hol\w*)$/.test(base)) {
     return { kind: 'axle_bore', axisIndex: 1 };
@@ -257,7 +402,13 @@ function classifyPrimitive(base: string, inverted: boolean): PrimitiveSpec | nul
   if (base === 'joint8ball') return { kind: 'ball_stud', axisIndex: 1, radius: 8 };
   // Clip primitives sit on the axis of the bar they grip, which runs along their local Y
   if (/^clip\d+$/.test(base)) return { kind: 'clip', axisIndex: 1 };
-  if (/^joint8socket\d$/.test(base) || base === 'steerend' || base === '2739as01' || base === '32005s01') {
+  if (
+    /^joint8socket\d$/.test(base) ||
+    base === 'steerend' ||
+    base === '2739as01' ||
+    base === '32005s01' ||
+    base === '32293s01'
+  ) {
     return { kind: 'ball_socket', axisIndex: 1, radius: 8 };
   }
   if (/^stud(2|2a|a|el|6|6a|9|p01)?$/.test(base) || /^stud2?-logo\d?$/.test(base)) {
@@ -298,6 +449,7 @@ interface RawCollected {
   balls: Array<{ kind: 'ball_stud' | 'ball_socket'; p: V3; r: number }>;
   studs: Array<{ p: V3; d: V3 }>;
   clips: Array<{ p: V3; d: V3 }>;
+  ldcadSnaps: Array<{ kind: ParsedLdcadSnap['kind']; a: V3; b: V3; radius?: number }>;
   /** "Type 2" pins (2025+) are drawn from plain cylinders: these primitives mark their tips... */
   pinTips: V3[];
   /** ...and the radius-8 rings of their centre collar. */
@@ -516,6 +668,16 @@ export function createConnectorExtractor(readFile: LDrawFileReader): ConnectorEx
     }
     if (depth > 16) return;
 
+    for (const snap of file.ldcadSnaps) {
+      const W = mul(M, snap.m);
+      out.ldcadSnaps.push({
+        kind: snap.kind,
+        a: tp(W, snap.a),
+        b: tp(W, snap.b),
+        ...(snap.radius ? { radius: snap.radius } : {}),
+      });
+    }
+
     for (const ref of file.refs) {
       const base = baseName(ref.name);
       const inv = inverted !== ref.invert;
@@ -527,8 +689,8 @@ export function createConnectorExtractor(readFile: LDrawFileReader): ConnectorEx
         continue;
       }
 
-      // Geometric fallback: an inverted full cylinder of pin radius is a round hole
-      if (base === '4-4cyli' && inv) {
+      // Geometric fallback: an inverted closed or open cylinder of pin radius is a round hole
+      if ((base === '4-4cyli' || base === '4-4cylo') && inv) {
         const rx = len(td(W, [1, 0, 0]));
         const rz = len(td(W, [0, 0, 1]));
         if (Math.abs(rx - HOLE_RADIUS_LDU) < 0.3 && Math.abs(rz - HOLE_RADIUS_LDU) < 0.3) {
@@ -566,6 +728,7 @@ export function createConnectorExtractor(readFile: LDrawFileReader): ConnectorEx
         balls: [],
         studs: [],
         clips: [],
+        ldcadSnaps: [],
         pinTips: [],
         collarRings: [],
         frictionRibs: 0,
@@ -859,8 +1022,8 @@ const KIND_ORDER: ExtractedConnectorKind[] = [
  * cell on the bottom face, facing down. Parts whose bottom is not their full footprint
  * (inverted slopes, brackets, hinges) or whose box is not whole studs are skipped.
  */
-const NEEDS_EXACT_BOX_RE = /^~?(?:Technic\s+)?(?:Plate|Tile|Brick|Slope|Panel|Wedge|Tyre|Wheel|Bar)\b/i;
-const SYSTEM_FAMILY_RE = /^~?(?:Technic\s+(?:Brick|Plate|Tile)|Plate|Tile|Brick|Slope Brick|Panel|Wedge Plate|Wedge)\b/i;
+const NEEDS_EXACT_BOX_RE = /^~?(?:Technic\s+)?(?:Plate|Tile|Brick|Slope|Panel|Wedge|Tyre|Wheel|Bar|Gear Rack)\b/i;
+const SYSTEM_FAMILY_RE = /^~?(?:Technic\s+(?:Brick|Plate|Tile|Gear Rack)|Plate|Tile|Brick|Slope Brick|Panel|Wedge Plate|Wedge)\b/i;
 function footprintAntiStuds(
   description: string,
   box: number[],
@@ -1204,6 +1367,55 @@ function buildConnectors(
         length: 0,
         gear: { teeth, type, pitchRadius: isWorm ? 0 : round(teeth / gearModuleDivisor(description)) },
         source: 'description',
+      });
+    }
+  }
+
+  // Merge non-duplicate LDCad !LDCAD SNAP_* entries (either embedded in parts or shadow library)
+  const compatKind = (k: ExtractedConnectorKind, other: ExtractedConnectorKind): boolean =>
+    k === other ||
+    ((k === 'pin_hole' || k === 'axle_bore') && (other === 'pin_hole' || other === 'axle_bore')) ||
+    ((k === 'pin_male' || k === 'axle_shaft') && (other === 'pin_male' || other === 'axle_shaft'));
+  for (const snap of raw.ldcadSnaps) {
+    if (snap.kind === 'ball_stud' || snap.kind === 'ball_socket') {
+      const origin = toStudioPoint(snap.a);
+      const dup = all.some(
+        (c) =>
+          c.kind === snap.kind &&
+          Math.hypot(c.origin[0] - origin[0], c.origin[1] - origin[1], c.origin[2] - origin[2]) < 0.15
+      );
+      if (!dup) {
+        all.push({
+          kind: snap.kind,
+          origin,
+          axis: [0, 1, 0],
+          length: 0,
+          ...(snap.radius ? { radius: round(snap.radius * LDU_TO_STUD) } : {}),
+          source: 'primitive',
+        });
+      }
+      continue;
+    }
+    const diff = sub(snap.b, snap.a);
+    const l = len(diff);
+    if (l < 4) continue;
+    const origin = toStudioPoint(scl(add(snap.a, snap.b), 0.5));
+    const axis = snap.kind === 'pin_male' ? toStudioDir(diff) : canonicalAxis(toStudioDir(diff));
+    const dup = all.some((c) => {
+      if (!compatKind(snap.kind, c.kind)) return false;
+      if (Math.abs(dot(axis, c.axis)) < 0.98) return false;
+      const w = sub(origin, c.origin);
+      const along = dot(w, c.axis);
+      const radial = len(sub(w, scl(c.axis, along)));
+      return radial < 0.15 && Math.abs(along) <= c.length * 0.5 + 0.15;
+    });
+    if (!dup) {
+      all.push({
+        kind: snap.kind,
+        origin,
+        axis,
+        length: round(l * LDU_TO_STUD),
+        source: 'primitive',
       });
     }
   }
