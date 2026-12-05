@@ -24,7 +24,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useViewportMode } from '../../hooks/useViewportMode';
-import { useStudioStore } from '../../store/useStudioStore';
+import { selectDisplayedParts, useStudioStore } from '../../store/useStudioStore';
 import { getPartDefinition } from '../../parts/library';
 import { getPartWorldBounds } from '../../parts/partBounds';
 import { computeFittedCameraDistance } from './cameraMath';
@@ -103,7 +103,8 @@ const CameraController: React.FC<{
       if (dir.lengthSq() < 0.01) dir.set(1, 0.7, 1).normalize();
       camera.position.copy(target).addScaledVector(dir, dist);
     } else if (preset === 'fit_model') {
-      const b = computeBounds(state.parts);
+      // Frame what is shown: the isolated assembly, the build up to the current step
+      const b = computeBounds(selectDisplayedParts(state));
       target = b.center;
       dist = computeFittedCameraDistance(b.radius, aspect, 1.8);
       const dir = camera.position.clone().sub(controls.target).normalize();
@@ -316,20 +317,15 @@ export const Viewport3D: React.FC = () => {
   }, [editorMode, parts.length, syncPreviewSession]);
 
   const { instancedParts, interactiveParts } = useMemo(() => {
-    const stepParts = buildStepLimit !== null ? parts.slice(0, buildStepLimit) : parts;
-    const hiddenSet = new Set(hiddenPartIds);
-    const visibleParts = hiddenSet.size > 0 ? stepParts.filter((p) => !hiddenSet.has(p.id)) : stepParts;
+    const visibleParts = selectDisplayedParts({
+      parts,
+      buildStepLimit,
+      hiddenPartIds,
+      editorMode,
+      isolatedAssemblyId,
+      previewSession: mechanismAnalysis ? { analysis: mechanismAnalysis } : null,
+    });
     if (editorMode === 'preview') {
-      if (isolatedAssemblyId && mechanismAnalysis) {
-        const asm = mechanismAnalysis.assemblies.find((a) => a.id === isolatedAssemblyId);
-        if (asm) {
-          const isoSet = new Set(asm.partIds);
-          return {
-            instancedParts: visibleParts.filter((p) => isoSet.has(p.id)),
-            interactiveParts: [] as typeof parts,
-          };
-        }
-      }
       return { instancedParts: visibleParts, interactiveParts: [] as typeof parts };
     }
     const activeSet = new Set(selectedIds);

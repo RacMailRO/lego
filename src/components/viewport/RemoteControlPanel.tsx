@@ -181,14 +181,15 @@ export const RemoteControlPanel: React.FC = () => {
 
       if (rateByMode.size > 0) {
         const patch: Record<string, number> = {};
-        let anyContinuousOnly = true;
+        // A freely turning channel is never clamped, even while a bounded one moves with it
+        const continuousIds = new Set<string>();
         for (const [modeId, entry] of rateByMode) {
           const cur = storeState.previewModeValues[modeId] ?? 0;
           patch[modeId] = cur + entry.rate * dt;
-          if (!entry.continuous) anyContinuousOnly = false;
+          if (entry.continuous) continuousIds.add(modeId);
         }
 
-        const res = storeState.setPreviewModesBatch(patch, { skipLimits: anyContinuousOnly });
+        const res = storeState.setPreviewModesBatch(patch, { skipLimits: continuousIds });
         if (!res.feasible && holds.size === 1 && arrows.size === 0) {
           const [holdKey, onlyHold] = Array.from(holds.entries())[0];
           if (!onlyHold.continuous) holds.delete(holdKey);
@@ -476,6 +477,8 @@ export const RemoteControlPanel: React.FC = () => {
                           : 'Neutru'}
                     </span>
                   </div>
+                  {/* A drum-shifted ring follows its drum: one shift input moves every ring it drives */}
+                  {!sel.drum?.modeId && (
                   <div className={`grid ${cols === 3 ? 'grid-cols-3' : 'grid-cols-2'} gap-1`}>
                     {sel.negGearPartId && (
                       <button
@@ -529,6 +532,7 @@ export const RemoteControlPanel: React.FC = () => {
                       </button>
                     )}
                   </div>
+                  )}
                 </div>
               );
             })}

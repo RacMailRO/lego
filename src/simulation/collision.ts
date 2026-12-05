@@ -1371,6 +1371,78 @@ export function buildCollisionContext(
   };
 }
 
+type PoseUpdate = { id: string; position: Vec3; quaternion: Quat };
+
+/** The part is still at its rest pose. */
+function isUnmovedPose(u: PoseUpdate, context: CollisionContext): boolean {
+  const restPart = context.restPartById?.get(u.id);
+  if (!restPart) return false;
+  const dx = Math.abs(u.position[0] - restPart.position[0]);
+  const dy = Math.abs(u.position[1] - restPart.position[1]);
+  const dz = Math.abs(u.position[2] - restPart.position[2]);
+  const qDot = Math.abs(
+    u.quaternion[0] * restPart.quaternion[0] +
+      u.quaternion[1] * restPart.quaternion[1] +
+      u.quaternion[2] * restPart.quaternion[2] +
+      u.quaternion[3] * restPart.quaternion[3]
+  );
+  return dx < 1e-5 && dy < 1e-5 && dz < 1e-5 && qDot > 1 - 1e-6;
+}
+
+/** The part only turned about one of its own symmetry axes: its shape fills the same space. */
+function spinsOnOwnSymmetryAxis(u: PoseUpdate, obb: OBB, context: CollisionContext): boolean {
+  const symMask = context.localSymmetryAxesById?.get(u.id) ?? 0;
+  const restPart = context.restPartById?.get(u.id);
+  const restObb = context.restObbs.get(u.id);
+  if (symMask === 0 || !restPart || !restObb) return false;
+  const rq = restPart.quaternion;
+  const qx = u.quaternion[0];
+  const qy = u.quaternion[1];
+  const qz = u.quaternion[2];
+  const qw = u.quaternion[3];
+  const rx = qw * -rq[0] + rq[3] * qx + (qy * -rq[2] - qz * -rq[1]);
+  const ry = qw * -rq[1] + rq[3] * qy + (qz * -rq[0] - qx * -rq[2]);
+  const rz = qw * -rq[2] + rq[3] * qz + (qx * -rq[1] - qy * -rq[0]);
+  const vLenSq = rx * rx + ry * ry + rz * rz;
+  if (vLenSq < 1e-10) return false;
+  const vLen = Math.sqrt(vLenSq);
+  const cx = obb.center.x - restObb.center.x;
+  const cy = obb.center.y - restObb.center.y;
+  const cz = obb.center.z - restObb.center.z;
+  if (cx * cx + cy * cy + cz * cz <= 0.03 * 0.03) {
+    for (let k = 0; k < 3; k++) {
+      if ((symMask & (1 << k)) === 0) continue;
+      const ax = restObb.axes[k];
+      if (Math.abs(rx * ax.x + ry * ax.y + rz * ax.z) >= 0.999 * vLen) return true;
+    }
+  }
+  const px = u.position[0] - restPart.position[0];
+  const py = u.position[1] - restPart.position[1];
+  const pz = u.position[2] - restPart.position[2];
+  if (px * px + py * py + pz * pz <= 0.03 * 0.03) {
+    for (let k = 0; k < 3; k++) {
+      if ((symMask & (8 << k)) === 0) continue;
+      const ax = restObb.axes[k];
+      if (Math.abs(rx * ax.x + ry * ax.y + rz * ax.z) >= 0.999 * vLen) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a pose changes the space any part fills: false when every part is at rest or only
+ * spins about its own symmetry axis (a wheel turning on its axle), so no collision can change.
+ */
+export function posesChangeOccupiedSpace(updates: PoseUpdate[], context: CollisionContext): boolean {
+  for (const u of updates) {
+    if (context.ignoredPartIds?.has(u.id) || isUnmovedPose(u, context)) continue;
+    const half = context.localHalfById.get(u.id) ?? new THREE.Vector3(0.4, 0.4, 0.4);
+    const obb = createOBB(u.position, u.quaternion, half, context.localCenterById.get(u.id));
+    if (!spinsOnOwnSymmetryAxis(u, obb, context)) return true;
+  }
+  return false;
+}
+
 export function detectPoseCollisions(
   updates: Array<{ id: string; position: Vec3; quaternion: Quat }>,
   allParts: PartInstance[],
@@ -1394,76 +1466,12 @@ export function detectPoseCollisions(
 
   for (const u of updates) {
     if (context.ignoredPartIds?.has(u.id)) continue;
-    if (skipUnchanged) {
-      const restPart = context.restPartById?.get(u.id);
-      if (restPart) {
-        const dx = Math.abs(u.position[0] - restPart.position[0]);
-        const dy = Math.abs(u.position[1] - restPart.position[1]);
-        const dz = Math.abs(u.position[2] - restPart.position[2]);
-        const qDot = Math.abs(
-          u.quaternion[0] * restPart.quaternion[0] +
-            u.quaternion[1] * restPart.quaternion[1] +
-            u.quaternion[2] * restPart.quaternion[2] +
-            u.quaternion[3] * restPart.quaternion[3]
-        );
-        if (dx < 1e-5 && dy < 1e-5 && dz < 1e-5 && qDot > 1 - 1e-6) continue;
-      }
-    }
+    if (skipUnchanged && isUnmovedPose(u, context)) continue;
     const half = context.localHalfById.get(u.id) ?? new THREE.Vector3(0.4, 0.4, 0.4);
     const center = context.localCenterById.get(u.id);
     const obb = createOBB(u.position, u.quaternion, half, center);
     movedIds.add(u.id);
-
-    if (skipAxisymmetricSpin) {
-      const symMask = context.localSymmetryAxesById?.get(u.id) ?? 0;
-      const restPart = context.restPartById?.get(u.id);
-      const restObb = context.restObbs.get(u.id);
-      if (symMask !== 0 && restPart && restObb) {
-        const rq = restPart.quaternion;
-        const qx = u.quaternion[0];
-        const qy = u.quaternion[1];
-        const qz = u.quaternion[2];
-        const qw = u.quaternion[3];
-        const rx = qw * -rq[0] + rq[3] * qx + (qy * -rq[2] - qz * -rq[1]);
-        const ry = qw * -rq[1] + rq[3] * qy + (qz * -rq[0] - qx * -rq[2]);
-        const rz = qw * -rq[2] + rq[3] * qz + (qx * -rq[1] - qy * -rq[0]);
-        const vLenSq = rx * rx + ry * ry + rz * rz;
-        if (vLenSq >= 1e-10) {
-          const cx = obb.center.x - restObb.center.x;
-          const cy = obb.center.y - restObb.center.y;
-          const cz = obb.center.z - restObb.center.z;
-          if (cx * cx + cy * cy + cz * cz <= 0.03 * 0.03) {
-            const vLen = Math.sqrt(vLenSq);
-            let spinsOnSymAxis = false;
-            for (let k = 0; k < 3; k++) {
-              if ((symMask & (1 << k)) === 0) continue;
-              const ax = restObb.axes[k];
-              if (Math.abs(rx * ax.x + ry * ax.y + rz * ax.z) >= 0.999 * vLen) {
-                spinsOnSymAxis = true;
-                break;
-              }
-            }
-            if (spinsOnSymAxis) continue;
-          }
-          const px = u.position[0] - restPart.position[0];
-          const py = u.position[1] - restPart.position[1];
-          const pz = u.position[2] - restPart.position[2];
-          if (px * px + py * py + pz * pz <= 0.03 * 0.03) {
-            const vLen = Math.sqrt(vLenSq);
-            let spinsOnOriginAxis = false;
-            for (let k = 0; k < 3; k++) {
-              if ((symMask & (8 << k)) === 0) continue;
-              const ax = restObb.axes[k];
-              if (Math.abs(rx * ax.x + ry * ax.y + rz * ax.z) >= 0.999 * vLen) {
-                spinsOnOriginAxis = true;
-                break;
-              }
-            }
-            if (spinsOnOriginAxis) continue;
-          }
-        }
-      }
-    }
+    if (skipAxisymmetricSpin && spinsOnOwnSymmetryAxis(u, obb, context)) continue;
 
     movedObbs.push({
       id: u.id,
