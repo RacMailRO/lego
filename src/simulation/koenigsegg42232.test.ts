@@ -147,4 +147,16 @@ describe('42232 Koenigsegg Sadair Spear mechanical simulation', () => {
     );
     expect(doorAsms2.map((d) => d.partIds.length)).toEqual([186, 186]);
   }, 120000);
+
+  it('drives the rear wheels from the differential through the CV half-shafts (52730/7659, 52731, 7168)', async () => {
+    const parts = await load42232();
+    const analysis = analyzeMechanisms(parts, []);
+    const modes = analysis.assemblies.flatMap(getAssemblyModes);
+    const casing = parts.find((p) => /Differential Casing/.test(p.name))!;
+    const rearTyres = parts.filter((p) => /Tyre/.test(p.name) && p.position[2] < -15);
+    expect(rearTyres).toHaveLength(2);
+    const turns = (m: (typeof modes)[number], id: string) => Math.abs(m.members.find((x) => x.partId === id)?.ratio ?? 0) > 1e-3;
+    // One motion turns the differential and both rear wheels: the drive reaches the road
+    expect(modes.some((m) => turns(m, casing.id) && rearTyres.every((t) => turns(m, t.id)))).toBe(true);
+  }, 120000);
 });

@@ -6,11 +6,21 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.25.0';
+export const APP_VERSION = '0.25.1';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.25.1',
+    date: '2026-12-05',
+    branch: 'fix/cv-halfshafts-drive-wheels',
+    title: 'Mișcarea de la cutia de viteze ajunge la roți',
+    changes: [
+      'Articulațiile homocinetice de 8 mm (cupe 52730 / 7659, bilă 52731, butuc cu frână 7168) cuplează acum rotația: planetarele transmit mișcarea de la diferențial prin semiaxe la roțile din spate.',
+      'Înainte bila nu avea pereche în cupă, semiaxele rămâneau fixe și roțile se învârteau separat de transmisie.',
+    ],
+  },
   {
     version: '0.25.0',
     date: '2026-12-05',
