@@ -14,10 +14,10 @@ function classifyLDrawPart(name: string): PartCategory {
   if (n.includes('differential')) return 'Differential';
   if (n.includes('turntable')) return 'Turntables';
   if (n.includes('universal joint') || n.includes('cv joint')) return 'Universal Joints';
+  // Not "hub": every LDraw part named so is a wheel or steering hub, not a powered hub
   if (
     n.includes('motor') ||
     n.includes('battery') ||
-    (n.includes('hub') && !n.includes('connector')) ||
     n.includes('actuator') ||
     n.includes('pneumatic')
   )

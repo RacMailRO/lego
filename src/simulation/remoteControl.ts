@@ -67,6 +67,7 @@ interface CandidateMode {
   score: number;
   centroid: Vec3;
   isClosedLoop: boolean;
+  tyres: TyreMotion;
 }
 
 const ROLE_ORDER: Record<RemoteControlRole, number> = {
@@ -100,25 +101,146 @@ function summarizeEngagedSelectors(
   return 'Cutie: Neutru (liber)';
 }
 
-function labelGenericMechanism(
-  c: CandidateMode,
-  partById: Map<string, PartInstance>,
-  mechIndex: number
-): string {
-  let hasClawOrBucket = false;
-  for (const m of c.mode.members) {
+/** How a motion moves the tyres it carries, if any. */
+interface TyreMotion {
+  /** A tyre turns about a near-vertical axis: the wheel is steered. */
+  yaw: boolean;
+  /** A tyre moves up or down: the wheel rides on a suspension. */
+  lift: boolean;
+  /** A tyre turns on its own axle. */
+  spin: boolean;
+  /** Centre of the tyres that move. */
+  centroid?: Vec3;
+}
+
+const isTyrePart = (p: PartInstance | undefined): boolean =>
+  Boolean(p && (getPartDefinition(p.partId)?.category === 'Tires' || /\b(tyre|tire)\b/i.test(p.name)));
+
+function tyreMotion(mode: AssemblyMode, partById: Map<string, PartInstance>): TyreMotion {
+  const out: TyreMotion = { yaw: false, lift: false, spin: false };
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  let n = 0;
+  for (const m of mode.members) {
     const p = partById.get(m.partId);
-    if (p && /claw|grabber|bucket|shovel|scoop|blade|gripper/i.test(p.name)) {
-      hasClawOrBucket = true;
-      break;
+    if (!isTyrePart(p) || Math.abs(m.ratio) < 1e-4) continue;
+    const c = p!.position;
+    sx += c[0];
+    sy += c[1];
+    sz += c[2];
+    n++;
+    if (m.mode === 'translate') {
+      if (Math.abs(m.axis[1]) > 0.5) out.lift = true;
+      continue;
     }
+    if (Math.abs(m.axis[1]) > 0.7) {
+      out.yaw = true;
+      continue;
+    }
+    // Speed of the tyre centre about the axis: none when it spins on its own axle
+    const r: Vec3 = [c[0] - m.pivot[0], c[1] - m.pivot[1], c[2] - m.pivot[2]];
+    const v: Vec3 = [
+      m.axis[1] * r[2] - m.axis[2] * r[1],
+      m.axis[2] * r[0] - m.axis[0] * r[2],
+      m.axis[0] * r[1] - m.axis[1] * r[0],
+    ];
+    const speed = Math.hypot(v[0], v[1], v[2]);
+    if (speed < 0.5) out.spin = true;
+    else if (Math.abs(v[1]) > 0.5 * speed) out.lift = true;
   }
-  const nParts = c.memberIds.size;
-  if (hasClawOrBucket && nParts < 70) return `Cupă / Gheară`;
-  if (c.hasActuator) return `Actuator #${mechIndex}`;
-  if (nParts >= 60 && c.activeGearIds.size > 0) return `Braț principal #${mechIndex}`;
-  if (c.activeGearIds.size > 0) return `Transmisie #${mechIndex}`;
-  return `Mecanism #${mechIndex}`;
+  if (n > 0) out.centroid = [sx / n, sy / n, sz / n];
+  return out;
+}
+
+/**
+ * The model's own frame: forward along its longer horizontal extent, pointing to the steered
+ * wheels when there are any; right is forward x up. Positions in it name where a motion sits.
+ */
+interface ModelFrame {
+  center: Vec3;
+  forward: Vec3;
+  right: Vec3;
+  halfLength: number;
+  halfWidth: number;
+}
+
+function computeModelFrame(parts: PartInstance[], steeredCentroid?: Vec3): ModelFrame {
+  // Extents from the 2nd to the 98th percentile: a few loose parts set beside the model
+  // (a spare, a key) must not move its centre
+  const range = (k: 0 | 2): [number, number] => {
+    const v = parts.map((p) => p.position[k]).sort((a, b) => a - b);
+    if (v.length === 0) return [-1, 1];
+    return [v[Math.floor(0.02 * (v.length - 1))], v[Math.ceil(0.98 * (v.length - 1))]];
+  };
+  const [minX, maxX] = range(0);
+  const [minZ, maxZ] = range(2);
+  const cx = 0.5 * (minX + maxX);
+  const cz = 0.5 * (minZ + maxZ);
+  const ex = 0.5 * (maxX - minX);
+  const ez = 0.5 * (maxZ - minZ);
+  const axis: 'x' | 'z' = ex > ez ? 'x' : 'z';
+  const sign = inferForwardSignAlongAxis(
+    parts,
+    cx,
+    cz,
+    axis,
+    steeredCentroid ? [steeredCentroid[0], steeredCentroid[2]] : undefined
+  );
+  const forward: Vec3 = axis === 'x' ? [sign, 0, 0] : [0, 0, sign];
+  return {
+    center: [cx, 0, cz],
+    forward,
+    right: [-forward[2], 0, forward[0]],
+    halfLength: Math.max(1, axis === 'x' ? ex : ez),
+    halfWidth: Math.max(1, axis === 'x' ? ez : ex),
+  };
+}
+
+/** Where a point sits in the model: față / spate along it, stânga / dreapta across it. */
+function placeWords(frame: ModelFrame, p: Vec3): { along?: string; across?: string } {
+  const d: Vec3 = [p[0] - frame.center[0], 0, p[2] - frame.center[2]];
+  const along = (d[0] * frame.forward[0] + d[2] * frame.forward[2]) / frame.halfLength;
+  const across = (d[0] * frame.right[0] + d[2] * frame.right[2]) / frame.halfWidth;
+  return {
+    ...(Math.abs(along) > 0.25 ? { along: along > 0 ? 'față' : 'spate' } : {}),
+    ...(Math.abs(across) > 0.25 ? { across: across > 0 ? 'dreapta' : 'stânga' } : {}),
+  };
+}
+
+/**
+ * Names a motion by what it moves: wheels that lift ride on a suspension, a hinged body panel
+ * on the side of the model is a door and one at its front or back a hood, a bucket or claw is
+ * named so. The place in the model is added where it tells two motions apart.
+ */
+function describeMechanism(
+  c: CandidateMode,
+  tyres: TyreMotion,
+  partById: Map<string, PartInstance>,
+  frame: ModelFrame
+): { base: string; place: { along?: string; across?: string } } {
+  if (tyres.lift) return { base: 'Suspensie', place: placeWords(frame, tyres.centroid ?? c.centroid) };
+  const place = placeWords(frame, c.centroid);
+  let panels = 0;
+  let clawOrBucket = false;
+  for (const m of c.mode.members) {
+    if (Math.abs(m.ratio) < 1e-4) continue;
+    const p = partById.get(m.partId);
+    if (!p) continue;
+    if (getPartDefinition(p.partId)?.category === 'Panels') panels++;
+    if (/\b(claw|grabber|bucket|shovel|scoop|gripper)\b/i.test(p.name)) clawOrBucket = true;
+  }
+  if (clawOrBucket && c.memberIds.size < 70) return { base: 'Cupă / Gheară', place };
+  if (c.hasActuator) return { base: 'Actuator', place };
+  if (panels >= 2 && c.activeGearIds.size === 0) {
+    if (place.across) return { base: 'Ușă', place: { across: place.across } };
+    if (place.along) return { base: 'Capotă', place: { along: place.along } };
+    return { base: 'Panou mobil', place };
+  }
+  if (c.memberIds.size >= 60 && c.activeGearIds.size > 0) return { base: 'Braț principal', place };
+  if (c.activeGearIds.size > 0) return { base: 'Transmisie', place };
+  if (tyres.spin) return { base: 'Roată', place: placeWords(frame, tyres.centroid ?? c.centroid) };
+  return { base: 'Mecanism', place };
 }
 
 export function discoverRemoteControls(
@@ -267,13 +389,14 @@ export function discoverRemoteControls(
       }
 
       const effectiveCount = memberIds.size + (chain ? chain.links.length : 0);
+      const tyres = tyreMotion(mode, partById);
       const role: RemoteControlRole = isTurntable
         ? 'turntable'
         : hasChain
           ? 'tread'
           : hasMotor || hasRing
             ? 'drive'
-            : hasRack || asm.kind === 'steering'
+            : hasRack || asm.kind === 'steering' || (tyres.yaw && !tyres.lift)
               ? 'steering'
               : 'mechanism';
 
@@ -305,6 +428,7 @@ export function discoverRemoteControls(
         score,
         centroid: posCount > 0 ? [sumX / posCount, sumY / posCount, sumZ / posCount] : [0, 0, 0],
         isClosedLoop: compByMechId.get(mode.id) ?? false,
+        tyres,
       });
     }
   }
@@ -425,8 +549,9 @@ export function discoverRemoteControls(
 
   // Build final channel list in ergonomic order
   accepted.sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || b.score - a.score);
-  let mechCounter = 0;
-  let steerCounter = 0;
+  const steered = accepted.find((c) => c.role === 'steering');
+  const frame = computeModelFrame(parts, steered?.tyres.centroid ?? steered?.centroid);
+  const drumModeIds = new Set(selectors.map((sel) => sel.drum?.modeId).filter(Boolean));
   const channels: RemoteControlChannel[] = accepted.map((c) => {
     let modeId = c.mode.id;
     let memberCount = c.effectiveCount;
@@ -518,14 +643,17 @@ export function discoverRemoteControls(
       speedRadPerSec = 3.2;
       subtitle = `${c.effectiveCount} piese · buclă închisă`;
     } else if (c.role === 'steering') {
-      steerCounter++;
-      label = steerCounter > 1 ? `Direcție #${steerCounter}` : 'Direcție';
+      label = 'Direcție';
       continuous = false;
       boundedHint = true;
       speedRadPerSec = 1.8;
     } else {
-      mechCounter++;
-      label = labelGenericMechanism(c, partById, mechCounter);
+      if (drumModeIds.has(c.mode.id)) {
+        label = 'Schimbător de viteze';
+      } else {
+        const { base, place } = describeMechanism(c, c.tyres, partById, frame);
+        label = [base, place.along, place.across].filter(Boolean).join(' ');
+      }
       continuous = !c.isClosedLoop && !c.hasActuator && c.activeGearIds.size === 0;
       boundedHint = !continuous;
       const strokeRate = c.hasActuator ? computeModeStrokeRate(c.mode, partById) : 0;
@@ -557,6 +685,17 @@ export function discoverRemoteControls(
       boundedHint,
     };
   });
+
+  // Two motions still named alike are numbered
+  const seen = new Map<string, number>();
+  for (const ch of channels) seen.set(ch.label, (seen.get(ch.label) ?? 0) + 1);
+  const nth = new Map<string, number>();
+  for (const ch of channels) {
+    if ((seen.get(ch.label) ?? 0) < 2) continue;
+    const k = (nth.get(ch.label) ?? 0) + 1;
+    nth.set(ch.label, k);
+    ch.label = `${ch.label} #${k}`;
+  }
 
   return {
     selectors,

@@ -48,6 +48,7 @@ import {
   buildCollisionContext,
   detectPoseCollisions,
   findMotionLimits,
+  posesChangeOccupiedSpace,
   probeBoundaryCollisions,
   type BoundaryCollisionProbe,
   type CollisionContext,
@@ -230,7 +231,8 @@ export interface StudioState {
   relaxRubberBands: (dtSec: number) => void;
   setPreviewModesBatch: (
     nextValues: Record<string, number>,
-    options?: { skipLimits?: boolean; checkCollisions?: boolean }
+    /** skipLimits: true for every motion, or the motions that turn freely (continuous channels) */
+    options?: { skipLimits?: boolean | ReadonlySet<string>; checkCollisions?: boolean }
   ) => { feasible: boolean; clampedValues: Record<string, number> };
   commitGearboxSelectorFromMode: (modeId: string) => void;
   resetPreviewPose: () => void;
@@ -375,6 +377,10 @@ export interface PreviewSession {
   analysis: MechanismAnalysis;
   collisionContext: CollisionContext;
   modeLimits: Map<string, MotionLimits>;
+  /** Per motion: whether posing it changes the space its parts fill (see modeChangesOccupiedSpace). */
+  modeChangesSpace: Map<string, boolean>;
+  /** Per motion: the stationary parts that stop it at the ends of its own range. */
+  modeLimitBlockers: Map<string, Set<string>>;
   modeBaselineOverlaps: Map<string, Set<string> | undefined>;
   boundaryProbeCache: Map<string, BoundaryCollisionProbe | null>;
   partCount: number;
@@ -512,19 +518,81 @@ function getModeMaxScanRad(
   return Math.PI;
 }
 
+/** Whether posing a motion changes the space its parts fill (false for a wheel spinning in place). */
+function modeChangesOccupiedSpace(session: PreviewSession, modeId: string): boolean {
+  let changes = session.modeChangesSpace.get(modeId);
+  if (changes === undefined) {
+    const ids = getModePartIds(session.analysis, modeId);
+    const updates = composePreviewPoses(session.analysis, session.rest, { [modeId]: 1 }).filter((u) => ids.has(u.id));
+    changes = posesChangeOccupiedSpace(updates, session.collisionContext);
+    session.modeChangesSpace.set(modeId, changes);
+  }
+  return changes;
+}
+
+/** The stationary parts that stop a motion at the ends of its own range (none where it is free). */
+function getModeLimitBlockers(
+  session: PreviewSession,
+  modeId: string,
+  limits: MotionLimits,
+  selectorStates?: Record<string, -1 | 0 | 1>
+): Set<string> {
+  let blockers = session.modeLimitBlockers.get(modeId);
+  if (!blockers) {
+    blockers = new Set<string>();
+    const movedIds = getModePartIds(session.analysis, modeId);
+    const stationaryIds = new Set(session.restParts.filter((p) => !movedIds.has(p.id)).map((p) => p.id));
+    const evaluate = (rad: number) =>
+      composePreviewPoses(session.analysis, session.rest, { [modeId]: rad }, selectorStates).filter((u) =>
+        movedIds.has(u.id)
+      );
+    const ends: Array<[boolean, number, 1 | -1]> = [
+      [limits.boundedNeg, limits.minRad, -1],
+      [limits.boundedPos, limits.maxRad, 1],
+    ];
+    for (const [bounded, rad, dir] of ends) {
+      if (!bounded) continue;
+      const probe = probeBoundaryCollisions(evaluate, rad, dir, session.restParts, session.collisionContext, stationaryIds);
+      for (const id of probe?.obstacleIds ?? []) blockers.add(id);
+    }
+    session.modeLimitBlockers.set(modeId, blockers);
+  }
+  return blockers;
+}
+
 export function getPreviewModeLimits(
   session: PreviewSession,
   modeId: string,
   activeModeValues?: Record<string, number>,
   selectorStates?: Record<string, -1 | 0 | 1>
 ): MotionLimits {
+  // The range of a motion depends on another posed motion in two ways only. A motion of the same
+  // assembly poses its parts too, so its value counts, unless it merely spins parts in place
+  // (a wheel on its axle). A motion elsewhere takes its parts out of the obstacles, which only
+  // widens the range if one of them is what stops this motion on its own, and never depends on
+  // how far it is posed. Anything else would rescan the whole range on every frame it moves.
+  const asmOf = (id: string) =>
+    session.analysis.assemblies.find((a) => getAssemblyModes(a).some((m) => m.id === id))?.id;
+  const ownAsm = asmOf(modeId);
   const otherActiveEntries = Object.entries(activeModeValues ?? {})
     .filter(([k, v]) => k !== modeId && Math.abs(v) > 1e-4)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const coupledEntries = otherActiveEntries.filter(
+    ([k]) => asmOf(k) === ownAsm && modeChangesOccupiedSpace(session, k)
+  );
+  let elsewhereIds: string[] = [];
+  if (otherActiveEntries.length > 0) {
+    const alone = getPreviewModeLimits(session, modeId, undefined, selectorStates);
+    const blockers = getModeLimitBlockers(session, modeId, alone, selectorStates);
+    elsewhereIds = otherActiveEntries
+      .filter(([k]) => asmOf(k) !== ownAsm && [...getModePartIds(session.analysis, k)].some((id) => blockers.has(id)))
+      .map(([k]) => k);
+    if (coupledEntries.length === 0 && elsewhereIds.length === 0) return alone;
+  }
   const cacheKey =
     otherActiveEntries.length === 0
       ? modeId
-      : `${modeId}|${otherActiveEntries.map(([k, v]) => `${k}=${v.toFixed(2)}`).join(',')}`;
+      : `${modeId}|${coupledEntries.map(([k, v]) => `${k}=${v.toFixed(2)}`).join(',')}|${elsewhereIds.join(',')}`;
   let cached = session.modeLimits.get(cacheKey);
   if (!cached) {
     const catchSel = (session.analysis.gearboxSelectors ?? []).find(
@@ -550,12 +618,16 @@ export function getPreviewModeLimits(
     const modeMovedIds = getModePartIds(session.analysis, modeId);
     const otherValuesObj: Record<string, number> = {};
     const allMovedIds = new Set(modeMovedIds);
-    for (const [k, v] of otherActiveEntries) {
+    for (const [k, v] of coupledEntries) {
       otherValuesObj[k] = v;
       for (const id of getModePartIds(session.analysis, k)) allMovedIds.add(id);
     }
+    const notObstacleIds = new Set(allMovedIds);
+    for (const k of elsewhereIds) {
+      for (const id of getModePartIds(session.analysis, k)) notObstacleIds.add(id);
+    }
     const stationaryIds = new Set(
-      session.restParts.filter((p) => !allMovedIds.has(p.id)).map((p) => p.id)
+      session.restParts.filter((p) => !notObstacleIds.has(p.id)).map((p) => p.id)
     );
     const maxScanRad = getModeMaxScanRad(session.analysis, modeId, session.restParts);
     let lastFeasible = true;
@@ -564,9 +636,7 @@ export function getPreviewModeLimits(
         const res = composePreviewPosesWithMeta(
           session.analysis,
           session.rest,
-          otherActiveEntries.length === 0
-            ? { [modeId]: angleRad }
-            : { ...otherValuesObj, [modeId]: angleRad },
+          { ...otherValuesObj, [modeId]: angleRad },
           selectorStates
         );
         lastFeasible = res.feasible;
@@ -611,7 +681,7 @@ function buildPreviewSession(parts: PartInstance[], connections: Connection[]): 
   const rest = new Map(parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }]));
   const bands = detectRubberBands(parts);
   activeBands = { specs: bands, rest };
-  return {
+  const session: PreviewSession = {
     rest,
     restParts: parts,
     unshiftedRestParts: parts,
@@ -625,6 +695,8 @@ function buildPreviewSession(parts: PartInstance[], connections: Connection[]): 
       { checkRestOverlaps: false }
     ),
     modeLimits: new Map(),
+    modeChangesSpace: new Map(),
+    modeLimitBlockers: new Map(),
     modeBaselineOverlaps: new Map(),
     boundaryProbeCache: new Map(),
     partCount: parts.length,
@@ -638,6 +710,29 @@ function buildPreviewSession(parts: PartInstance[], connections: Connection[]): 
     rubberBands: bands,
     bandModes: findBandModes(analysis, rest, bands),
   };
+  warmChannelLimits(session);
+  return session;
+}
+
+/**
+ * Scans the travel of every remote-control channel while the browser is idle, so the first
+ * press of a control does not stall for the whole scan. Stops once the session is replaced.
+ */
+function warmChannelLimits(session: PreviewSession): void {
+  if (typeof window === 'undefined' || typeof window.requestIdleCallback !== 'function') return;
+  const pending = (session.remoteLayout?.channels ?? []).filter((c) => !c.continuous).map((c) => c.modeId);
+  const next = () => {
+    const modeId = pending.shift();
+    if (!modeId || useStudioStore.getState().previewSession?.modeLimits !== session.modeLimits) return;
+    const limits = getPreviewModeLimits(session, modeId);
+    getModeLimitBlockers(session, modeId, limits);
+    window.requestIdleCallback(next);
+  };
+  window.requestIdleCallback(next);
+}
+
+function skipsLimits(skip: boolean | ReadonlySet<string> | undefined, modeId: string): boolean {
+  return typeof skip === 'boolean' ? skip : Boolean(skip?.has(modeId));
 }
 
 function expandGearboxCoupledValues(
@@ -645,7 +740,7 @@ function expandGearboxCoupledValues(
   selectorStates: Record<string, -1 | 0 | 1>,
   prevValues: Record<string, number>,
   clampedPatch: Record<string, number>,
-  skipLimits: boolean
+  skipLimits: boolean | ReadonlySet<string>
 ): Record<string, number> {
   const engagedByDrive = resolveEngagedGearboxCouplings(session.gearboxCoupling, selectorStates);
   const merged: Record<string, number> = { ...prevValues, ...clampedPatch };
@@ -660,7 +755,7 @@ function expandGearboxCoupledValues(
       }
       if (coupling.targets.length > 0) {
         let deltaDrive = targetVal - prevDrive;
-        if (!skipLimits) {
+        if (!skipsLimits(skipLimits, modeId)) {
           let minDelta = -Infinity;
           let maxDelta = Infinity;
           for (const t of coupling.targets) {
@@ -814,6 +909,25 @@ function applyRestPartsState(
     };
   }
   return { parts: resolved, previewCollisionDebug: null };
+}
+
+/**
+ * The parts the viewport shows: the build up to the current step, without hidden parts, and in
+ * preview only the isolated assembly when one is isolated.
+ */
+export function selectDisplayedParts(
+  s: Pick<StudioState, 'parts' | 'buildStepLimit' | 'hiddenPartIds' | 'editorMode' | 'isolatedAssemblyId'> & {
+    previewSession: { analysis: MechanismAnalysis } | null;
+  }
+): PartInstance[] {
+  const stepParts = s.buildStepLimit !== null ? s.parts.slice(0, s.buildStepLimit) : s.parts;
+  const hiddenSet = new Set(s.hiddenPartIds);
+  const visible = hiddenSet.size > 0 ? stepParts.filter((p) => !hiddenSet.has(p.id)) : stepParts;
+  if (s.editorMode !== 'preview' || !s.isolatedAssemblyId || !s.previewSession) return visible;
+  const asm = s.previewSession.analysis.assemblies.find((a) => a.id === s.isolatedAssemblyId);
+  if (!asm) return visible;
+  const isoSet = new Set(asm.partIds);
+  return visible.filter((p) => isoSet.has(p.id));
 }
 
 export const useStudioStore = create<StudioState>((set, get) => ({
@@ -1103,7 +1217,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const clamped: Record<string, number> = {};
     for (const [modeId, raw] of Object.entries(nextValues)) {
       let val = raw;
-      if (!options?.skipLimits) {
+      if (!skipsLimits(options?.skipLimits, modeId)) {
         const limits = getPreviewModeLimits(
           session,
           modeId,
@@ -1121,7 +1235,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       s.gearboxSelectorStates,
       s.previewModeValues,
       clamped,
-      Boolean(options?.skipLimits)
+      options?.skipLimits ?? false
     );
     const res = composePreviewPosesWithMeta(
       session.analysis,

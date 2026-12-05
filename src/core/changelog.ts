@@ -6,11 +6,25 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.21.1';
+export const APP_VERSION = '0.22.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.22.0',
+    date: '2026-12-05',
+    branch: 'feat/koenigsegg-sim-fluidity',
+    title: 'Simulare mai fluidă, nume mai bune în telecomandă, încadrare doar a ansamblului izolat',
+    changes: [
+      'Limitele de mișcare nu se mai recalculează la fiecare cadru când miști două comenzi deodată: se refolosesc dacă celelalte mișcări nu ating aceleași piese (cadre de 4–9 ms în loc de 150–270 ms).',
+      'Limitele comenzilor din telecomandă se precalculează în fundal după intrarea în previzualizare.',
+      'Telecomanda numește mișcările după ce fac: Direcție, Suspensie față/spate, Ușă stânga/dreapta, Capotă față/spate, Schimbător de viteze.',
+      'Butucii de roată nu mai sunt luați drept motoare.',
+      'În modul izolare, „Încadrează modelul” arată doar ansamblul izolat.',
+      'Selectoarele mișcate de tamburul schimbătorului nu mai au butoane proprii: urmează tamburul, ca într-o cutie secvențială.',
+    ],
+  },
   {
     version: '0.21.1',
     date: '2026-12-03',
