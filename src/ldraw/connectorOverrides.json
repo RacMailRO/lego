@@ -437,9 +437,10 @@
     ]
   },
   "7557": {
-    "note": "Technic Gear 8 Tooth with Clutch on One Side: the clutch hub extends to local z -1.5..-0.5.",
+    "note": "Technic Gear 8 Tooth with Clutch on One Side: the clutch hub extends to local z -1.5..-0.5; the 8 teeth span z -0.4..0.4 (the name-derived gear sat on the clutch bore).",
     "add": [
-      { "kind": "clutch_female", "origin": [0, 0, -1], "axis": [0, 0, 1], "length": 0.9 }
+      { "kind": "clutch_female", "origin": [0, 0, -1], "axis": [0, 0, 1], "length": 0.9 },
+      { "kind": "gear", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0, "gear": { "teeth": 8, "type": "spur", "pitchRadius": 0.5 } }
     ]
   },
   "46834": {

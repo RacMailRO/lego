@@ -68,6 +68,7 @@ export const RemoteControlPanel: React.FC = () => {
   const pressedArrowsRef = useRef<Set<string>>(new Set());
   const layoutRef = useRef<RemoteControlLayout | null>(null);
   const rafRef = useRef<number>(0);
+  const shiftRafRef = useRef<number>(0);
   const lastTimeRef = useRef<number>(0);
 
   const layout = useMemo(() => {
@@ -264,6 +265,53 @@ export const RemoteControlPanel: React.FC = () => {
     };
   }, [previewSession, editorMode]);
 
+  // A gear change in progress outlives the session updates it causes (each ring it shifts)
+  useEffect(() => () => window.cancelAnimationFrame(shiftRafRef.current), []);
+
+  /** The rest position a sequential shifter stands in, or -1 between two. */
+  const detentIndex = (ch: RemoteControlChannel, value: number): number => {
+    const { period, values } = ch.detents!;
+    const phase = ((value % period) + period) % period;
+    // Within a quarter of the closest spacing a shifter still stands in that rest position
+    const sorted = [...values].sort((a, b) => a - b);
+    const spacing = Math.min(...sorted.map((v, i) => (i > 0 ? v - sorted[i - 1] : v + period - sorted[sorted.length - 1])));
+    let best = -1;
+    let bestGap = spacing / 4;
+    values.forEach((v, i) => {
+      const d = Math.abs(v - phase);
+      const gap = Math.min(d, period - d);
+      if (gap < bestGap) {
+        bestGap = gap;
+        best = i;
+      }
+    });
+    return best;
+  };
+
+  /** Turns a sequential shifter on to its next rest position in `dir`: one gear up or down. */
+  const shiftGear = (ch: RemoteControlChannel, dir: 1 | -1) => {
+    const { period, values } = ch.detents!;
+    const from = useStudioStore.getState().previewModeValues[ch.modeId] ?? 0;
+    const base = Math.floor(from / period) * period;
+    const stops = [-1, 0, 1, 2].flatMap((k) => values.map((v) => base + k * period + v));
+    // From a rest position, the next one; from between two, the nearer one that way
+    const at = detentIndex(ch, from);
+    const here = at >= 0 ? stops.reduce((b, v) => (Math.abs(v - from) < Math.abs(b - from) ? v : b)) : from;
+    const ahead = stops.filter((v) => (dir > 0 ? v > here + 1e-3 : v < here - 1e-3));
+    if (ahead.length === 0) return;
+    const to = dir > 0 ? Math.min(...ahead) : Math.max(...ahead);
+    window.cancelAnimationFrame(shiftRafRef.current);
+    const t0 = performance.now();
+    const durationMs = 350;
+    const step = (now: number) => {
+      const k = Math.min(1, (now - t0) / durationMs);
+      const eased = k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2;
+      setPreviewModesBatch({ [ch.modeId]: from + (to - from) * eased });
+      if (k < 1) shiftRafRef.current = window.requestAnimationFrame(step);
+    };
+    shiftRafRef.current = window.requestAnimationFrame(step);
+  };
+
   const togglePlay = (ch: RemoteControlChannel) => {
     const key = `play-${ch.id}`;
     const next = new Set(playingIds);
@@ -284,7 +332,7 @@ export const RemoteControlPanel: React.FC = () => {
 
   const anyMoved =
     Object.values(previewModeValues).some((v) => Math.abs(v) > 1e-4) ||
-    Object.values(gearboxSelectorStates).some((st) => st !== 0);
+    layout.selectors.some((sel) => (gearboxSelectorStates[sel.id] ?? 0) !== (sel.restState ?? 0));
 
   if (collapsed) {
     return (
@@ -692,6 +740,31 @@ export const RemoteControlPanel: React.FC = () => {
                   </div>
                 </div>
 
+                {ch.detents ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => shiftGear(ch, -1)}
+                      className="p-1 rounded bg-neutral-800 hover:bg-emerald-700/60 active:bg-emerald-600 text-neutral-200"
+                      title="Treapta anterioară"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <div className="flex-1 text-center text-[11px] font-semibold text-emerald-300">
+                      {detentIndex(ch, rad) >= 0
+                        ? `Treapta ${detentIndex(ch, rad) + 1} / ${ch.detents.values.length}`
+                        : 'Între trepte'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => shiftGear(ch, 1)}
+                      className="p-1 rounded bg-neutral-800 hover:bg-emerald-700/60 active:bg-emerald-600 text-neutral-200"
+                      title="Treapta următoare"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -738,6 +811,7 @@ export const RemoteControlPanel: React.FC = () => {
                     <ChevronRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
+                )}
               </div>
             );
           })}

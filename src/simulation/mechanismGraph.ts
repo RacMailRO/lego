@@ -66,6 +66,8 @@ export interface GearboxSelectorSpec {
   ringPartId: string;
   slideAxis: Vec3;
   shiftDistance: number;
+  /** The side the ring already grips in the built model (0: built in neutral). States are absolute. */
+  restState?: -1 | 1;
   negGearPartId?: string;
   posGearPartId?: string;
   negLabel?: string;

@@ -3,7 +3,8 @@ import { getPartDefinition } from '../parts/library';
 import {
   buildGearboxCouplingTable,
   computeModeStrokeRate,
-  resolveEngagedGearboxCouplings,
+  engagedDriveTrain,
+  shiftDetents,
 } from './gearboxCoupling';
 import { getAssemblyModes } from './kinematicSolver';
 import {
@@ -32,6 +33,8 @@ export interface RemoteControlChannel {
   continuous: boolean;
   speedRadPerSec: number;
   boundedHint: boolean;
+  /** A sequential shifter: the mode values it rests in, one per gear, over one turn of `period`. */
+  detents?: { period: number; values: number[] };
 }
 
 export interface PairedTreadsControl {
@@ -530,7 +533,6 @@ export function discoverRemoteControls(
 
   // Build coupling table in neutral rest space for stateful selector preservation
   const couplingTable = buildGearboxCouplingTable(analysis);
-  const engagedByDrive = resolveEngagedGearboxCouplings(couplingTable, selectorStates);
   const allModeById = new Map<string, AssemblyMode>();
   for (const asm of analysis.assemblies) {
     for (const m of getAssemblyModes(asm)) allModeById.set(m.id, m);
@@ -560,75 +562,47 @@ export function discoverRemoteControls(
     let continuous = false;
     let boundedHint = false;
     let speedRadPerSec = 1.6;
+    let detents: { period: number; values: number[] } | null = null;
 
     if (c.role === 'drive') {
       label = c.hasMotor ? 'Motor principal' : 'Antrenare principală';
-      const coupling = engagedByDrive.get(c.mode.id);
-      if (coupling?.locked) {
+      const train = engagedDriveTrain(couplingTable, selectorStates, c.mode.id);
+      if (!train) {
         continuous = false;
         boundedHint = true;
         speedRadPerSec = 0;
         subtitle = 'Blocat (trepte conflictuale)';
-      } else if (coupling && coupling.targets.length === 1) {
-        const t = coupling.targets[0];
-        const bMode = allModeById.get(t.branchModeId);
-        modeId = t.branchModeId;
-        const combined = new Set(c.memberIds);
-        let bHasActuator = false;
-        for (const m of bMode?.members ?? []) {
-          combined.add(m.partId);
-          if (hasActuatorPart.has(m.partId)) bHasActuator = true;
-        }
-        memberCount = combined.size;
-        const bClosedLoop = compByMechId.get(t.branchModeId) ?? false;
-        const hasEngagedActuator = c.hasActuator || c.isClosedLoop || bHasActuator || bClosedLoop;
-        continuous = !hasEngagedActuator;
-        boundedHint = hasEngagedActuator;
-        const strokeRate = bMode ? computeModeStrokeRate(bMode, partById) : 0;
-        speedRadPerSec =
-          strokeRate > 1e-4
-            ? Math.max(0.35, Math.min(14.0, 1.0 / strokeRate))
-            : hasEngagedActuator
-              ? 4.0
-              : 2.6;
-        subtitle =
-          selectors.length > 0
-            ? summarizeEngagedSelectors(selectors, selectorStates)
-            : `${memberCount} piese · transmisie`;
-      } else if (coupling && coupling.targets.length > 1) {
-        const combined = new Set(c.memberIds);
-        let maxDriveStroke = computeModeStrokeRate(c.mode, partById);
-        for (const t of coupling.targets) {
-          const bMode = allModeById.get(t.branchModeId);
-          if (!bMode) continue;
-          for (const m of bMode.members) combined.add(m.partId);
-          const rate = computeModeStrokeRate(bMode, partById) * Math.abs(t.ratioToBranch);
-          if (rate > maxDriveStroke) maxDriveStroke = rate;
-        }
-        memberCount = combined.size;
-        continuous = false;
-        boundedHint = true;
-        speedRadPerSec =
-          maxDriveStroke > 1e-4 ? Math.max(0.4, Math.min(14.0, 1.0 / maxDriveStroke)) : 4.5;
-        subtitle =
-          selectors.length > 0
-            ? summarizeEngagedSelectors(selectors, selectorStates)
-            : `${memberCount} piese · transmisie`;
       } else {
-        const hasEngagedActuator = c.hasActuator || c.isClosedLoop;
+        // The engaged gears make one drive train: its parts, actuators and fastest stroke count
+        const combined = new Set(c.memberIds);
+        let hasEngagedActuator = c.hasActuator || c.isClosedLoop;
+        let maxStroke = computeModeStrokeRate(c.mode, partById);
+        const actuated: string[] = [];
+        for (const [otherId, turn] of train) {
+          const other = otherId === c.mode.id ? undefined : allModeById.get(otherId);
+          if (!other) continue;
+          let otherActuated = compByMechId.get(otherId) ?? false;
+          for (const m of other.members) {
+            combined.add(m.partId);
+            if (hasActuatorPart.has(m.partId)) otherActuated = true;
+          }
+          if (otherActuated) {
+            hasEngagedActuator = true;
+            actuated.push(otherId);
+          }
+          maxStroke = Math.max(maxStroke, computeModeStrokeRate(other, partById) * Math.abs(turn));
+        }
+        // The control reads in the units of the one mechanism the drive works, when it works one
+        if (actuated.length === 1) modeId = actuated[0];
+        memberCount = combined.size;
         continuous = !hasEngagedActuator;
         boundedHint = hasEngagedActuator;
-        const strokeRate = computeModeStrokeRate(c.mode, partById);
         speedRadPerSec =
-          hasEngagedActuator && strokeRate > 1e-4
-            ? Math.max(0.35, Math.min(14.0, 1.0 / strokeRate))
-            : hasEngagedActuator
-              ? 6.5
-              : 2.6;
+          maxStroke > 1e-4 ? Math.max(0.35, Math.min(14.0, 1.0 / maxStroke)) : hasEngagedActuator ? 4.5 : 2.6;
         subtitle =
           selectors.length > 0
             ? summarizeEngagedSelectors(selectors, selectorStates)
-            : `${c.effectiveCount} piese · transmisie`;
+            : `${memberCount} piese · transmisie`;
       }
     } else if (c.role === 'turntable') {
       label = 'Placă turnantă (360°)';
@@ -650,6 +624,7 @@ export function discoverRemoteControls(
     } else {
       if (drumModeIds.has(c.mode.id)) {
         label = 'Schimbător de viteze';
+        detents = shiftDetents(selectors, c.mode.id);
       } else {
         const { base, place } = describeMechanism(c, c.tyres, partById, frame);
         label = [base, place.along, place.across].filter(Boolean).join(' ');
@@ -683,8 +658,19 @@ export function discoverRemoteControls(
       continuous,
       speedRadPerSec,
       boundedHint,
+      ...(detents && detents.values.length > 1 ? { detents } : {}),
     };
   });
+
+  // Drives the engaged gears join turn as one: keep one control for each drive train
+  const trainMates = new Set<string>();
+  const kept = channels.filter((ch) => {
+    if (ch.role !== 'drive') return true;
+    if (trainMates.has(ch.modeId)) return false;
+    for (const id of engagedDriveTrain(couplingTable, selectorStates, ch.modeId)?.keys() ?? []) trainMates.add(id);
+    return true;
+  });
+  channels.splice(0, channels.length, ...kept);
 
   // Two motions still named alike are numbered
   const seen = new Map<string, number>();

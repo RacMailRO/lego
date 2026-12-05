@@ -11,7 +11,7 @@ import { getPartDefinition } from '../parts/library';
 import { getPartWorldBounds, getPartWorldMinY } from '../parts/partBounds';
 import type { PartInstance } from '../core/types';
 import { analyzeMechanisms } from './mechanismGraph';
-import { applyGearboxSelectorStates } from './sceneMobility';
+import { buildGearboxCouplingTable, engagedDriveTrain } from './gearboxCoupling';
 import { composePreviewPosesWithMeta, getAssemblyModes } from './kinematicSolver';
 import { toWorldConnectors } from './mateDetector';
 import { getPartLocalConnectors } from './sceneMates';
@@ -252,13 +252,18 @@ describe('Library model mechanics', () => {
     expect(selectors).toHaveLength(3);
     const crank = ofKind('ldraw-2853').find((p) => modes.some((m) => movesIn(m, p.id) && m.members.length > 20))!;
     expect(crank).toBeDefined();
-    const engineDrivesWheels = (ms: typeof modes) =>
-      ms.some((m) => movesIn(m, crank.id) && hubs.some((h) => movesIn(m, h.id)));
-    expect(engineDrivesWheels(modes)).toBe(false);
+    // Every ring is analysed in neutral; a shifted ring joins the engine to the wheels through the
+    // coupling of its clutch gear
+    const table = buildGearboxCouplingTable(analysis);
+    const engineMode = modes.find((m) => movesIn(m, crank.id) && m.members.length > 20)!;
+    const engineDrivesWheels = (states: Record<string, -1 | 0 | 1>) =>
+      [...(engagedDriveTrain(table, states, engineMode.id)?.keys() ?? [])].some((id) => {
+        const m = modes.find((x) => x.id === id);
+        return m !== undefined && hubs.some((h) => movesIn(m, h.id));
+      });
+    expect(engineDrivesWheels({})).toBe(false);
     for (const sel of selectors) {
-      const shifted = applyGearboxSelectorStates(parts, selectors, { [sel.id]: sel.posGearPartId ? 1 : -1 });
-      const shiftedModes = analyzeMechanisms(shifted, []).assemblies.flatMap(getAssemblyModes);
-      expect(engineDrivesWheels(shiftedModes), sel.label).toBe(true);
+      expect(engineDrivesWheels({ [sel.id]: sel.posGearPartId ? 1 : -1 }), sel.label).toBe(true);
     }
   }, 120000);
 });

@@ -173,12 +173,12 @@ export function composePreviewPosesWithMeta(
     for (const sel of analysis.gearboxSelectors ?? []) {
       // Lever- and drum-driven rings are placed by their lever or drum below
       if (sel.catchCluster?.modeId || sel.drum?.modeId) continue;
-      const st = selectorStates[sel.id] ?? 0;
-      if (st === 0) continue;
+      const shift = (selectorStates[sel.id] ?? sel.restState ?? 0) - (sel.restState ?? 0);
+      if (shift === 0) continue;
       const ringPose = poseOf(sel.ringPartId);
       if (ringPose) {
         axis.set(...sel.slideAxis).normalize();
-        ringPose.position.addScaledVector(axis, st * sel.shiftDistance);
+        ringPose.position.addScaledVector(axis, shift * sel.shiftDistance);
         activePartIds.add(sel.ringPartId);
         selectorDrivenRingIds.add(sel.ringPartId);
       }

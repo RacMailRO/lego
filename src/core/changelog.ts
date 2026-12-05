@@ -6,11 +6,25 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.22.0';
+export const APP_VERSION = '0.23.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.23.0',
+    date: '2026-12-05',
+    branch: 'feat/sequential-gearbox',
+    title: 'Cutie de viteze secvențială funcțională: 9 trepte schimbate dintr-un singur buton',
+    changes: [
+      'Inelele de cuplare sunt analizate în neutru; treapta în care a fost construit modelul devine starea de pornire (înainte, inelele cuplate la construcție sudau toată cutia într-o singură treaptă).',
+      'Treptele cuplate se înlănțuie prin toți arborii cutiei (intrare, intermediar, ieșire); două căi cu rapoarte diferite blochează cutia, ca în realitate.',
+      'Inelele urmează tamburul sau maneta în timp ce se mișcă, nu doar la eliberare; din telecomandă schimbătorul nu cupla nimic înainte.',
+      'Schimbătorul de viteze din telecomandă are butoane treaptă anterioară / următoare care se opresc în pozițiile tamburului (9 la 42232).',
+      'Roata dințată 7557 (8 dinți cu cuplaj) are dinții la locul lor și angrenează.',
+      'Ramurile cutiei se numesc Motor cu pistoane / Diferențial în loc de Actuator.',
+    ],
+  },
   {
     version: '0.22.0',
     date: '2026-12-05',
