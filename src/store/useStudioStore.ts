@@ -195,6 +195,8 @@ export interface StudioState {
   showEdges: boolean;
   /** Debug overlay: draw the physical connectors of the selected parts */
   showConnectors: boolean;
+  /** Draw the parts that stop a motion (X-ray) in the scene; their names are listed either way. */
+  showCollisionXRay: boolean;
   /** Temporary fixed/anchored part IDs for Connect & Align mode */
   alignPinnedIds: string[];
   /** Optional 3D gizmo mode inside Connect & Align tool for constrained dragging */
@@ -281,6 +283,7 @@ export interface StudioState {
   setActivePivotConnectionId: (id: string | null) => void;
   setShowEdges: (show: boolean) => void;
   setShowConnectors: (show: boolean) => void;
+  setShowCollisionXRay: (show: boolean) => void;
   setViewportTheme: (theme: 'dark' | 'light') => void;
   setRenderStyle: (style: 'matte' | 'clay' | 'glossy') => void;
   setBuildStepsOpen: (open: boolean) => void;
@@ -538,7 +541,8 @@ function getModeLimitBlockers(
   limits: MotionLimits,
   selectorStates?: Record<string, -1 | 0 | 1>
 ): Set<string> {
-  let blockers = session.modeLimitBlockers.get(modeId);
+  const key = `${modeId}@${limits.minRad.toFixed(4)},${limits.maxRad.toFixed(4)}`;
+  let blockers = session.modeLimitBlockers.get(key);
   if (!blockers) {
     blockers = new Set<string>();
     const movedIds = getModePartIds(session.analysis, modeId);
@@ -556,7 +560,7 @@ function getModeLimitBlockers(
       const probe = probeBoundaryCollisions(evaluate, rad, dir, session.restParts, session.collisionContext, stationaryIds);
       for (const id of probe?.obstacleIds ?? []) blockers.add(id);
     }
-    session.modeLimitBlockers.set(modeId, blockers);
+    session.modeLimitBlockers.set(key, blockers);
   }
   return blockers;
 }
@@ -581,84 +585,98 @@ export function getPreviewModeLimits(
   const coupledEntries = otherActiveEntries.filter(
     ([k]) => asmOf(k) === ownAsm && modeChangesOccupiedSpace(session, k)
   );
-  let elsewhereIds: string[] = [];
-  if (otherActiveEntries.length > 0) {
-    const alone = getPreviewModeLimits(session, modeId, undefined, selectorStates);
-    const blockers = getModeLimitBlockers(session, modeId, alone, selectorStates);
-    elsewhereIds = otherActiveEntries
-      .filter(([k]) => asmOf(k) !== ownAsm && [...getModePartIds(session.analysis, k)].some((id) => blockers.has(id)))
-      .map(([k]) => k);
-    if (coupledEntries.length === 0 && elsewhereIds.length === 0) return alone;
-  }
-  const cacheKey =
-    otherActiveEntries.length === 0
-      ? modeId
-      : `${modeId}|${coupledEntries.map(([k, v]) => `${k}=${v.toFixed(2)}`).join(',')}|${elsewhereIds.join(',')}`;
-  let cached = session.modeLimits.get(cacheKey);
-  if (!cached) {
-    const catchSel = (session.analysis.gearboxSelectors ?? []).find(
-      (sel) => sel.catchCluster?.modeId === modeId
-    );
-    if (catchSel?.catchCluster && Math.abs(catchSel.catchCluster.angleForPosShift) > 1e-6) {
-      const minAbs = catchSel.negGearPartId ? -1 : 0;
-      const maxAbs = catchSel.posGearPartId ? 1 : 0;
-      const stepRad =
-        catchSel.catchCluster.angleForPosShift / (catchSel.catchCluster.modeAxisSign ?? 1);
-      const a1 = minAbs * stepRad;
-      const a2 = maxAbs * stepRad;
-      cached = {
-        minRad: Math.min(a1, a2),
-        maxRad: Math.max(a1, a2),
-        boundedNeg: true,
-        boundedPos: true,
-      };
-      session.modeLimits.set(cacheKey, cached);
-      return cached;
-    }
-
-    const modeMovedIds = getModePartIds(session.analysis, modeId);
-    const otherValuesObj: Record<string, number> = {};
-    const allMovedIds = new Set(modeMovedIds);
-    for (const [k, v] of coupledEntries) {
-      otherValuesObj[k] = v;
-      for (const id of getModePartIds(session.analysis, k)) allMovedIds.add(id);
-    }
-    const notObstacleIds = new Set(allMovedIds);
-    for (const k of elsewhereIds) {
-      for (const id of getModePartIds(session.analysis, k)) notObstacleIds.add(id);
-    }
-    const stationaryIds = new Set(
-      session.restParts.filter((p) => !notObstacleIds.has(p.id)).map((p) => p.id)
-    );
-    const maxScanRad = getModeMaxScanRad(session.analysis, modeId, session.restParts);
-    let lastFeasible = true;
-    cached = findMotionLimits(
-      (angleRad) => {
-        const res = composePreviewPosesWithMeta(
-          session.analysis,
-          session.rest,
-          { ...otherValuesObj, [modeId]: angleRad },
-          selectorStates
-        );
-        lastFeasible = res.feasible;
-        return allMovedIds.size > 0
-          ? res.updates.filter((u) => allMovedIds.has(u.id))
-          : res.updates;
-      },
-      session.restParts,
-      session.collisionContext,
-      stationaryIds,
-      maxScanRad,
-      () => lastFeasible
-    );
-    if (otherActiveEntries.length > 0 && session.modeLimits.size > 64) {
-      for (const k of session.modeLimits.keys()) {
-        if (k.includes('|')) session.modeLimits.delete(k);
+  const scan = (coupled: Array<[string, number]>, elsewhereIds: string[]): MotionLimits => {
+    const cacheKey =
+      coupled.length === 0 && elsewhereIds.length === 0
+        ? modeId
+        : `${modeId}|${coupled.map(([k, v]) => `${k}=${v.toFixed(2)}`).join(',')}|${elsewhereIds.join(',')}`;
+    let cached = session.modeLimits.get(cacheKey);
+    if (!cached) {
+      const catchSel = (session.analysis.gearboxSelectors ?? []).find(
+        (sel) => sel.catchCluster?.modeId === modeId
+      );
+      if (catchSel?.catchCluster && Math.abs(catchSel.catchCluster.angleForPosShift) > 1e-6) {
+        const minAbs = catchSel.negGearPartId ? -1 : 0;
+        const maxAbs = catchSel.posGearPartId ? 1 : 0;
+        const stepRad =
+          catchSel.catchCluster.angleForPosShift / (catchSel.catchCluster.modeAxisSign ?? 1);
+        const a1 = minAbs * stepRad;
+        const a2 = maxAbs * stepRad;
+        cached = {
+          minRad: Math.min(a1, a2),
+          maxRad: Math.max(a1, a2),
+          boundedNeg: true,
+          boundedPos: true,
+        };
+        session.modeLimits.set(cacheKey, cached);
+        return cached;
       }
+
+      const modeMovedIds = getModePartIds(session.analysis, modeId);
+      const otherValuesObj: Record<string, number> = {};
+      const allMovedIds = new Set(modeMovedIds);
+      for (const [k, v] of coupled) {
+        otherValuesObj[k] = v;
+        for (const id of getModePartIds(session.analysis, k)) allMovedIds.add(id);
+      }
+      const notObstacleIds = new Set(allMovedIds);
+      for (const k of elsewhereIds) {
+        for (const id of getModePartIds(session.analysis, k)) notObstacleIds.add(id);
+      }
+      const stationaryIds = new Set(
+        session.restParts.filter((p) => !notObstacleIds.has(p.id)).map((p) => p.id)
+      );
+      const maxScanRad = getModeMaxScanRad(session.analysis, modeId, session.restParts);
+      let lastFeasible = true;
+      cached = findMotionLimits(
+        (angleRad) => {
+          const res = composePreviewPosesWithMeta(
+            session.analysis,
+            session.rest,
+            { ...otherValuesObj, [modeId]: angleRad },
+            selectorStates
+          );
+          lastFeasible = res.feasible;
+          return allMovedIds.size > 0
+            ? res.updates.filter((u) => allMovedIds.has(u.id))
+            : res.updates;
+        },
+        session.restParts,
+        session.collisionContext,
+        stationaryIds,
+        maxScanRad,
+        () => lastFeasible
+      );
+      if (cacheKey !== modeId && session.modeLimits.size > 64) {
+        for (const k of session.modeLimits.keys()) {
+          if (k.includes('|')) session.modeLimits.delete(k);
+        }
+      }
+      session.modeLimits.set(cacheKey, cached);
     }
-    session.modeLimits.set(cacheKey, cached);
+    return cached;
+  };
+
+  const alone = scan([], []);
+  if (otherActiveEntries.length === 0) return alone;
+  // A posed motion elsewhere stops being an obstacle; once it is out of the way the next stop may
+  // be another posed motion (a clamshell behind both a hood and the doors), so repeat until no
+  // posed motion's part is what stops this one
+  const elsewhereIds: string[] = [];
+  let reach = alone;
+  for (;;) {
+    const blockers = getModeLimitBlockers(session, modeId, reach, selectorStates);
+    const more = otherActiveEntries
+      .filter(([k]) => !elsewhereIds.includes(k) && asmOf(k) !== ownAsm)
+      .filter(([k]) => [...getModePartIds(session.analysis, k)].some((id) => blockers.has(id)))
+      .map(([k]) => k);
+    if (more.length === 0) break;
+    elsewhereIds.push(...more);
+    elsewhereIds.sort();
+    reach = scan([], elsewhereIds);
   }
-  return cached;
+  if (coupledEntries.length === 0) return reach;
+  return scan(coupledEntries, elsewhereIds);
 }
 
 /**
@@ -1002,6 +1020,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   activePivotConnectionId: null,
   showEdges: true,
   showConnectors: false,
+  showCollisionXRay: false,
   alignPinnedIds: [],
   connectGizmoMode: 'off',
   connectJointTolerance: 0.05,
@@ -1848,6 +1867,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   setActivePivotConnectionId: (id) => set({ activePivotConnectionId: id }),
   setShowEdges: (show) => set({ showEdges: show }),
   setShowConnectors: (show) => set({ showConnectors: show }),
+  setShowCollisionXRay: (show) => set({ showCollisionXRay: show }),
   setViewportTheme: (theme) => set({ viewportTheme: theme }),
   setRenderStyle: (style) => set({ renderStyle: style }),
   setBuildStepsOpen: (open) =>

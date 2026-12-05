@@ -6,11 +6,24 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.24.0';
+export const APP_VERSION = '0.25.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.25.0',
+    date: '2026-12-05',
+    branch: 'feat/xray-optional-door-direction',
+    title: 'X-ray opțional, uși în același sens, capota spate se deschide complet',
+    changes: [
+      'X-ray-ul pieselor care opresc o mișcare nu mai apare implicit în scenă; se activează din bara din dreapta (Oprit de coliziune → X-Ray în scenă). Numele pieselor se văd în continuare.',
+      'O mișcare care pleacă din repaus într-un singur sens se deschide cu ▶ și grade pozitive: ușile oglindite se deschid acum la fel.',
+      'Limita unei mișcări ține cont de toate mișcările deschise care o opreau, nu doar de prima: capota spate a lui 42232 se deschide 43° cu capota față și ușile deschise (înainte rămânea la 14°).',
+      'Un mecanism fără roți dințate, buclă sau actuator nu mai e considerat automat rotire liberă: capota față se oprește în caroserie (0–40°) în loc să treacă prin ea.',
+      'Mișcările cu opritoare de peste o tură își arată din nou unghiul întreg (nu modulo 360).',
+    ],
+  },
   {
     version: '0.24.0',
     date: '2026-12-05',

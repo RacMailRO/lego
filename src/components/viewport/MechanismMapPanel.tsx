@@ -38,6 +38,8 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({
   const commitGearboxSelectorFromMode = useStudioStore((s) => s.commitGearboxSelectorFromMode);
   const autoResolveOverlaps = useStudioStore((s) => s.autoResolveOverlaps);
   const previewCollisionDebug = useStudioStore((s) => s.previewCollisionDebug);
+  const showCollisionXRay = useStudioStore((s) => s.showCollisionXRay);
+  const setShowCollisionXRay = useStudioStore((s) => s.setShowCollisionXRay);
   const collisionCount = useStudioStore((s) => s.previewCollisionCount);
   const restOverlapCount = previewSession?.collisionContext.restOverlaps.size ?? 0;
 
@@ -490,7 +492,18 @@ export const MechanismMapPanel: React.FC<MechanismMapPanelProps> = ({
               className="rounded border border-orange-500/40 bg-orange-950/30 px-2 py-1 text-[10px] space-y-0.5"
               data-testid="collision-xray-legend"
             >
-              <div className="font-semibold text-orange-300">X-Ray coliziune activ:</div>
+              <label className="flex items-center justify-between gap-2 font-semibold text-orange-300 cursor-pointer">
+                <span>Oprit de coliziune</span>
+                <span className="inline-flex items-center gap-1 font-normal text-neutral-300">
+                  <input
+                    type="checkbox"
+                    checked={showCollisionXRay}
+                    onChange={(e) => setShowCollisionXRay(e.target.checked)}
+                    className="accent-orange-400"
+                  />
+                  X-Ray în scenă
+                </span>
+              </label>
               <div className="text-amber-200 truncate" title={collisionDebugNames.moving.join(', ')}>
                 Mobil (portocaliu): {collisionDebugNames.moving.join(', ')}
               </div>
