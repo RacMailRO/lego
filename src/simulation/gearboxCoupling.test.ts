@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { engagedDriveTrain, type GearboxBranchLink, type GearboxCouplingTable } from './gearboxCoupling';
+import { engagedDriveTrain, engageSelectors, type GearboxBranchLink, type GearboxCouplingTable } from './gearboxCoupling';
 
 /** Two-stage box: input A, layshaft B, output C; ring r1/r2 join A-B at 2 or 3, ring r3 joins B-C at 0.5. */
 function table(): GearboxCouplingTable {
@@ -42,5 +42,18 @@ describe('engagedDriveTrain', () => {
 
   it('locks when two engaged rings demand different turns of one shaft', () => {
     expect(engagedDriveTrain(table(), { r1: -1, r2: -1 }, 'A')).toBeNull();
+  });
+});
+
+describe('engageSelectors', () => {
+  it('lets a ring into a gear only once the ring holding that shaft has let go', () => {
+    const t = table();
+    // r2 reaches its gear while r1 still grips the layshaft at another ratio: it waits in neutral
+    const mid = engageSelectors(t, { r1: -1, r2: 0, r3: -1 }, { r2: -1 });
+    expect(mid).toEqual({ r1: -1, r2: 0, r3: -1 });
+    // once r1 lets go, r2 engages and the train runs at its ratio
+    const done = engageSelectors(t, mid, { r1: 0, r2: -1 });
+    expect(done).toEqual({ r1: 0, r2: -1, r3: -1 });
+    expect(engagedDriveTrain(t, done, 'A')?.get('C')).toBeCloseTo(1.5);
   });
 });

@@ -91,19 +91,22 @@ export const RemoteControlPanel: React.FC = () => {
   // button. The scans are cached per session and run one per tick so the panel stays responsive.
   const [unboundedModeIds, setUnboundedModeIds] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
-    setUnboundedModeIds(new Set());
-    if (!previewSession || !layout) return undefined;
+    if (!previewSession || !layout) {
+      setUnboundedModeIds(new Set());
+      return undefined;
+    }
     const pending = layout.channels.filter((c) => !c.continuous && c.speedRadPerSec > 0).map((c) => c.modeId);
     let timer = 0;
     const found = new Set<string>();
     const step = () => {
       const modeId = pending.shift();
-      if (!modeId) return;
-      const lim = getPreviewModeLimits(previewSession, modeId);
-      if (!lim.boundedNeg && !lim.boundedPos) {
-        found.add(modeId);
-        setUnboundedModeIds(new Set(found));
+      // Published once the scan ends, so a gear change (a new session) does not blink the buttons
+      if (!modeId) {
+        setUnboundedModeIds(found);
+        return;
       }
+      const lim = getPreviewModeLimits(previewSession, modeId);
+      if (!lim.boundedNeg && !lim.boundedPos) found.add(modeId);
       timer = window.setTimeout(step, 30);
     };
     timer = window.setTimeout(step, 200);
@@ -219,6 +222,9 @@ export const RemoteControlPanel: React.FC = () => {
     stopLoopIfIdle();
   };
 
+  // Rebuilt only with the session (a new model or analysis): a gear change replaces the session
+  // object, and must not stop the motions running while it happens.
+  const sessionRest = previewSession?.rest;
   useEffect(() => {
     const holds = activeHoldsRef.current;
     const arrows = pressedArrowsRef.current;
@@ -226,7 +232,7 @@ export const RemoteControlPanel: React.FC = () => {
       k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight';
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (editorMode !== 'preview' || !previewSession || !isArrow(e.key)) return;
+      if (editorMode !== 'preview' || !sessionRest || !isArrow(e.key)) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       e.preventDefault();
@@ -263,7 +269,7 @@ export const RemoteControlPanel: React.FC = () => {
         rafRef.current = 0;
       }
     };
-  }, [previewSession, editorMode]);
+  }, [sessionRest, editorMode]);
 
   // A gear change in progress outlives the session updates it causes (each ring it shifts)
   useEffect(() => () => window.cancelAnimationFrame(shiftRafRef.current), []);
@@ -329,6 +335,10 @@ export const RemoteControlPanel: React.FC = () => {
   if (layout.selectors.length === 0 && !layout.hasGearboxSlide && layout.channels.length === 0) {
     return null;
   }
+
+  // A drum-shifted ring follows its drum, whose channel shows the gear: only rings shifted by
+  // hand need a row here
+  const handSelectors = layout.selectors.filter((sel) => !sel.drum?.modeId);
 
   const anyMoved =
     Object.values(previewModeValues).some((v) => Math.abs(v) > 1e-4) ||
@@ -501,9 +511,9 @@ export const RemoteControlPanel: React.FC = () => {
         </div>
 
         {/* Selectoare cutie / cuplaje */}
-        {(layout.selectors.length > 0 || layout.hasGearboxSlide) && (
+        {(handSelectors.length > 0 || layout.hasGearboxSlide) && (
           <div className="space-y-1.5 rounded-lg bg-amber-950/20 border border-amber-500/30 p-2">
-            {layout.selectors.map((sel) => {
+            {handSelectors.map((sel) => {
               const st = gearboxSelectorStates[sel.id] ?? 0;
               const branchModes = layout.selectorBranchModes?.[sel.id];
               const negActivePose = Boolean(
@@ -525,8 +535,6 @@ export const RemoteControlPanel: React.FC = () => {
                           : 'Neutru'}
                     </span>
                   </div>
-                  {/* A drum-shifted ring follows its drum: one shift input moves every ring it drives */}
-                  {!sel.drum?.modeId && (
                   <div className={`grid ${cols === 3 ? 'grid-cols-3' : 'grid-cols-2'} gap-1`}>
                     {sel.negGearPartId && (
                       <button
@@ -580,7 +588,6 @@ export const RemoteControlPanel: React.FC = () => {
                       </button>
                     )}
                   </div>
-                  )}
                 </div>
               );
             })}
@@ -679,20 +686,28 @@ export const RemoteControlPanel: React.FC = () => {
         <div className="space-y-1.5">
           {layout.channels.map((ch) => {
             const rad = previewModeValues[ch.modeId] ?? 0;
-            const deg = Math.round((rad * 180) / Math.PI);
             const cachedLim = previewSession.modeLimits.get(ch.modeId);
-            const sliderMin = cachedLim
-              ? Math.ceil((cachedLim.minRad * 180) / Math.PI)
-              : Math.min(-360, deg - 180);
-            const sliderMax = cachedLim
-              ? Math.floor((cachedLim.maxRad * 180) / Math.PI)
-              : Math.max(360, deg + 180);
             // No stop in either direction: the mechanism can turn freely through 360°
             const freeSpin =
               ch.continuous ||
               unboundedModeIds.has(ch.modeId) ||
               Boolean(cachedLim && !cachedLim.boundedNeg && !cachedLim.boundedPos);
             const playing = playingIds.has(ch.id);
+            // A free turn is shown and set within the current turn (0–360°); the motion itself
+            // keeps counting turns, since the parts it drives may not repeat after one of them
+            const turnRad = 2 * Math.PI;
+            const turnBase = freeSpin ? Math.floor(rad / turnRad) * turnRad : 0;
+            const deg = Math.round(((rad - turnBase) * 180) / Math.PI) % 360;
+            const sliderMin = freeSpin
+              ? 0
+              : cachedLim
+                ? Math.ceil((cachedLim.minRad * 180) / Math.PI)
+                : Math.min(-360, deg - 180);
+            const sliderMax = freeSpin
+              ? 360
+              : cachedLim
+                ? Math.floor((cachedLim.maxRad * 180) / Math.PI)
+                : Math.max(360, deg + 180);
             return (
               <div
                 key={ch.id}
@@ -711,7 +726,7 @@ export const RemoteControlPanel: React.FC = () => {
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {freeSpin && (
+                    {(freeSpin || playing) && (
                       <button
                         type="button"
                         onClick={() => togglePlay(ch)}
@@ -789,7 +804,7 @@ export const RemoteControlPanel: React.FC = () => {
                     value={Math.max(sliderMin, Math.min(sliderMax, deg))}
                     onChange={(e) =>
                       setPreviewModesBatch(
-                        { [ch.modeId]: (Number(e.target.value) * Math.PI) / 180 },
+                        { [ch.modeId]: turnBase + (Number(e.target.value) * Math.PI) / 180 },
                         { skipLimits: ch.continuous }
                       )
                     }
