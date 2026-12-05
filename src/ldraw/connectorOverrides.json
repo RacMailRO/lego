@@ -220,6 +220,30 @@
       { "kind": "ball_stud", "origin": [0, 0, 0], "axis": [0, 0, -1], "length": 0, "radius": 0.3, "cv": true }
     ]
   },
+  "52730": {
+    "note": "Technic Steering CV 8mm Joint Female with 3L Axle: the CV cup at the origin takes the ball of 52731.",
+    "add": [
+      { "kind": "ball_socket", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0, "radius": 0.3, "cv": true }
+    ]
+  },
+  "7659": {
+    "note": "Technic Steering CV 8mm Joint Female with 4L Axle: the CV cup at the origin takes the ball of 52731.",
+    "add": [
+      { "kind": "ball_socket", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0, "radius": 0.3, "cv": true }
+    ]
+  },
+  "52731": {
+    "note": "Technic Steering CV 8mm Joint Male: CV ball at the origin, its axle hole behind it on local -Z.",
+    "add": [
+      { "kind": "ball_stud", "origin": [0, 0, 0], "axis": [0, 0, 1], "length": 0, "radius": 0.3, "cv": true }
+    ]
+  },
+  "7168": {
+    "note": "Technic Steering Wheel Hub with Brake Disc and CV 8mm Joint: the CV cup 1.5 studs inboard (local -Z) takes the ball of 52731.",
+    "add": [
+      { "kind": "ball_socket", "origin": [0, 0, -1.5], "axis": [0, 0, 1], "length": 0, "radius": 0.3, "cv": true }
+    ]
+  },
   "92906": {
     "note": "Technic CV Joint Female Axle: spherical constant-velocity socket at origin.",
     "add": [
