@@ -6,11 +6,21 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.25.1';
+export const APP_VERSION = '0.25.2';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.25.2',
+    date: '2026-12-05',
+    branch: 'feat/engine-drives-gearbox',
+    title: 'Antrenarea principală învârte motorul; treapta schimbă viteza roților',
+    changes: [
+      'Când transmisia are un motor cu pistoane, comanda Antrenare principală rotește motorul cu viteză constantă, iar roțile urmează raportul treptei (la 42232: 0,8 rad/s în treapta 1, 15,8 rad/s în treapta 9).',
+      'Înainte comanda rotea roțile cu viteză fixă și doar motorul își schimba turația la schimbarea treptei.',
+    ],
+  },
   {
     version: '0.25.1',
     date: '2026-12-05',
