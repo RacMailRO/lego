@@ -9,6 +9,7 @@ import { buildCollisionContext, findMotionLimits } from './collision';
 import { composePreviewPosesWithMeta, getAssemblyModes } from './kinematicSolver';
 import { analyzeMechanisms } from './mechanismGraph';
 import { analyzeSceneMobility } from './sceneMobility';
+import { discoverRemoteControls } from './remoteControl';
 
 async function load42232(): Promise<PartInstance[]> {
   const mpdPath = path.resolve(process.cwd(), 'public', 'ldraw', 'models', 'omr', '42232 - Koenigsegg Sadairs Spear.mpd');
@@ -158,5 +159,12 @@ describe('42232 Koenigsegg Sadair Spear mechanical simulation', () => {
     const turns = (m: (typeof modes)[number], id: string) => Math.abs(m.members.find((x) => x.partId === id)?.ratio ?? 0) > 1e-3;
     // One motion turns the differential and both rear wheels: the drive reaches the road
     expect(modes.some((m) => turns(m, casing.id) && rearTyres.every((t) => turns(m, t.id)))).toBe(true);
+    // The main drive runs the piston engine, so the gear engaged sets how fast the wheels turn
+    const selectors = analysis.gearboxSelectors ?? [];
+    const asBuilt: Record<string, -1 | 0 | 1> = Object.fromEntries(selectors.map((sel) => [sel.id, sel.restState ?? 0]));
+    const layout = discoverRemoteControls(analysis, parts, selectors, asBuilt);
+    const drive = layout.channels.find((c) => c.role === 'drive')!;
+    const cranks = new Set((analysis.sliderCranks ?? []).map((sc) => sc.crankPartId));
+    expect(modes.find((m) => m.id === drive.modeId)!.members.some((m) => cranks.has(m.partId))).toBe(true);
   }, 120000);
 });

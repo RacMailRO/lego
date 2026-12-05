@@ -303,6 +303,9 @@ export function discoverRemoteControls(
       .map((p) => p.id)
   );
 
+  // Crankshafts of piston engines: the drive train's power source
+  const crankPartIds = new Set((analysis.sliderCranks ?? []).map((sc) => sc.crankPartId).filter(Boolean));
+
   const mates = analysis.mates ?? [];
   const gearMates = mates.filter((m) => m.joint === 'gear');
   const compByMechId = new Map<string, boolean>();
@@ -599,6 +602,17 @@ export function discoverRemoteControls(
         boundedHint = hasEngagedActuator;
         speedRadPerSec =
           maxStroke > 1e-4 ? Math.max(0.35, Math.min(14.0, 1.0 / maxStroke)) : hasEngagedActuator ? 4.5 : 2.6;
+        // A piston engine in the train is where its power comes from: the control runs the engine
+        // at a speed of its own, so the gear engaged sets how fast the rest turns (the wheels)
+        const engineId = [...train.keys()].find((id) =>
+          (allModeById.get(id)?.members ?? []).some((m) => crankPartIds.has(m.partId) && Math.abs(m.ratio) > 1e-6)
+        );
+        const engineMode = engineId ? allModeById.get(engineId) : undefined;
+        if (engineMode) {
+          modeId = engineMode.id;
+          const stroke = computeModeStrokeRate(engineMode, partById);
+          speedRadPerSec = stroke > 1e-4 ? Math.max(0.35, Math.min(14.0, 1.0 / stroke)) : 2.6;
+        }
         subtitle =
           selectors.length > 0
             ? summarizeEngagedSelectors(selectors, selectorStates)
