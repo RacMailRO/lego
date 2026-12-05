@@ -38,6 +38,7 @@ import {
   buildGearboxCouplingTable,
   computeModeStrokeRate,
   drivenSelectorState,
+  engageSelectors,
   engagedDriveTrain,
   type GearboxCouplingTable,
 } from '../simulation/gearboxCoupling';
@@ -671,16 +672,16 @@ function followDrivenSelectors(
   movedModeIds: string[]
 ): Pick<StudioState, 'gearboxSelectorStates' | 'previewSession'> | null {
   const moved = new Set(movedModeIds);
-  let next: Record<string, -1 | 0 | 1> | null = null;
+  const wanted: Record<string, -1 | 0 | 1> = {};
   for (const sel of session.baseGearboxSelectors) {
     const driver = sel.drum?.modeId ?? sel.catchCluster?.modeId;
     if (!driver || !moved.has(driver)) continue;
     const st = drivenSelectorState(sel, values);
-    if (st === undefined || st === (states[sel.id] ?? 0)) continue;
-    next ??= { ...states };
-    next[sel.id] = st;
+    if (st !== undefined && st !== (states[sel.id] ?? 0)) wanted[sel.id] = st;
   }
-  if (!next) return null;
+  if (Object.keys(wanted).length === 0) return null;
+  const next = engageSelectors(session.gearboxCoupling, states, wanted);
+  if (Object.keys(wanted).every((id) => next[id] === (states[id] ?? 0))) return null;
   const remoteLayout = discoverRemoteControls(
     session.analysis,
     session.restParts,

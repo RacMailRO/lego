@@ -6,11 +6,24 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.23.0';
+export const APP_VERSION = '0.24.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.24.0',
+    date: '2026-12-05',
+    branch: 'feat/continuous-drive-while-shifting',
+    title: 'Antrenarea continuă nu se mai oprește când schimbi treapta',
+    changes: [
+      'Rotirea continuă (Play) și butoanele ținute apăsat continuă în timpul schimbării treptei; înainte orice schimbare de treaptă le oprea.',
+      'Un inel intră într-o treaptă doar după ce inelul care ține același arbore a ieșit din a lui: schimbarea trece prin neutru, nu printr-o cutie blocată.',
+      'Mișcările care se pot roti liber sunt afișate și reglate între 0 și 360° (în tura curentă).',
+      'Inelele conduse de tambur nu mai apar ca rânduri separate: treapta lor se vede la Schimbătorul de viteze.',
+      'Ramura unui inel care duce la alți arbori ai cutiei se numește Cutie de viteze în loc de Mecanism.',
+    ],
+  },
   {
     version: '0.23.0',
     date: '2026-12-05',

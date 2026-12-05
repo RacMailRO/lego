@@ -1578,7 +1578,9 @@ function describeClutchBranch(
   ringPartId: string,
   allModes: AssemblyMode[],
   partById: Map<string, PartInstance>,
-  matePartById: Map<string, MatePart>
+  matePartById: Map<string, MatePart>,
+  /** Rings and clutch gears of every gearbox selector: a branch carrying another's is a gearbox shaft. */
+  shiftedPartIds: Set<string>
 ): string | undefined {
   let best: AssemblyMode | null = null;
   for (const m of allModes) {
@@ -1602,7 +1604,9 @@ function describeClutchBranch(
   let hasWheelOrTread = false;
   let hasEngine = false;
   let hasDifferential = false;
+  let hasOtherShift = false;
   for (const mem of best.members) {
+    if (mem.partId !== gearPartId && shiftedPartIds.has(mem.partId)) hasOtherShift = true;
     const p = partById.get(mem.partId);
     const conns = matePartById.get(mem.partId)?.connectors ?? [];
     if (conns.some((c) => c.kind === 'slider' || c.kind === 'lead_screw' || c.kind === 'screw_nut')) {
@@ -1624,6 +1628,7 @@ function describeClutchBranch(
   else if (hasActuator && best.members.length >= 180) roleLabel = 'Braț / Actuator';
   else if (hasActuator) roleLabel = 'Actuator';
   else if (hasWheelOrTread) roleLabel = 'Roți / Tracțiune';
+  else if (hasOtherShift) roleLabel = 'Cutie de viteze';
 
   return `${roleLabel} (${best.members.length}p)`;
 }
@@ -1700,6 +1705,9 @@ function enrichGearboxSelectors(
 ): void {
   if (selectors.length === 0) return;
   const allModes = assemblies.flatMap((a) => a.modes ?? []);
+  const shiftedPartIds = new Set(
+    selectors.flatMap((s) => [s.ringPartId, s.negGearPartId, s.posGearPartId].filter((id): id is string => !!id))
+  );
   for (const sel of selectors) {
     if (sel.catchCluster && sel.catchCluster.partIds.length > 0) {
       const catchSet = new Set(sel.catchCluster.partIds);
@@ -1739,11 +1747,11 @@ function enrichGearboxSelectors(
       }
     }
     if (sel.negGearPartId) {
-      const lbl = describeClutchBranch(sel.negGearPartId, sel.ringPartId, allModes, partById, matePartById);
+      const lbl = describeClutchBranch(sel.negGearPartId, sel.ringPartId, allModes, partById, matePartById, shiftedPartIds);
       if (lbl) sel.negLabel = lbl;
     }
     if (sel.posGearPartId) {
-      const lbl = describeClutchBranch(sel.posGearPartId, sel.ringPartId, allModes, partById, matePartById);
+      const lbl = describeClutchBranch(sel.posGearPartId, sel.ringPartId, allModes, partById, matePartById, shiftedPartIds);
       if (lbl) sel.posLabel = lbl;
     }
   }

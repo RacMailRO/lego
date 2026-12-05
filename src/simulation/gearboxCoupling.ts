@@ -219,6 +219,32 @@ export function drivenSelectorState(
 }
 
 /**
+ * Selector states after rings move towards `wanted`. Leaving a gear always succeeds; a ring's dogs
+ * enter a gear only if it turns as the rest of the engaged train demands, so a ring reaching a
+ * gear while another one still holds its shaft at another speed waits in neutral until that one
+ * lets go (a shift passes through neutral, never through a locked train).
+ */
+export function engageSelectors(
+  table: GearboxCouplingTable,
+  states: Record<string, -1 | 0 | 1>,
+  wanted: Record<string, -1 | 0 | 1>
+): Record<string, -1 | 0 | 1> {
+  const next = { ...states };
+  const entering: Array<[string, -1 | 1]> = [];
+  for (const [id, st] of Object.entries(wanted)) {
+    if (st === (states[id] ?? 0)) continue;
+    next[id] = 0;
+    if (st !== 0) entering.push([id, st]);
+  }
+  for (const [id, st] of entering) {
+    next[id] = st;
+    const link = table.bySelectorSide.get(`${id}:${st}`);
+    if (link && !engagedDriveTrain(table, next, link.driveModeId)) next[id] = 0;
+  }
+  return next;
+}
+
+/**
  * The positions a sequential shifter rests in. Over one turn of a drum mechanism, the middle of
  * every stretch where each groove dwells (its ring stands still) and every ring stays in one
  * gear; mode values in [0, period), in drum order from the one the model was built in. One drum
