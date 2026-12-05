@@ -37,7 +37,8 @@ import {
 import {
   buildGearboxCouplingTable,
   computeModeStrokeRate,
-  resolveEngagedGearboxCouplings,
+  drivenSelectorState,
+  engagedDriveTrain,
   type GearboxCouplingTable,
 } from '../simulation/gearboxCoupling';
 import {
@@ -89,7 +90,6 @@ import {
   type PoseLookup,
   type RubberBandSpec,
 } from '../simulation/rubberBands';
-import { grooveOffsetAt } from '../simulation/shiftDrums';
 import { alignSmallMisalignments, solveSubassemblyAlignment } from '../snap/dofConnectSolver';
 import { pruneBrokenConnections } from '../snap/snapEngine';
 import { deformFlexMembers, syncFlexToMembers } from '../flex/flexPath';
@@ -660,6 +660,45 @@ export function getPreviewModeLimits(
   return cached;
 }
 
+/**
+ * A ring shifted by a drum or lever is in whatever gear its driver now holds it: when the moved
+ * modes include such a driver, the new selector states (and the controls they change), else null.
+ */
+function followDrivenSelectors(
+  session: PreviewSession,
+  states: Record<string, -1 | 0 | 1>,
+  values: Record<string, number>,
+  movedModeIds: string[]
+): Pick<StudioState, 'gearboxSelectorStates' | 'previewSession'> | null {
+  const moved = new Set(movedModeIds);
+  let next: Record<string, -1 | 0 | 1> | null = null;
+  for (const sel of session.baseGearboxSelectors) {
+    const driver = sel.drum?.modeId ?? sel.catchCluster?.modeId;
+    if (!driver || !moved.has(driver)) continue;
+    const st = drivenSelectorState(sel, values);
+    if (st === undefined || st === (states[sel.id] ?? 0)) continue;
+    next ??= { ...states };
+    next[sel.id] = st;
+  }
+  if (!next) return null;
+  const remoteLayout = discoverRemoteControls(
+    session.analysis,
+    session.restParts,
+    session.baseGearboxSelectors,
+    next,
+    Object.keys(session.gearboxBaseX).length > 0
+  );
+  return {
+    gearboxSelectorStates: next,
+    previewSession: { ...session, activeSelectorStates: next, remoteLayout },
+  };
+}
+
+/** Selector states of the model as built: each ring in the gear it was assembled in. */
+function restSelectorStates(selectors: GearboxSelectorSpec[]): Record<string, -1 | 0 | 1> {
+  return Object.fromEntries(selectors.map((sel) => [sel.id, sel.restState ?? 0]));
+}
+
 function buildPreviewSession(parts: PartInstance[], connections: Connection[]): PreviewSession {
   const analysis = analyzeMechanisms(parts, connections);
   const gearboxBaseX: Record<string, number> = {};
@@ -674,7 +713,7 @@ function buildPreviewSession(parts: PartInstance[], connections: Connection[]): 
     analysis,
     parts,
     baseGearboxSelectors,
-    {},
+    restSelectorStates(baseGearboxSelectors),
     hasGearboxSlide
   );
   const vehicleFootprint = computeVehicleFootprint(parts, remoteLayout, analysis);
@@ -686,7 +725,7 @@ function buildPreviewSession(parts: PartInstance[], connections: Connection[]): 
     restParts: parts,
     unshiftedRestParts: parts,
     baseGearboxSelectors,
-    activeSelectorStates: {},
+    activeSelectorStates: restSelectorStates(baseGearboxSelectors),
     analysis,
     // A band stretches over the parts it loops: never an obstacle to them
     collisionContext: buildCollisionContext(
@@ -742,64 +781,37 @@ function expandGearboxCoupledValues(
   clampedPatch: Record<string, number>,
   skipLimits: boolean | ReadonlySet<string>
 ): Record<string, number> {
-  const engagedByDrive = resolveEngagedGearboxCouplings(session.gearboxCoupling, selectorStates);
   const merged: Record<string, number> = { ...prevValues, ...clampedPatch };
-
   for (const [modeId, targetVal] of Object.entries(clampedPatch)) {
-    const coupling = engagedByDrive.get(modeId);
-    if (coupling) {
-      const prevDrive = prevValues[modeId] ?? 0;
-      if (coupling.locked) {
-        merged[modeId] = prevDrive;
-        continue;
-      }
-      if (coupling.targets.length > 0) {
-        let deltaDrive = targetVal - prevDrive;
-        if (!skipsLimits(skipLimits, modeId)) {
-          let minDelta = -Infinity;
-          let maxDelta = Infinity;
-          for (const t of coupling.targets) {
-            if (Math.abs(t.ratioToBranch) < 1e-6) continue;
-            const lim = getPreviewModeLimits(session, t.branchModeId);
-            const curBranch = prevValues[t.branchModeId] ?? 0;
-            if (t.ratioToBranch > 0) {
-              if (lim.boundedNeg) minDelta = Math.max(minDelta, (lim.minRad - curBranch) / t.ratioToBranch);
-              if (lim.boundedPos) maxDelta = Math.min(maxDelta, (lim.maxRad - curBranch) / t.ratioToBranch);
-            } else {
-              if (lim.boundedNeg) maxDelta = Math.min(maxDelta, (lim.minRad - curBranch) / t.ratioToBranch);
-              if (lim.boundedPos) minDelta = Math.max(minDelta, (lim.maxRad - curBranch) / t.ratioToBranch);
-            }
-          }
-          if (minDelta > maxDelta) {
-            deltaDrive = 0;
-          } else {
-            deltaDrive = Math.max(minDelta, Math.min(maxDelta, deltaDrive));
-          }
-        }
-        merged[modeId] = prevDrive + deltaDrive;
-        for (const t of coupling.targets) {
-          merged[t.branchModeId] = (prevValues[t.branchModeId] ?? 0) + deltaDrive * t.ratioToBranch;
-        }
-      }
+    const train = engagedDriveTrain(session.gearboxCoupling, selectorStates, modeId);
+    const prev = prevValues[modeId] ?? 0;
+    // Engaged paths that disagree lock the box: nothing in it turns
+    if (!train) {
+      merged[modeId] = prev;
       continue;
     }
-
-    const branchLinks = session.gearboxCoupling.byBranchMode.get(modeId);
-    if (branchLinks && branchLinks.length > 0) {
-      const activeLink = branchLinks.find(
-        (link) =>
-          (selectorStates[link.selectorId] ?? 0) === link.side &&
-          clampedPatch[link.driveModeId] === undefined &&
-          !engagedByDrive.get(link.driveModeId)?.locked
-      );
-      if (activeLink && Math.abs(activeLink.ratioToBranch) > 1e-6) {
-        const deltaBranch = targetVal - (prevValues[modeId] ?? 0);
-        merged[activeLink.driveModeId] =
-          (merged[activeLink.driveModeId] ?? 0) + deltaBranch / activeLink.ratioToBranch;
+    if (train.size === 1) continue;
+    let delta = targetVal - prev;
+    if (!skipsLimits(skipLimits, modeId)) {
+      // Every shaft the train turns stops it at its own limits
+      let lo = -Infinity;
+      let hi = Infinity;
+      for (const [other, f] of train) {
+        if (other === modeId || Math.abs(f) < 1e-9) continue;
+        const lim = getPreviewModeLimits(session, other);
+        const cur = prevValues[other] ?? 0;
+        const atMin = lim.boundedNeg ? (lim.minRad - cur) / f : f > 0 ? -Infinity : Infinity;
+        const atMax = lim.boundedPos ? (lim.maxRad - cur) / f : f > 0 ? Infinity : -Infinity;
+        lo = Math.max(lo, Math.min(atMin, atMax));
+        hi = Math.min(hi, Math.max(atMin, atMax));
       }
+      delta = lo > hi ? 0 : Math.max(lo, Math.min(hi, delta));
+    }
+    merged[modeId] = prev + delta;
+    for (const [other, f] of train) {
+      if (other !== modeId) merged[other] = (prevValues[other] ?? 0) + delta * f;
     }
   }
-
   return merged;
 }
 
@@ -1016,16 +1028,17 @@ export const useStudioStore = create<StudioState>((set, get) => ({
           ? session.unshiftedRestParts
           : s.parts;
       const firstMotor = parts.find((p) => p.partId === 'motor-m' || p.mechanical?.rpm !== undefined);
+      const previewSession = mode === 'preview' ? buildPreviewSession(parts, s.connections) : null;
       return {
         editorMode: mode,
         parts,
-        previewSession: mode === 'preview' ? buildPreviewSession(parts, s.connections) : null,
+        previewSession,
         previewModeValues: {},
         previewCollisionDebug: null,
         previewCollisionCount: 0,
         motorRpm: firstMotor?.mechanical?.rpm ?? s.motorRpm,
         gearboxSlideX: 0,
-        gearboxSelectorStates: {},
+        gearboxSelectorStates: previewSession?.activeSelectorStates ?? {},
         isolatedAssemblyId: mode === 'edit' ? null : s.isolatedAssemblyId,
         previewSelectedPart: null,
         selectedIds: mode === 'preview' ? [] : s.selectedIds,
@@ -1041,14 +1054,15 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       resetLiveVehicleTransform();
       const firstMotor = s.parts.find((p) => p.partId === 'motor-m' || p.mechanical?.rpm !== undefined);
       // The scene was replaced or edited: its current pose becomes the new rest pose
+      const previewSession = buildPreviewSession(s.parts, s.connections);
       return {
-        previewSession: buildPreviewSession(s.parts, s.connections),
+        previewSession,
         previewModeValues: {},
         previewCollisionDebug: null,
         previewCollisionCount: 0,
         motorRpm: firstMotor?.mechanical?.rpm ?? s.motorRpm,
         gearboxSlideX: 0,
-        gearboxSelectorStates: {},
+        gearboxSelectorStates: previewSession.activeSelectorStates,
         isolatedAssemblyId: null,
         previewSelectedPart: null,
       };
@@ -1184,6 +1198,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
         previewCollisionDebug,
         previewCollisionCount,
         ...(nextParts ? { parts: nextParts } : {}),
+        ...followDrivenSelectors(session, s.gearboxSelectorStates, previewModeValues, [modeId]),
       };
     }),
   setPreviewHeldMode: (modeId) => set({ previewHeldModeId: modeId }),
@@ -1279,6 +1294,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       previewCollisionDebug,
       previewCollisionCount,
       ...(nextParts ? { parts: nextParts } : {}),
+      ...followDrivenSelectors(session, s.gearboxSelectorStates, previewModeValues, Object.keys(clamped)),
     });
     return { feasible: res.feasible, clampedValues: clamped };
   },
@@ -1286,35 +1302,12 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     const s = get();
     const session = s.previewSession;
     if (!session) return;
-    // A changeover drum: each ring it drives engages where its groove has pushed it
-    for (const drumSel of (session.analysis.gearboxSelectors ?? []).filter((e) => e.drum?.modeId === modeId)) {
-      const drum = drumSel.drum!;
-      const turn = (s.previewModeValues[modeId] ?? 0) * (drum.modeAxisSign ?? 1);
-      const offset = grooveOffsetAt({ samples: drum.samples }, drum.followerAngle - turn) - drum.restOffset;
-      const along =
-        offset * (drum.axis[0] * drumSel.slideAxis[0] + drum.axis[1] * drumSel.slideAxis[1] + drum.axis[2] * drumSel.slideAxis[2]);
-      const minAbs = drumSel.negGearPartId ? -1 : 0;
-      const maxAbs = drumSel.posGearPartId ? 1 : 0;
-      const target = Math.max(minAbs, Math.min(maxAbs, Math.round(along / drumSel.shiftDistance))) as -1 | 0 | 1;
-      get().setGearboxSelectorState(drumSel.id, target);
+    // Releasing a drum or lever settles each ring it shifts fully into the gear it is nearest
+    for (const sel of session.baseGearboxSelectors) {
+      if (sel.drum?.modeId !== modeId && sel.catchCluster?.modeId !== modeId) continue;
+      const st = drivenSelectorState(sel, s.previewModeValues);
+      if (st !== undefined) get().setGearboxSelectorState(sel.id, st);
     }
-
-    const sel = (session.analysis.gearboxSelectors ?? []).find(
-      (entry) => entry.catchCluster?.modeId === modeId
-    );
-    if (!sel?.catchCluster || Math.abs(sel.catchCluster.angleForPosShift) < 1e-6) return;
-
-    const stepRad =
-      sel.catchCluster.angleForPosShift / (sel.catchCluster.modeAxisSign ?? 1);
-    const v = s.previewModeValues[modeId] ?? 0;
-    const minAbs = sel.negGearPartId ? -1 : 0;
-    const maxAbs = sel.posGearPartId ? 1 : 0;
-    const target = Math.max(
-      minAbs,
-      Math.min(maxAbs, Math.round(v / stepRad))
-    ) as -1 | 0 | 1;
-
-    get().setGearboxSelectorState(sel.id, target);
   },
   resetPreviewPose: () =>
     set((s) => {
@@ -1323,7 +1316,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const prevPose = session.vehiclePose;
       session.vehiclePose = { ...ZERO_VEHICLE_POSE };
       session.vehicleSettle = { ...ZERO_GROUND_SETTLE };
-      const resetStates: Record<string, -1 | 0 | 1> = {};
+      const resetStates = restSelectorStates(session.baseGearboxSelectors);
       const nextLayout = discoverRemoteControls(
         session.analysis,
         session.restParts,
@@ -1521,7 +1514,8 @@ export const useStudioStore = create<StudioState>((set, get) => ({
       const nextModeValues = { ...s.previewModeValues };
       const catchInfo = session.gearboxCoupling.catchBySelectorId.get(selectorId);
       if (catchInfo) {
-        nextModeValues[catchInfo.modeId] = pos * catchInfo.stepRad;
+        const rest = session.baseGearboxSelectors.find((e) => e.id === selectorId)?.restState ?? 0;
+        nextModeValues[catchInfo.modeId] = (pos - rest) * catchInfo.stepRad;
       }
       const nextSession: PreviewSession = {
         ...session,

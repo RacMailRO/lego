@@ -9,10 +9,9 @@ import type { Quat, Vec3 } from '../core/types';
 import { detectMates, type MatePart } from './mateDetector';
 import { analyzeMobility } from './mobility';
 import { analyzeMechanisms } from './mechanismGraph';
-import { applyGearboxSelectorStates } from './sceneMobility';
 import { getPartLocalConnectors } from './sceneMates';
 import { discoverRemoteControls } from './remoteControl';
-import { buildGearboxCouplingTable, resolveEngagedGearboxCouplings } from './gearboxCoupling';
+import { buildGearboxCouplingTable, engagedDriveTrain } from './gearboxCoupling';
 import {
   ATMOSPHERE_PRESETS,
   TERRAIN_SURFACE_PRESETS,
@@ -435,17 +434,22 @@ describe('Generic Linear Actuator, CV Joint & Driving Ring Couplings + Excavator
     const la2Screw = parts.find((p) => p.partId === 'ldraw-47157' && p.position[1] > 25)!;
     const miniRod = parts.find((p) => p.partId === 'ldraw-92696')!;
 
+    // Rings are analysed in neutral: an engaged ring joins the crank's mode to its clutch gear's
+    const crankMode = allModes
+      .filter(
+        (m) =>
+          m.members.some((mem) => mem.partId === crank.id && Math.abs(mem.ratio) > 0.01) &&
+          !m.members.some((mem) => partById.get(mem.partId)?.partId === 'ldraw-48452')
+      )
+      .sort((a, b) => a.members.length - b.members.length)[0]!;
+    const crankTable = buildGearboxCouplingTable(analysis);
     const crankModeFor = (states: Record<string, -1 | 0 | 1>) => {
-      const shifted = applyGearboxSelectorStates(parts, selectors, states);
-      const sAn = analyzeMechanisms(shifted, []);
-      return sAn.assemblies
-        .flatMap(getAssemblyModes)
-        .filter(
-          (m) =>
-            m.members.some((mem) => mem.partId === crank.id && Math.abs(mem.ratio) > 0.01) &&
-            !m.members.some((mem) => partById.get(mem.partId)?.partId === 'ldraw-48452')
-        )
-        .sort((a, b) => a.members.length - b.members.length)[0]!;
+      const train = engagedDriveTrain(crankTable, states, crankMode.id)!;
+      return {
+        members: allModes
+          .filter((m) => train.has(m.id))
+          .flatMap((m) => m.members.map((mem) => ({ ...mem, ratio: mem.ratio * train.get(m.id)! }))),
+      };
     };
 
     const mSelBoom = crankModeFor({ [selectors[0].id]: -1 });
@@ -496,10 +500,11 @@ describe('Generic Linear Actuator, CV Joint & Driving Ring Couplings + Excavator
     expect(rcNeutral.pairedTreads).toBeDefined();
     expect(rcNeutral.channels.some((c) => c.modeId === mClaw.id)).toBe(false);
 
+    // Shifting changes no geometry analysis: the engaged train turns together from the neutral one
+    const trainValues = (states: Record<string, -1 | 0 | 1>, modeId: string, v: number) =>
+      Object.fromEntries([...engagedDriveTrain(crankTable, states, modeId)!].map(([id, f]) => [id, v * f]));
     const engagedStates = { [selectors[0].id]: -1 as const };
-    const s1Parts = applyGearboxSelectorStates(parts, selectors, engagedStates);
-    const s1Analysis = analyzeMechanisms(s1Parts, []);
-    const rcEngaged = discoverRemoteControls(s1Analysis, s1Parts, selectors, engagedStates, false);
+    const rcEngaged = discoverRemoteControls(analysis, parts, selectors, engagedStates, false);
     const engagedDrive = rcEngaged.channels.find((c) => c.role === 'drive')!;
     expect(engagedDrive).toBeDefined();
     expect(engagedDrive.memberCount).toBeGreaterThanOrEqual(245);
@@ -524,28 +529,29 @@ describe('Generic Linear Actuator, CV Joint & Driving Ring Couplings + Excavator
     expect(measureLa2RadialError(dipTest.updates)).toBeLessThan(0.01);
 
     const s1PosStates = { [selectors[0].id]: 1 as const };
-    const s1PosParts = applyGearboxSelectorStates(parts, selectors, s1PosStates);
-    const s1PosAnalysis = analyzeMechanisms(s1PosParts, []);
-    const s1PosRest = new Map(s1PosParts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }]));
-    const rcDipper = discoverRemoteControls(s1PosAnalysis, s1PosParts, selectors, s1PosStates, false);
+    const rcDipper = discoverRemoteControls(analysis, parts, selectors, s1PosStates, false);
     const dipDrive = rcDipper.channels.find((c) => c.role === 'drive')!;
-    const dipDrivenRes = composePreviewPosesWithMeta(s1PosAnalysis, s1PosRest, {
-      [dipDrive.modeId]: Math.PI * 12,
-    });
+    const dipDrivenRes = composePreviewPosesWithMeta(
+      analysis,
+      rest,
+      // the dipper's actuator extends this way (the other way it is at its stop)
+      trainValues(s1PosStates, dipDrive.modeId, -Math.PI * 12),
+      s1PosStates
+    );
     expect(dipDrivenRes.feasible).toBe(true);
     expect(measureLa2RadialError(dipDrivenRes.updates)).toBeLessThan(0.01);
 
     // 12. Rotating Turntable synchronously with lifted Boom preserves Boom elevation cleanly
-    const s1Rest = new Map(s1Parts.map((p) => [p.id, { position: p.position, quaternion: p.quaternion }]));
     const ttEngaged = rcEngaged.channels.find((c) => c.role === 'turntable')!;
-    const clawSample = s1Parts.find((p) => p.partId === 'ldraw-11953')!;
-    const boomOnly = composePreviewPosesWithMeta(s1Analysis, s1Rest, {
-      [engagedDrive.modeId]: 0.3,
-    });
-    const boomAndTt = composePreviewPosesWithMeta(s1Analysis, s1Rest, {
-      [ttEngaged.modeId]: Math.PI / 2,
-      [engagedDrive.modeId]: 0.3,
-    });
+    const clawSample = parts.find((p) => p.partId === 'ldraw-11953')!;
+    const boomValues = trainValues(engagedStates, engagedDrive.modeId, 0.3);
+    const boomOnly = composePreviewPosesWithMeta(analysis, rest, boomValues, engagedStates);
+    const boomAndTt = composePreviewPosesWithMeta(
+      analysis,
+      rest,
+      { ...boomValues, [ttEngaged.modeId]: Math.PI / 2 },
+      engagedStates
+    );
     expect(boomOnly.feasible).toBe(true);
     expect(boomAndTt.feasible).toBe(true);
     const yBoomOnly = boomOnly.updates.find((u) => u.id === clawSample.id)!.position[1] - clawSample.position[1];
@@ -655,12 +661,13 @@ describe('Generic Linear Actuator, CV Joint & Driving Ring Couplings + Excavator
 
     // 14. Stateful gearbox selector switching preserves actuator poses & environment presets
     const couplingTable = buildGearboxCouplingTable(analysis);
-    const s1NegMap = resolveEngagedGearboxCouplings(couplingTable, { [selectors[0].id]: -1 });
-    const s1PosMap = resolveEngagedGearboxCouplings(couplingTable, { [selectors[0].id]: 1 });
-    const s2NegMap = resolveEngagedGearboxCouplings(couplingTable, { [selectors[1].id]: -1 });
-    expect(Array.from(s1NegMap.values())[0].targets[0].branchModeId).toBe(mBoom.id);
-    expect(Array.from(s1PosMap.values())[0].targets[0].branchModeId).toBe(mDipper.id);
-    expect(Array.from(s2NegMap.values())[0].targets[0].branchModeId).toBe(mClaw.id);
+    const trainOf = (states: Record<string, -1 | 0 | 1>) => {
+      const link = couplingTable.bySelectorSide.get(`${Object.keys(states)[0]}:${Object.values(states)[0]}`)!;
+      return [...engagedDriveTrain(couplingTable, states, link.driveModeId)!.keys()];
+    };
+    expect(trainOf({ [selectors[0].id]: -1 })).toContain(mBoom.id);
+    expect(trainOf({ [selectors[0].id]: 1 })).toContain(mDipper.id);
+    expect(trainOf({ [selectors[1].id]: -1 })).toContain(mClaw.id);
 
     const store = useStudioStore.getState();
     store.loadProject(project);

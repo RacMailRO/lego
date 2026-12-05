@@ -1391,7 +1391,8 @@ function findShiftDrum(
 function detectGearboxSelectors(
   parts: PartInstance[],
   matePartById: Map<string, MatePart>,
-  mates: Mate[]
+  mates: Mate[],
+  restClutch: Map<string, string> = new Map()
 ): GearboxSelectorSpec[] {
   const partById = new Map(parts.map((p) => [p.id, p]));
   const worldConn = (mp: MatePart, c: ExtractedConnector) => {
@@ -1458,8 +1459,15 @@ function detectGearboxSelectors(
     }
     if (!negGearPartId && !posGearPartId) continue;
 
+    const restGear = restClutch.get(p.id);
+    const restState: -1 | 1 | undefined =
+      restGear && restGear === negGearPartId ? -1 : restGear && restGear === posGearPartId ? 1 : undefined;
+    // Ring travel from neutral into a gear: the gap beyond full engagement (1 stud), or for a ring
+    // built in gear, the driving ring's standard half-stud stroke
     const minAbsS = Math.min(negAbsS, posAbsS);
-    const shiftDistance = Number(Math.min(0.55, Math.max(0.35, minAbsS - 1.0)).toFixed(3));
+    const shiftDistance = restState
+      ? 0.5
+      : Number(Math.min(0.55, Math.max(0.35, minAbsS - 1.0)).toFixed(3));
 
     // A changeover drum beside the ring shifts it through a fork; otherwise look for a lever
     const drum = findShiftDrum(p.id, ringO, ringAx, parts, mates);
@@ -1529,6 +1537,7 @@ function detectGearboxSelectors(
         ringPartId: p.id,
         slideAxis: [ringAx.x, ringAx.y, ringAx.z],
         shiftDistance,
+        ...(restState ? { restState } : {}),
         ...(negGearPartId ? { negGearPartId } : {}),
         ...(posGearPartId ? { posGearPartId } : {}),
         ...(catchCluster ? { catchCluster } : {}),
@@ -1591,6 +1600,8 @@ function describeClutchBranch(
   let hasMiniActuator = false;
   let hasClawOrBucket = false;
   let hasWheelOrTread = false;
+  let hasEngine = false;
+  let hasDifferential = false;
   for (const mem of best.members) {
     const p = partById.get(mem.partId);
     const conns = matePartById.get(mem.partId)?.connectors ?? [];
@@ -1600,10 +1611,15 @@ function describeClutchBranch(
     }
     if (p && /claw|grabber|bucket|shovel|scoop|blade|gripper/i.test(p.name)) hasClawOrBucket = true;
     if (p && /wheel|tire|tyre|tread|sprocket/i.test(p.name)) hasWheelOrTread = true;
+    // Pistons slide, but on a crankshaft they are an engine, not an actuator
+    if (p && /engine (crank|piston)/i.test(p.name)) hasEngine = true;
+    if (p && /differential/i.test(p.name)) hasDifferential = true;
   }
 
   let roleLabel = 'Mecanism';
-  if (hasClawOrBucket && best.members.length < 100) roleLabel = 'Gheară';
+  if (hasEngine) roleLabel = 'Motor cu pistoane';
+  else if (hasDifferential) roleLabel = 'Diferențial';
+  else if (hasClawOrBucket && best.members.length < 100) roleLabel = 'Gheară';
   else if (hasMiniActuator) roleLabel = 'Mini-Actuator';
   else if (hasActuator && best.members.length >= 180) roleLabel = 'Braț / Actuator';
   else if (hasActuator) roleLabel = 'Actuator';
@@ -1733,54 +1749,6 @@ function enrichGearboxSelectors(
   }
 }
 
-/**
- * Applies `-1 | 0 | +1` driving-ring shift positions (and associated changeover catch rotations)
- * onto an unshifted rest parts snapshot.
- */
-export function applyGearboxSelectorStates(
-  baseParts: PartInstance[],
-  selectors: GearboxSelectorSpec[],
-  states: Record<string, -1 | 0 | 1>
-): PartInstance[] {
-  let out = baseParts;
-  for (const sel of selectors) {
-    const st = states[sel.id] ?? 0;
-    if (st === 0) continue;
-    const shift = st * sel.shiftDistance;
-    const catchSet = sel.catchCluster ? new Set(sel.catchCluster.partIds) : null;
-    const qRot = sel.catchCluster
-      ? new THREE.Quaternion().setFromAxisAngle(
-          new THREE.Vector3(...sel.catchCluster.axis).normalize(),
-          st * sel.catchCluster.angleForPosShift
-        )
-      : null;
-    const pivot = sel.catchCluster ? new THREE.Vector3(...sel.catchCluster.pivot) : null;
-    out = out.map((p) => {
-      if (p.id === sel.ringPartId) {
-        return {
-          ...p,
-          position: [
-            p.position[0] + sel.slideAxis[0] * shift,
-            p.position[1] + sel.slideAxis[1] * shift,
-            p.position[2] + sel.slideAxis[2] * shift,
-          ] as Vec3,
-        };
-      }
-      if (catchSet?.has(p.id) && qRot && pivot) {
-        const nextPos = new THREE.Vector3(...p.position).sub(pivot).applyQuaternion(qRot).add(pivot);
-        const nextQuat = qRot.clone().multiply(new THREE.Quaternion(...p.quaternion)).normalize();
-        return {
-          ...p,
-          position: [nextPos.x, nextPos.y, nextPos.z] as Vec3,
-          quaternion: [nextQuat.x, nextQuat.y, nextQuat.z, nextQuat.w] as Quat,
-        };
-      }
-      return p;
-    });
-  }
-  return out;
-}
-
 export function analyzeSceneMobility(
   parts: PartInstance[],
   mobilityOptions: MobilityOptions = {}
@@ -1794,11 +1762,29 @@ export function analyzeSceneMobility(
     const p = partById.get(id);
     return Boolean(p && isRotaryMotorPart(p, matePartById.get(id)?.connectors));
   };
-  const mates = rawMates.map((m) =>
-    m.joint === 'prismatic' && (isMotor(m.partAId) || isMotor(m.partBId))
-      ? { ...m, joint: 'revolute' as const }
-      : m
-  );
+  // A driving ring in a clutch gear is a gear the box is shifted into, not structure: every ring is
+  // analysed in neutral and the gear it was built in becomes its rest state
+  const connKind = (partId: string, connId: string) =>
+    matePartById.get(partId)?.connectors.find((c) => c.id === connId)?.kind;
+  const isClutchGear = (id: string) => {
+    const conns = matePartById.get(id)?.connectors ?? [];
+    return conns.some((c) => c.kind === 'clutch_female') && conns.some((c) => c.kind === 'gear');
+  };
+  const restClutch = new Map<string, string>();
+  const mates = rawMates
+    .filter((m) => {
+      const ringIsA = connKind(m.partAId, m.connectorAId) === 'clutch_male';
+      const ringIsB = connKind(m.partBId, m.connectorBId) === 'clutch_male';
+      const gearId = ringIsA ? m.partBId : ringIsB ? m.partAId : null;
+      if (!gearId || !isClutchGear(gearId)) return true;
+      restClutch.set(ringIsA ? m.partAId : m.partBId, gearId);
+      return false;
+    })
+    .map((m) =>
+      m.joint === 'prismatic' && (isMotor(m.partAId) || isMotor(m.partBId))
+        ? { ...m, joint: 'revolute' as const }
+        : m
+    );
   mates.push(...rackGuideMates(parts, matePartById, mates));
   mates.push(...impliedRingHubMates(parts, matePartById, mates));
   // Allow linear guide rails on rack carriages to slide freely along the rack tangent
@@ -2075,7 +2061,7 @@ export function analyzeSceneMobility(
     }
   }
 
-  const gearboxSelectors = detectGearboxSelectors(parts, matePartById, mates);
+  const gearboxSelectors = detectGearboxSelectors(parts, matePartById, mates, restClutch);
   enrichGearboxSelectors(gearboxSelectors, assemblies, partById, matePartById);
 
   const camFollowers = detectCamFollowers(parts);

@@ -118,7 +118,10 @@ function lookup(baseId: string): StoredPart | undefined {
     merged = {
       description: base?.description ?? '',
       connectors: [
-        ...(base?.connectors ?? []),
+        // A hand-written gear replaces one guessed from the part's name
+        ...(base?.connectors ?? []).filter(
+          (c) => !(c.kind === 'gear' && c.source === 'description' && extra.add.some((a) => a.kind === 'gear'))
+        ),
         ...extra.add.map((c, i) => ({ ...c, id: `${c.kind}-o${i}`, source: 'override' as const })),
       ],
     };
