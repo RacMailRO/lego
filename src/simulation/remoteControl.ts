@@ -629,8 +629,11 @@ export function discoverRemoteControls(
         const { base, place } = describeMechanism(c, c.tyres, partById, frame);
         label = [base, place.along, place.across].filter(Boolean).join(' ');
       }
-      continuous = !c.isClosedLoop && !c.hasActuator && c.activeGearIds.size === 0;
-      boundedHint = !continuous;
+      // Free of gears, loops and actuators says nothing of what it hits (a hood on a plain hinge
+      // meets the body): the collision scan decides whether it turns freely. A shift drum turns
+      // round and round by design.
+      continuous = drumModeIds.has(c.mode.id);
+      boundedHint = c.isClosedLoop || c.hasActuator || c.activeGearIds.size > 0;
       const strokeRate = c.hasActuator ? computeModeStrokeRate(c.mode, partById) : 0;
       speedRadPerSec =
         strokeRate > 1e-4

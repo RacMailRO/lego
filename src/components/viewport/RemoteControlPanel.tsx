@@ -693,20 +693,25 @@ export const RemoteControlPanel: React.FC = () => {
               unboundedModeIds.has(ch.modeId) ||
               Boolean(cachedLim && !cachedLim.boundedNeg && !cachedLim.boundedPos);
             const playing = playingIds.has(ch.id);
+            // A motion's sign is arbitrary (mirrored doors come out opposite): one that moves from
+            // its rest only one way is shown so that forward (▶, positive degrees) opens it
+            const sign =
+              !freeSpin && cachedLim && cachedLim.maxRad < 0.1 * -cachedLim.minRad ? -1 : 1;
             // A free turn is shown and set within the current turn (0–360°); the motion itself
             // keeps counting turns, since the parts it drives may not repeat after one of them
             const turnRad = 2 * Math.PI;
             const turnBase = freeSpin ? Math.floor(rad / turnRad) * turnRad : 0;
-            const deg = Math.round(((rad - turnBase) * 180) / Math.PI) % 360;
+            const turnDeg = Math.round(((rad - turnBase) * 180) / Math.PI);
+            const deg = freeSpin ? turnDeg % 360 : sign * turnDeg;
             const sliderMin = freeSpin
               ? 0
               : cachedLim
-                ? Math.ceil((cachedLim.minRad * 180) / Math.PI)
+                ? Math.ceil((Math.min(sign * cachedLim.minRad, sign * cachedLim.maxRad) * 180) / Math.PI)
                 : Math.min(-360, deg - 180);
             const sliderMax = freeSpin
               ? 360
               : cachedLim
-                ? Math.floor((cachedLim.maxRad * 180) / Math.PI)
+                ? Math.floor((Math.max(sign * cachedLim.minRad, sign * cachedLim.maxRad) * 180) / Math.PI)
                 : Math.max(360, deg + 180);
             return (
               <div
@@ -785,7 +790,7 @@ export const RemoteControlPanel: React.FC = () => {
                     type="button"
                     onPointerDown={() =>
                       startHold(`ch-neg-${ch.id}`, [
-                        { modeId: ch.modeId, rateRadPerSec: -ch.speedRadPerSec, continuous: ch.continuous },
+                        { modeId: ch.modeId, rateRadPerSec: -sign * ch.speedRadPerSec, continuous: ch.continuous },
                       ])
                     }
                     onPointerUp={() => endHold(`ch-neg-${ch.id}`)}
@@ -804,7 +809,7 @@ export const RemoteControlPanel: React.FC = () => {
                     value={Math.max(sliderMin, Math.min(sliderMax, deg))}
                     onChange={(e) =>
                       setPreviewModesBatch(
-                        { [ch.modeId]: turnBase + (Number(e.target.value) * Math.PI) / 180 },
+                        { [ch.modeId]: turnBase + (sign * Number(e.target.value) * Math.PI) / 180 },
                         { skipLimits: ch.continuous }
                       )
                     }
@@ -814,7 +819,7 @@ export const RemoteControlPanel: React.FC = () => {
                     type="button"
                     onPointerDown={() =>
                       startHold(`ch-pos-${ch.id}`, [
-                        { modeId: ch.modeId, rateRadPerSec: ch.speedRadPerSec, continuous: ch.continuous },
+                        { modeId: ch.modeId, rateRadPerSec: sign * ch.speedRadPerSec, continuous: ch.continuous },
                       ])
                     }
                     onPointerUp={() => endHold(`ch-pos-${ch.id}`)}

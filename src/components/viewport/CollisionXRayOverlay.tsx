@@ -45,8 +45,9 @@ export const CollisionXRayOverlay: React.FC = () => {
   const parts = useStudioStore((s) => s.parts);
   const debug = useStudioStore((s) => s.previewCollisionDebug);
   const inspectedIssue = useStudioStore((s) => s.inspectedIssue);
+  const showXRay = useStudioStore((s) => s.showCollisionXRay);
 
-  const activeDebug = editorMode === 'preview' && debug ? debug : null;
+  const activeDebug = editorMode === 'preview' && showXRay && debug ? debug : null;
   if (!activeDebug && !inspectedIssue) return null;
 
   const partMap = new Map(parts.map((p) => [p.id, p]));
