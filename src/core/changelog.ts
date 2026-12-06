@@ -6,11 +6,22 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.25.2';
+export const APP_VERSION = '0.25.3';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.25.3',
+    date: '2026-12-06',
+    branch: 'test/sim-baseline',
+    title: 'Test de regresie pe toate modelele din benchmark',
+    changes: [
+      'Un test nou compară analiza mecanismelor (îmbinări, corpuri, grade de libertate, ansambluri) pentru cele 14 modele din benchmark cu valorile salvate în simBaseline.json.',
+      'O corectură făcută pentru un model (de ex. 42232) care schimbă alt model face testul să pice. Când schimbarea e intenționată: UPDATE_SIM_BASELINE=1 npx vitest run src/simulation/simBaseline.test.ts.',
+      'Testul verifică și că rezultatul nu depinde de ordinea pieselor (8081, 42006, 42232).',
+    ],
+  },
   {
     version: '0.25.2',
     date: '2026-12-05',

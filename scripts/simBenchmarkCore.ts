@@ -18,7 +18,7 @@ import { analyzeSceneMobility } from '../src/simulation/sceneMobility';
 const projectRoot = process.cwd();
 const omrDir = path.join(projectRoot, 'public', 'ldraw', 'models', 'omr');
 
-const DEFAULT_SUITE = [
+export const DEFAULT_SUITE = [
   '8081-1.mpd',
   '42006-1.mpd',
   '42022-1.mpd',
@@ -35,7 +35,7 @@ const DEFAULT_SUITE = [
   '42115-1.mpd',
 ];
 
-const INVARIANCE_SET = new Set([
+export const INVARIANCE_SET = new Set([
   '8081-1.mpd',
   '42006-1.mpd',
   '42232 - Koenigsegg Sadairs Spear.mpd',
