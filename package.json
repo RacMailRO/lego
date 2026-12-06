@@ -1,7 +1,7 @@
 {
   "name": "lego",
   "private": true,
-  "version": "0.25.3",
+  "version": "0.25.4",
   "type": "module",
   "scripts": {
     "predev": "node --disable-warning=ExperimentalWarning scripts/syncLDrawLibrary.ts --if-stale",
@@ -11,6 +11,7 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
+    "prepare": "git config core.hooksPath .githooks || true",
     "bench:sim": "node --disable-warning=ExperimentalWarning scripts/simBenchmark.ts",
     "extract:connectors": "node --disable-warning=ExperimentalWarning scripts/extractConnectors.ts",
     "import:primitives": "node --disable-warning=ExperimentalWarning scripts/importLegoPrimitives.ts",
