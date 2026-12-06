@@ -70,6 +70,8 @@ export interface GearboxSelectorSpec {
   restState?: -1 | 1;
   negGearPartId?: string;
   posGearPartId?: string;
+  /** A driving ring end to end with this one that the catch grips and that pushes it: slides with it. */
+  pusherPartId?: string;
   negLabel?: string;
   posLabel?: string;
   catchCluster?: {

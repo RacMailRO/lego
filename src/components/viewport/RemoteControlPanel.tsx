@@ -25,6 +25,7 @@ import {
   type PreviewScenePreset,
 } from '../../simulation/previewEnvironment';
 import {
+  catchLeverGroups,
   discoverRemoteControls,
   type RemoteControlChannel,
   type RemoteControlLayout,
@@ -340,6 +341,8 @@ export const RemoteControlPanel: React.FC = () => {
   // A drum-shifted ring follows its drum, whose channel shows the gear: only rings shifted by
   // hand need a row here
   const handSelectors = layout.selectors.filter((sel) => !sel.drum?.modeId);
+  const leverGroups = catchLeverGroups(handSelectors);
+  const leverSelectorIds = new Set(leverGroups.flatMap((g) => g.selectorIds));
 
   const anyMoved =
     Object.values(previewModeValues).some((v) => Math.abs(v) > 1e-4) ||
@@ -514,7 +517,41 @@ export const RemoteControlPanel: React.FC = () => {
         {/* Selectoare cutie / cuplaje */}
         {(handSelectors.length > 0 || layout.hasGearboxSlide) && (
           <div className="space-y-1.5 rounded-lg bg-amber-950/20 border border-amber-500/30 p-2">
-            {handSelectors.map((sel) => {
+            {leverGroups.map((group) => {
+              const current = previewModeValues[group.modeId] ?? 0;
+              const active = group.positions.reduce((best, p) =>
+                Math.abs(p.value - current) < Math.abs(best.value - current) ? p : best
+              );
+              return (
+                <div key={group.modeId} className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-amber-200/90">
+                    <span className="font-medium">Manetă schimbător</span>
+                    <span className="text-emerald-300 font-semibold truncate max-w-[140px]">{active.label}</span>
+                  </div>
+                  <div
+                    className="grid gap-1"
+                    style={{ gridTemplateColumns: `repeat(${group.positions.length}, minmax(0, 1fr))` }}
+                  >
+                    {group.positions.map((p) => (
+                      <button
+                        key={p.value}
+                        type="button"
+                        onClick={() => setPreviewModeValue(group.modeId, p.value)}
+                        className={`py-1 px-1 rounded text-[10px] font-medium truncate transition ${
+                          p === active
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                        }`}
+                        title={p.label}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+            {handSelectors.filter((sel) => !leverSelectorIds.has(sel.id)).map((sel) => {
               const st = gearboxSelectorStates[sel.id] ?? 0;
               const branchModes = layout.selectorBranchModes?.[sel.id];
               const negActivePose = Boolean(
