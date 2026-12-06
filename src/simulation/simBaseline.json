@@ -1,0 +1,604 @@
+{
+  "8081-1.mpd": {
+    "partCount": 591,
+    "mateCount": 773,
+    "matedPartCount": 570,
+    "unmatedCount": 21,
+    "bodyCount": 78,
+    "largestBodyParts": 305,
+    "orphanCount": 0,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 14,
+    "passiveDof": 17,
+    "assemblyCount": 9,
+    "singlePartAssemblies": 0,
+    "topAssemblies": [
+      {
+        "parts": 42,
+        "dof": 2,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 38,
+        "dof": 4,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 13,
+        "dof": 2,
+        "kind": "hinge"
+      },
+      {
+        "parts": 13,
+        "dof": 1,
+        "kind": "hinge"
+      },
+      {
+        "parts": 4,
+        "dof": 1,
+        "kind": "hinge"
+      }
+    ],
+    "digestHash": "f9a8ed89"
+  },
+  "42006-1.mpd": {
+    "partCount": 768,
+    "mateCount": 932,
+    "matedPartCount": 631,
+    "unmatedCount": 137,
+    "bodyCount": 172,
+    "largestBodyParts": 212,
+    "orphanCount": 0,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 30,
+    "passiveDof": 10,
+    "assemblyCount": 5,
+    "singlePartAssemblies": 0,
+    "topAssemblies": [
+      {
+        "parts": 579,
+        "dof": 20,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 42,
+        "dof": 1,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 42,
+        "dof": 1,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 11,
+        "dof": 4,
+        "kind": "hinge"
+      },
+      {
+        "parts": 11,
+        "dof": 4,
+        "kind": "hinge"
+      }
+    ],
+    "digestHash": "69848ef1"
+  },
+  "42022-1.mpd": {
+    "partCount": 414,
+    "mateCount": 561,
+    "matedPartCount": 384,
+    "unmatedCount": 30,
+    "bodyCount": 48,
+    "largestBodyParts": 235,
+    "orphanCount": 0,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 11,
+    "passiveDof": 7,
+    "assemblyCount": 8,
+    "singlePartAssemblies": 2,
+    "topAssemblies": [
+      {
+        "parts": 46,
+        "dof": 1,
+        "kind": "hinge"
+      },
+      {
+        "parts": 41,
+        "dof": 4,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 40,
+        "dof": 1,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 8,
+        "dof": 1,
+        "kind": "hinge"
+      },
+      {
+        "parts": 8,
+        "dof": 1,
+        "kind": "hinge"
+      }
+    ],
+    "digestHash": "c04c583b"
+  },
+  "42232 - Koenigsegg Sadairs Spear.mpd": {
+    "partCount": 4104,
+    "mateCount": 5400,
+    "matedPartCount": 3774,
+    "unmatedCount": 330,
+    "bodyCount": 335,
+    "largestBodyParts": 2151,
+    "orphanCount": 5,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 54,
+    "passiveDof": 67,
+    "assemblyCount": 37,
+    "singlePartAssemblies": 6,
+    "topAssemblies": [
+      {
+        "parts": 585,
+        "dof": 3,
+        "kind": "hinge"
+      },
+      {
+        "parts": 186,
+        "dof": 3,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 186,
+        "dof": 3,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 138,
+        "dof": 3,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 122,
+        "dof": 1,
+        "kind": "hinge"
+      }
+    ],
+    "digestHash": "bcb8a1f9"
+  },
+  "8466-1.mpd": {
+    "partCount": 1239,
+    "mateCount": 1361,
+    "matedPartCount": 998,
+    "unmatedCount": 241,
+    "bodyCount": 128,
+    "largestBodyParts": 740,
+    "orphanCount": 3,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 34,
+    "passiveDof": 21,
+    "assemblyCount": 20,
+    "singlePartAssemblies": 2,
+    "topAssemblies": [
+      {
+        "parts": 140,
+        "dof": 8,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 57,
+        "dof": 3,
+        "kind": "hinge"
+      },
+      {
+        "parts": 57,
+        "dof": 3,
+        "kind": "hinge"
+      },
+      {
+        "parts": 47,
+        "dof": 2,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 28,
+        "dof": 1,
+        "kind": "hinge"
+      }
+    ],
+    "digestHash": "84247326"
+  },
+  "42043-1_Flatbed-Trailer.mpd": {
+    "partCount": 7903,
+    "mateCount": 3723,
+    "matedPartCount": 2598,
+    "unmatedCount": 5305,
+    "bodyCount": 310,
+    "largestBodyParts": 2455,
+    "orphanCount": 11,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 110,
+    "passiveDof": 63,
+    "assemblyCount": 44,
+    "singlePartAssemblies": 7,
+    "topAssemblies": [
+      {
+        "parts": 1634,
+        "dof": 8,
+        "kind": "hinge"
+      },
+      {
+        "parts": 775,
+        "dof": 1,
+        "kind": "hinge"
+      },
+      {
+        "parts": 546,
+        "dof": 21,
+        "kind": "hinge"
+      },
+      {
+        "parts": 132,
+        "dof": 7,
+        "kind": "hinge"
+      },
+      {
+        "parts": 126,
+        "dof": 11,
+        "kind": "geartrain"
+      }
+    ],
+    "digestHash": "7cf798a9"
+  },
+  "42054-1.mpd": {
+    "partCount": 1981,
+    "mateCount": 2714,
+    "matedPartCount": 1902,
+    "unmatedCount": 79,
+    "bodyCount": 246,
+    "largestBodyParts": 600,
+    "orphanCount": 1,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 43,
+    "passiveDof": 51,
+    "assemblyCount": 26,
+    "singlePartAssemblies": 1,
+    "topAssemblies": [
+      {
+        "parts": 259,
+        "dof": 9,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 149,
+        "dof": 5,
+        "kind": "hinge"
+      },
+      {
+        "parts": 136,
+        "dof": 4,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 98,
+        "dof": 1,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 44,
+        "dof": 3,
+        "kind": "geartrain"
+      }
+    ],
+    "digestHash": "a462e7f6"
+  },
+  "42055-1.mpd": {
+    "partCount": 3929,
+    "mateCount": 5366,
+    "matedPartCount": 3544,
+    "unmatedCount": 385,
+    "bodyCount": 591,
+    "largestBodyParts": 1644,
+    "orphanCount": 96,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 105,
+    "passiveDof": 55,
+    "assemblyCount": 61,
+    "singlePartAssemblies": 8,
+    "topAssemblies": [
+      {
+        "parts": 790,
+        "dof": 20,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 87,
+        "dof": 1,
+        "kind": "hinge"
+      },
+      {
+        "parts": 76,
+        "dof": 1,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 55,
+        "dof": 1,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 52,
+        "dof": 1,
+        "kind": "geartrain"
+      }
+    ],
+    "digestHash": "22e220d6"
+  },
+  "42056-1.mpd": {
+    "partCount": 2781,
+    "mateCount": 3660,
+    "matedPartCount": 2549,
+    "unmatedCount": 232,
+    "bodyCount": 277,
+    "largestBodyParts": 1826,
+    "orphanCount": 6,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 68,
+    "passiveDof": 53,
+    "assemblyCount": 45,
+    "singlePartAssemblies": 10,
+    "topAssemblies": [
+      {
+        "parts": 95,
+        "dof": 2,
+        "kind": "hinge"
+      },
+      {
+        "parts": 62,
+        "dof": 9,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 57,
+        "dof": 1,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 38,
+        "dof": 1,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 38,
+        "dof": 1,
+        "kind": "hinge"
+      }
+    ],
+    "digestHash": "2934b387"
+  },
+  "42082-1.mpd": {
+    "partCount": 5030,
+    "mateCount": 5726,
+    "matedPartCount": 3876,
+    "unmatedCount": 1154,
+    "bodyCount": 489,
+    "largestBodyParts": 1264,
+    "orphanCount": 12,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 96,
+    "passiveDof": 114,
+    "assemblyCount": 40,
+    "singlePartAssemblies": 10,
+    "topAssemblies": [
+      {
+        "parts": 2276,
+        "dof": 43,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 76,
+        "dof": 3,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 36,
+        "dof": 3,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 36,
+        "dof": 3,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 36,
+        "dof": 3,
+        "kind": "geartrain"
+      }
+    ],
+    "digestHash": "815eea4a"
+  },
+  "42083-1.mpd": {
+    "partCount": 3717,
+    "mateCount": 4713,
+    "matedPartCount": 3251,
+    "unmatedCount": 466,
+    "bodyCount": 369,
+    "largestBodyParts": 2222,
+    "orphanCount": 4,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 91,
+    "passiveDof": 61,
+    "assemblyCount": 44,
+    "singlePartAssemblies": 1,
+    "topAssemblies": [
+      {
+        "parts": 127,
+        "dof": 10,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 79,
+        "dof": 2,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 77,
+        "dof": 14,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 55,
+        "dof": 1,
+        "kind": "hinge"
+      },
+      {
+        "parts": 52,
+        "dof": 3,
+        "kind": "hinge"
+      }
+    ],
+    "digestHash": "987594a2"
+  },
+  "42096-1.mpd": {
+    "partCount": 1708,
+    "mateCount": 2057,
+    "matedPartCount": 1505,
+    "unmatedCount": 203,
+    "bodyCount": 254,
+    "largestBodyParts": 704,
+    "orphanCount": 36,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 54,
+    "passiveDof": 55,
+    "assemblyCount": 37,
+    "singlePartAssemblies": 0,
+    "topAssemblies": [
+      {
+        "parts": 44,
+        "dof": 5,
+        "kind": "hinge"
+      },
+      {
+        "parts": 37,
+        "dof": 2,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 37,
+        "dof": 2,
+        "kind": "hinge"
+      },
+      {
+        "parts": 37,
+        "dof": 2,
+        "kind": "hinge"
+      },
+      {
+        "parts": 32,
+        "dof": 2,
+        "kind": "hinge"
+      }
+    ],
+    "digestHash": "1612c455"
+  },
+  "42100-1.mpd": {
+    "partCount": 7279,
+    "mateCount": 5039,
+    "matedPartCount": 3542,
+    "unmatedCount": 3737,
+    "bodyCount": 528,
+    "largestBodyParts": 1699,
+    "orphanCount": 86,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 128,
+    "passiveDof": 71,
+    "assemblyCount": 62,
+    "singlePartAssemblies": 2,
+    "topAssemblies": [
+      {
+        "parts": 2622,
+        "dof": 53,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 467,
+        "dof": 9,
+        "kind": "hinge"
+      },
+      {
+        "parts": 124,
+        "dof": 2,
+        "kind": "hinge"
+      },
+      {
+        "parts": 83,
+        "dof": 2,
+        "kind": "hinge"
+      },
+      {
+        "parts": 66,
+        "dof": 1,
+        "kind": "geartrain"
+      }
+    ],
+    "digestHash": "9eace7b4"
+  },
+  "42115-1.mpd": {
+    "partCount": 3844,
+    "mateCount": 4978,
+    "matedPartCount": 3459,
+    "unmatedCount": 385,
+    "bodyCount": 441,
+    "largestBodyParts": 2117,
+    "orphanCount": 32,
+    "warningCount": 0,
+    "oversizedWarnings": 0,
+    "dof": 89,
+    "passiveDof": 79,
+    "assemblyCount": 56,
+    "singlePartAssemblies": 2,
+    "topAssemblies": [
+      {
+        "parts": 124,
+        "dof": 1,
+        "kind": "hinge"
+      },
+      {
+        "parts": 93,
+        "dof": 11,
+        "kind": "geartrain"
+      },
+      {
+        "parts": 89,
+        "dof": 2,
+        "kind": "hinge"
+      },
+      {
+        "parts": 89,
+        "dof": 2,
+        "kind": "hinge"
+      },
+      {
+        "parts": 66,
+        "dof": 9,
+        "kind": "geartrain"
+      }
+    ],
+    "digestHash": "8f455aca"
+  }
+}

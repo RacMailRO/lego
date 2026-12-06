@@ -1,7 +1,7 @@
 {
   "name": "lego",
   "private": true,
-  "version": "0.25.2",
+  "version": "0.25.3",
   "type": "module",
   "scripts": {
     "predev": "node --disable-warning=ExperimentalWarning scripts/syncLDrawLibrary.ts --if-stale",
