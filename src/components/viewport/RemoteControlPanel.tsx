@@ -16,7 +16,8 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useViewportMode } from '../../hooks/useViewportMode';
-import { getPreviewModeLimits, useStudioStore } from '../../store/useStudioStore';
+import { getPreviewModeLimits } from '../../simulation/previewSession';
+import { useStudioStore } from '../../store/useStudioStore';
 import {
   ATMOSPHERE_PRESETS,
   TERRAIN_SURFACE_PRESETS,

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Eye, EyeOff, Cog, Lock, Move, AlertTriangle, CheckCircle2, RotateCcw, Play, Pause, Zap, ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { AssemblyPartsTree } from '../layout/AssemblyPartsTree';
-import { getPreviewModeLimits, useStudioStore } from '../../store/useStudioStore';
+import { getPreviewModeLimits } from '../../simulation/previewSession';
+import { useStudioStore } from '../../store/useStudioStore';
 import { type MechanismAnalysis } from '../../simulation/mechanismGraph';
 import { getAssemblyModes } from '../../simulation/kinematicSolver';
 import { getPartDefinition } from '../../parts/library';

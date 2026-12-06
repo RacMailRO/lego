@@ -11,7 +11,8 @@ import {
 } from '../../simulation/directionArrowsMath';
 import { getAssemblyModes, pickModeForPart } from '../../simulation/kinematicSolver';
 import { getLivePreviewPose } from '../../simulation/livePreviewBridge';
-import { getPreviewModeLimits, useStudioStore } from '../../store/useStudioStore';
+import { getPreviewModeLimits } from '../../simulation/previewSession';
+import { useStudioStore } from '../../store/useStudioStore';
 import { beginPreviewPartDrag } from './previewDrag';
 
 interface MechanicalDirectionOverlayProps {

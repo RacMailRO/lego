@@ -6,11 +6,21 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.25.4';
+export const APP_VERSION = '0.25.5';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.25.5',
+    date: '2026-12-06',
+    branch: 'refactor/preview-session-module',
+    title: 'Sesiunea de simulare separată de store',
+    changes: [
+      'Logica sesiunii de previzualizare (analiza mecanismelor, limitele de mișcare, cutia de viteze, benzile elastice, poziția vehiculului) s-a mutat din useStudioStore.ts în src/simulation/previewSession.ts.',
+      'Store-ul scade de la ~3.200 la ~2.600 de linii și doar păstrează sesiunea curentă. Comportamentul aplicației nu se schimbă.',
+    ],
+  },
   {
     version: '0.25.4',
     date: '2026-12-06',
