@@ -2,6 +2,7 @@ import type { PartInstance, Vec3 } from '../core/types';
 import { getPartDefinition } from '../parts/library';
 import {
   buildGearboxCouplingTable,
+  drivenSelectorState,
   computeModeStrokeRate,
   engagedDriveTrain,
   shiftDetents,
@@ -707,4 +708,53 @@ export function discoverRemoteControls(
     ...(pairedTreads ? { pairedTreads } : {}),
     ...(Object.keys(selectorBranchModes).length > 0 ? { selectorBranchModes } : {}),
   };
+}
+
+/**
+ * Rings whose catches sit on one axle are shifted by one lever (42232 R/N/D): one row with the
+ * lever's positions, each ring's gear and a neutral between neighbours, named by what engages.
+ */
+export function catchLeverGroups(selectors: GearboxSelectorSpec[]) {
+  const byMode = new Map<string, GearboxSelectorSpec[]>();
+  for (const sel of selectors) {
+    const modeId = sel.catchCluster?.modeId;
+    if (modeId) byMode.set(modeId, [...(byMode.get(modeId) ?? []), sel]);
+  }
+  return [...byMode]
+    .filter(([, sels]) => sels.length > 1)
+    .map(([modeId, sels]) => {
+      const steps = sels.map((sel) => ({
+        step: sel.catchCluster!.angleForPosShift / (sel.catchCluster!.modeAxisSign ?? 1),
+        rest: sel.restState ?? 0,
+      }));
+      const gearValues: number[] = [];
+      sels.forEach((sel, i) => {
+        if (sel.negGearPartId) gearValues.push((-1 - steps[i].rest) * steps[i].step);
+        if (sel.posGearPartId) gearValues.push((1 - steps[i].rest) * steps[i].step);
+      });
+      gearValues.sort((a, b) => a - b);
+      // Neutral sits mid-window where every ring rounds to 0, not on one ring's half-step boundary
+      const neutralBetween = (a: number, b: number) => {
+        let lo = a;
+        let hi = b;
+        for (const { step, rest } of steps) {
+          const ends = [(-0.5 - rest) * step, (0.5 - rest) * step];
+          lo = Math.max(lo, Math.min(...ends));
+          hi = Math.min(hi, Math.max(...ends));
+        }
+        return lo < hi ? (lo + hi) / 2 : (a + b) / 2;
+      };
+      const values = gearValues.flatMap((v, i) => (i === 0 ? [v] : [neutralBetween(gearValues[i - 1], v), v]));
+      const labelAt = (value: number) => {
+        const engaged = sels.flatMap((sel) => {
+          const st = drivenSelectorState(sel, { [modeId]: value });
+          return st === -1 ? [sel.negLabel ?? 'Cuplat (-)'] : st === 1 ? [sel.posLabel ?? 'Cuplat (+)'] : [];
+        });
+        return engaged.length > 0 ? [...new Set(engaged)].join(' + ') : 'Neutru';
+      };
+      const positions = values
+        .map((value) => ({ value, label: labelAt(value) }))
+        .filter((p, i, all) => i === 0 || p.label !== all[i - 1].label);
+      return { modeId, selectorIds: sels.map((s) => s.id), positions };
+    });
 }

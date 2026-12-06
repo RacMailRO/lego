@@ -6,11 +6,23 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.25.5';
+export const APP_VERSION = '0.26.0';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.26.0',
+    date: '2026-12-06',
+    branch: 'feat/shift-lever-slides',
+    title: 'Maneta R/N/D culisează și schimbă treapta',
+    changes: [
+      'Un ax culisează doar dacă mișcarea lui rotește clichetul unui schimbător de viteze (ex. maneta R/N/D de la 42232). Restul axelor rămân fără culisare, ca înainte.',
+      'Un inel de cuplare împins cap la cap de alt inel se mișcă împreună cu acesta, iar limitele manetei țin cont de toate inelele de pe același ax de clichet.',
+      'Telecomanda arată inelele acționate de același ax ca o singură manetă (de ex. D / Neutru / R), cu neutrul pus acolo unde ambele inele sunt sigur decuplate.',
+      'Baza de regresie: doar 42232 se schimbă (+1 grad de libertate: maneta).',
+    ],
+  },
   {
     version: '0.25.5',
     date: '2026-12-06',

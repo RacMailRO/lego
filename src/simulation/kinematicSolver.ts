@@ -109,9 +109,11 @@ export function composePreviewPosesWithMeta(
     solvedExactly.add(sc.pistonPartId);
   }
 
-  const selByCatchModeId = new Map<string, GearboxSelectorSpec>();
+  // One catch axle may carry the catches of several rings (42232 R/N/D: D on one side, R on the other)
+  const selByCatchModeId = new Map<string, GearboxSelectorSpec[]>();
   for (const sel of analysis.gearboxSelectors ?? []) {
-    if (sel.catchCluster?.modeId) selByCatchModeId.set(sel.catchCluster.modeId, sel);
+    const modeId = sel.catchCluster?.modeId;
+    if (modeId) selByCatchModeId.set(modeId, [...(selByCatchModeId.get(modeId) ?? []), sel]);
   }
 
   // Ensure every movable mode part starts with a rest pose entry so resetting a mode back
@@ -122,8 +124,8 @@ export function composePreviewPosesWithMeta(
       poseOf(member.partId);
     }
   }
-  for (const sel of selByCatchModeId.values()) {
-    poseOf(sel.ringPartId);
+  for (const sels of selByCatchModeId.values()) {
+    for (const sel of sels) for (const id of shiftedIds(sel)) poseOf(id);
   }
   const drumSelectors = (analysis.gearboxSelectors ?? []).filter((sel) => sel.drum?.modeId);
   for (const sel of drumSelectors) {
@@ -175,12 +177,13 @@ export function composePreviewPosesWithMeta(
       if (sel.catchCluster?.modeId || sel.drum?.modeId) continue;
       const shift = (selectorStates[sel.id] ?? sel.restState ?? 0) - (sel.restState ?? 0);
       if (shift === 0) continue;
-      const ringPose = poseOf(sel.ringPartId);
-      if (ringPose) {
-        axis.set(...sel.slideAxis).normalize();
-        ringPose.position.addScaledVector(axis, shift * sel.shiftDistance);
-        activePartIds.add(sel.ringPartId);
-        selectorDrivenRingIds.add(sel.ringPartId);
+      axis.set(...sel.slideAxis).normalize();
+      for (const id of shiftedIds(sel)) {
+        const pose = poseOf(id);
+        if (!pose) continue;
+        pose.position.addScaledVector(axis, shift * sel.shiftDistance);
+        activePartIds.add(id);
+        selectorDrivenRingIds.add(id);
       }
     }
   }
@@ -214,16 +217,17 @@ export function composePreviewPosesWithMeta(
       }
     }
 
-    const sel = selByCatchModeId.get(mode.id);
-    if (sel?.catchCluster && Math.abs(sel.catchCluster.angleForPosShift) > 1e-6) {
+    for (const sel of selByCatchModeId.get(mode.id) ?? []) {
+      if (!sel.catchCluster || Math.abs(sel.catchCluster.angleForPosShift) < 1e-6) continue;
       const leverAngle = value * (sel.catchCluster.modeAxisSign ?? 1);
       const shiftFrac = Math.max(-2, Math.min(2, leverAngle / sel.catchCluster.angleForPosShift));
-      const ringPose = poseOf(sel.ringPartId);
-      if (ringPose) {
-        axis.set(...sel.slideAxis).normalize();
-        ringPose.position.addScaledVector(axis, shiftFrac * sel.shiftDistance);
-        activePartIds.add(sel.ringPartId);
-        selectorDrivenRingIds.add(sel.ringPartId);
+      axis.set(...sel.slideAxis).normalize();
+      for (const id of shiftedIds(sel)) {
+        const pose = poseOf(id);
+        if (!pose) continue;
+        pose.position.addScaledVector(axis, shiftFrac * sel.shiftDistance);
+        activePartIds.add(id);
+        selectorDrivenRingIds.add(id);
       }
     }
   }
@@ -445,4 +449,9 @@ export function composePreviewPoses(
   selectorStates?: Record<string, -1 | 0 | 1>
 ): PoseUpdate[] {
   return composePreviewPosesWithMeta(analysis, rest, values, selectorStates).updates;
+}
+
+/** The parts a selector shift slides: its ring, and the ring that pushes it. */
+function shiftedIds(sel: GearboxSelectorSpec): string[] {
+  return sel.pusherPartId ? [sel.ringPartId, sel.pusherPartId] : [sel.ringPartId];
 }

@@ -138,9 +138,9 @@
     "orphanCount": 5,
     "warningCount": 0,
     "oversizedWarnings": 0,
-    "dof": 54,
+    "dof": 55,
     "passiveDof": 67,
-    "assemblyCount": 37,
+    "assemblyCount": 38,
     "singlePartAssemblies": 6,
     "topAssemblies": [
       {
@@ -169,7 +169,7 @@
         "kind": "hinge"
       }
     ],
-    "digestHash": "bcb8a1f9"
+    "digestHash": "1c374e18"
   },
   "8466-1.mpd": {
     "partCount": 1239,

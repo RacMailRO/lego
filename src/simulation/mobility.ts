@@ -58,6 +58,8 @@ export interface MobilityOptions {
   freeFrictionPinIds?: ReadonlySet<string>;
   /** Candidate friction-pin pairs used to rescue components exceeding MAX_UNKNOWNS. */
   frictionPinMates?: Array<[string, string]>;
+  /** Mates (by id) of a shift lever: they keep their sliding freedom (handled by sceneMobility). */
+  shiftLeverSlideMateIds?: ReadonlySet<string>;
 }
 
 export interface MechanismMember {

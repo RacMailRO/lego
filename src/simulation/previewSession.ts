@@ -261,22 +261,17 @@ export function getPreviewModeLimits(
         : `${modeId}|${coupled.map(([k, v]) => `${k}=${v.toFixed(2)}`).join(',')}|${elsewhereIds.join(',')}`;
     let cached = session.modeLimits.get(cacheKey);
     if (!cached) {
-      const catchSel = (session.analysis.gearboxSelectors ?? []).find(
-        (sel) => sel.catchCluster?.modeId === modeId
-      );
-      if (catchSel?.catchCluster && Math.abs(catchSel.catchCluster.angleForPosShift) > 1e-6) {
-        const minAbs = catchSel.negGearPartId ? -1 : 0;
-        const maxAbs = catchSel.posGearPartId ? 1 : 0;
-        const stepRad =
-          catchSel.catchCluster.angleForPosShift / (catchSel.catchCluster.modeAxisSign ?? 1);
-        const a1 = minAbs * stepRad;
-        const a2 = maxAbs * stepRad;
-        cached = {
-          minRad: Math.min(a1, a2),
-          maxRad: Math.max(a1, a2),
-          boundedNeg: true,
-          boundedPos: true,
-        };
+      // A catch tilts as far as its rings have gears to shift into; one catch axle may shift
+      // several rings (each its own way), so it reaches every ring's gears
+      const catchEnds: number[] = [];
+      for (const sel of session.analysis.gearboxSelectors ?? []) {
+        if (sel.catchCluster?.modeId !== modeId || Math.abs(sel.catchCluster.angleForPosShift) < 1e-6) continue;
+        const stepRad = sel.catchCluster.angleForPosShift / (sel.catchCluster.modeAxisSign ?? 1);
+        const rest = sel.restState ?? 0;
+        catchEnds.push(((sel.negGearPartId ? -1 : 0) - rest) * stepRad, ((sel.posGearPartId ? 1 : 0) - rest) * stepRad);
+      }
+      if (catchEnds.length > 0) {
+        cached = { minRad: Math.min(...catchEnds), maxRad: Math.max(...catchEnds), boundedNeg: true, boundedPos: true };
         session.modeLimits.set(cacheKey, cached);
         return cached;
       }

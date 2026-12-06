@@ -1429,25 +1429,23 @@ function detectGearboxSelectors(
     }
   }
 
-  const rawSelectors: Array<{ spec: GearboxSelectorSpec; sortPos: Vec3 }> = [];
+  const rings: Array<{ partId: string; o: THREE.Vector3; a: THREE.Vector3; length: number }> = [];
   for (const p of parts) {
     const mp = matePartById.get(p.id);
-    if (!mp) continue;
-    const ringConn = mp.connectors.find((c) => c.kind === 'clutch_male');
-    if (!ringConn) continue;
-
-    const { o: ringO, a: ringAx } = worldConn(mp, ringConn);
+    const ringConn = mp?.connectors.find((c) => c.kind === 'clutch_male');
+    if (mp && ringConn) rings.push({ partId: p.id, ...worldConn(mp, ringConn), length: ringConn.length });
+  }
+  const clutchGearsAround = (ring: (typeof rings)[number]) => {
     let negGearPartId: string | undefined;
     let posGearPartId: string | undefined;
     let negAbsS = Infinity;
     let posAbsS = Infinity;
-
     for (const g of clutchGears) {
-      if (g.partId === p.id) continue;
-      if (Math.abs(g.a.dot(ringAx)) < 0.98) continue;
-      const delta = g.o.clone().sub(ringO);
-      const s = delta.dot(ringAx);
-      const radial = delta.addScaledVector(ringAx, -s).length();
+      if (g.partId === ring.partId) continue;
+      if (Math.abs(g.a.dot(ring.a)) < 0.98) continue;
+      const delta = g.o.clone().sub(ring.o);
+      const s = delta.dot(ring.a);
+      const radial = delta.addScaledVector(ring.a, -s).length();
       if (radial > 0.15 || Math.abs(s) < 0.7 || Math.abs(s) > 2.2) continue;
       if (s < 0 && Math.abs(s) < negAbsS) {
         negAbsS = Math.abs(s);
@@ -1457,23 +1455,44 @@ function detectGearboxSelectors(
         posGearPartId = g.partId;
       }
     }
+    return { negGearPartId, posGearPartId, negAbsS, posAbsS };
+  };
+  const pushRings = rings.filter((r) => {
+    const around = clutchGearsAround(r);
+    return !around.negGearPartId && !around.posGearPartId;
+  });
+
+  const rawSelectors: Array<{ spec: GearboxSelectorSpec; sortPos: Vec3 }> = [];
+  for (const ring of rings) {
+    const p = partById.get(ring.partId)!;
+    const { o: ringO, a: ringAx } = ring;
+    const { negGearPartId, posGearPartId, negAbsS, posAbsS } = clutchGearsAround(ring);
     if (!negGearPartId && !posGearPartId) continue;
+    // A driving ring with no clutch gear of its own, end to end with this one on its axis, pushes it
+    // (a driving ring and a ring extension): the catch may grip either
+    const pushers = pushRings.filter((q) => {
+      if (Math.abs(q.a.dot(ringAx)) < 0.98) return false;
+      const delta = q.o.clone().sub(ringO);
+      const s = delta.dot(ringAx);
+      return delta.addScaledVector(ringAx, -s).length() < 0.15 && Math.abs(Math.abs(s) - (q.length + ring.length) / 2) < 0.15;
+    });
 
     const restGear = restClutch.get(p.id);
     const restState: -1 | 1 | undefined =
       restGear && restGear === negGearPartId ? -1 : restGear && restGear === posGearPartId ? 1 : undefined;
-    // Ring travel from neutral into a gear: the gap beyond full engagement (1 stud), or for a ring
+    // Ring travel from neutral into a gear: the gap beyond full engagement (half the ring's length), or for a ring
     // built in gear, the driving ring's standard half-stud stroke
     const minAbsS = Math.min(negAbsS, posAbsS);
     const shiftDistance = restState
       ? 0.5
-      : Number(Math.min(0.55, Math.max(0.35, minAbsS - 1.0)).toFixed(3));
+      : Number(Math.min(0.55, Math.max(0.35, minAbsS - ring.length / 2)).toFixed(3));
 
     // A changeover drum beside the ring shifts it through a fork; otherwise look for a lever
     const drum = findShiftDrum(p.id, ringO, ringAx, parts, mates);
 
     // Discover optional pivoted changeover catch lever perpendicular to ringAx
     let catchCluster: GearboxSelectorSpec['catchCluster'] | undefined;
+    let gripPusherId: string | undefined;
     let bestPivotScore = Infinity;
     for (const cp of drum ? [] : parts) {
       if (cp.id === p.id || cp.mechanical?.fixed) continue;
@@ -1483,16 +1502,6 @@ function detectGearboxSelectors(
         if (bore.kind !== 'axle_bore') continue;
         const { o: pivot, a: cAx } = worldConn(cmp, bore);
         if (Math.abs(cAx.dot(ringAx)) > 0.15) continue;
-        const toRing = ringO.clone().sub(pivot);
-        const axialOff = Math.abs(toRing.dot(ringAx));
-        if (axialOff > 0.6) continue;
-        const rPerp = toRing.clone().addScaledVector(cAx, -toRing.dot(cAx));
-        const rLen = rPerp.length();
-        if (rLen < 1.0 || rLen > 3.5) continue;
-        const tang = new THREE.Vector3().crossVectors(cAx, rPerp);
-        const denom = tang.lengthSq();
-        if (denom < 0.25 || Math.abs(tang.dot(ringAx)) < 0.5) continue;
-
         // Confirm this bore sits on a pivotal axle that rotates relative to something else
         const prismMatch = (prismMatesByPart.get(cp.id) ?? []).find((pm) => {
           const otherId = pm.partAId === cp.id ? pm.partBId : pm.partAId;
@@ -1503,27 +1512,40 @@ function detectGearboxSelectors(
         });
         if (!prismMatch) continue;
 
-        const score = ringO.distanceTo(pivot);
-        if (score < bestPivotScore) {
-          bestPivotScore = score;
-          const sinA = Math.max(-0.85, Math.min(0.85, (tang.dot(ringAx) * shiftDistance) / denom));
-          const clusterSet = new Set<string>([cp.id]);
-          const queue = [cp.id];
-          while (queue.length > 0 && clusterSet.size < 16) {
-            const cur = queue.shift()!;
-            for (const nb of prismaticAdj.get(cur) ?? []) {
-              if (clusterSet.has(nb)) continue;
-              if (partById.get(nb)?.mechanical?.fixed) continue;
-              clusterSet.add(nb);
-              queue.push(nb);
+        for (const grip of [null, ...pushers]) {
+          const toRing = (grip?.o ?? ringO).clone().sub(pivot);
+          const axialOff = Math.abs(toRing.dot(ringAx));
+          if (axialOff > 0.6) continue;
+          const rPerp = toRing.clone().addScaledVector(cAx, -toRing.dot(cAx));
+          const rLen = rPerp.length();
+          if (rLen < 1.0 || rLen > 3.5) continue;
+          const tang = new THREE.Vector3().crossVectors(cAx, rPerp);
+          const denom = tang.lengthSq();
+          if (denom < 0.25 || Math.abs(tang.dot(ringAx)) < 0.5) continue;
+
+          const score = (grip?.o ?? ringO).distanceTo(pivot);
+          if (score < bestPivotScore) {
+            bestPivotScore = score;
+            gripPusherId = grip?.partId;
+            const sinA = Math.max(-0.85, Math.min(0.85, (tang.dot(ringAx) * shiftDistance) / denom));
+            const clusterSet = new Set<string>([cp.id]);
+            const queue = [cp.id];
+            while (queue.length > 0 && clusterSet.size < 16) {
+              const cur = queue.shift()!;
+              for (const nb of prismaticAdj.get(cur) ?? []) {
+                if (clusterSet.has(nb)) continue;
+                if (partById.get(nb)?.mechanical?.fixed) continue;
+                clusterSet.add(nb);
+                queue.push(nb);
+              }
             }
+            catchCluster = {
+              partIds: Array.from(clusterSet),
+              pivot: [pivot.x, pivot.y, pivot.z],
+              axis: [cAx.x, cAx.y, cAx.z],
+              angleForPosShift: Math.asin(sinA),
+            };
           }
-          catchCluster = {
-            partIds: Array.from(clusterSet),
-            pivot: [pivot.x, pivot.y, pivot.z],
-            axis: [cAx.x, cAx.y, cAx.z],
-            angleForPosShift: Math.asin(sinA),
-          };
         }
       }
     }
@@ -1541,6 +1563,7 @@ function detectGearboxSelectors(
         ...(negGearPartId ? { negGearPartId } : {}),
         ...(posGearPartId ? { posGearPartId } : {}),
         ...(catchCluster ? { catchCluster } : {}),
+        ...(catchCluster && gripPusherId ? { pusherPartId: gripPusherId } : {}),
         ...(drum ? { drum } : {}),
       },
     });
@@ -1713,9 +1736,10 @@ function enrichGearboxSelectors(
       const catchSet = new Set(sel.catchCluster.partIds);
       const primaryId = sel.catchCluster.partIds[0];
       let bestCatch: AssemblyMode | null = null;
+      // The catch's own motion: it may carry the lever that tilts it, never a shifted ring or gear
       for (const m of allModes) {
         if (!m.members.some((x) => x.partId === primaryId)) continue;
-        if (!m.members.every((x) => catchSet.has(x.partId))) continue;
+        if (m.members.some((x) => !catchSet.has(x.partId) && shiftedPartIds.has(x.partId))) continue;
         if (!bestCatch || m.members.length < bestCatch.members.length) bestCatch = m;
       }
       if (bestCatch) {
@@ -1862,6 +1886,12 @@ export function analyzeSceneMobility(
       if (m.joint !== 'prismatic' && m.joint !== 'cylindrical') continue;
       if (!carriage.has(m.partAId) && !carriage.has(m.partBId)) continue;
       if (isAlignedWithRack(m.axis)) m.freeSlide = true;
+    }
+  }
+  const leverSlides = mobilityOptions.shiftLeverSlideMateIds;
+  if (leverSlides) {
+    for (let i = 0; i < mates.length; i++) {
+      if (leverSlides.has(mates[i].id)) mates[i] = { ...mates[i], freeSlide: true };
     }
   }
   const rawChainLoops = findClosedLinkLoops(parts, mateParts);
@@ -2096,7 +2126,7 @@ export function analyzeSceneMobility(
     }
   }
 
-  return {
+  const report: SceneMobilityReport = {
     analysis: {
       anchoredIds,
       movableIds,
@@ -2115,4 +2145,73 @@ export function analyzeSceneMobility(
     mateWarnings,
     timings: { mates: t1 - t0, solve: t2 - t1 },
   };
+  if (leverSlides) return report;
+  // An axle in a round hole is analysed without its slide (bushes and neighbours stop it), except
+  // in a shift lever: a catch that nothing turns may be pushed by a part sliding along the shift
+  // direction. Free those slides, then keep only the ones that end up turning a catch.
+  const candidates = shiftLeverSlideCandidates(gearboxSelectors, mates, partById);
+  if (candidates.size === 0) return report;
+  const trial = analyzeSceneMobility(parts, { ...mobilityOptions, shiftLeverSlideMateIds: candidates });
+  const kept = slidesTurningCatches(trial, candidates);
+  if (kept.size === 0) return report;
+  return kept.size === candidates.size
+    ? trial
+    : analyzeSceneMobility(parts, { ...mobilityOptions, shiftLeverSlideMateIds: kept });
+}
+
+/** Linkage depth searched from a stuck catch for the slide that pushes it. */
+const SHIFT_LEVER_SEARCH_DEPTH = 3;
+
+/**
+ * Slides parallel to the shift direction near a catch that no motion turns: an axle in a round
+ * hole there may be the lever that tilts it (42232 R/N/D: a lever slides along an axle and tilts
+ * the catches through two posts).
+ */
+function shiftLeverSlideCandidates(
+  selectors: GearboxSelectorSpec[],
+  mates: Mate[],
+  partById: Map<string, PartInstance>
+): Set<string> {
+  const stuck = selectors.filter((s) => s.catchCluster && !s.catchCluster.modeId);
+  if (stuck.length === 0) return new Set();
+  const matesByPart = new Map<string, Mate[]>();
+  for (const m of mates) {
+    if (m.joint === 'gear') continue;
+    for (const id of [m.partAId, m.partBId]) (matesByPart.get(id) ?? (matesByPart.set(id, []), matesByPart.get(id)!)).push(m);
+  }
+  const out = new Set<string>();
+  for (const sel of stuck) {
+    const reached = new Set(sel.catchCluster!.partIds);
+    let frontier = [...reached];
+    for (let depth = 0; depth < SHIFT_LEVER_SEARCH_DEPTH && frontier.length > 0; depth++) {
+      const next: string[] = [];
+      for (const id of frontier) {
+        for (const m of matesByPart.get(id) ?? []) {
+          const a = sel.slideAxis;
+          if (m.joint === 'cylindrical' && !m.freeSlide && Math.abs(m.axis[0] * a[0] + m.axis[1] * a[1] + m.axis[2] * a[2]) > 0.99) {
+            out.add(m.id);
+          }
+          const other = m.partAId === id ? m.partBId : m.partAId;
+          if (reached.has(other) || partById.get(other)?.mechanical?.fixed) continue;
+          reached.add(other);
+          next.push(other);
+        }
+      }
+      frontier = next;
+    }
+  }
+  return out;
+}
+
+/** The freed slides whose parts move in the motion that now turns a catch. */
+function slidesTurningCatches(report: SceneMobilityReport, freed: Set<string>): Set<string> {
+  const modeById = new Map(report.analysis.assemblies.flatMap((a) => a.modes ?? []).map((m) => [m.id, m]));
+  const moving = new Set<string>();
+  for (const sel of report.analysis.gearboxSelectors ?? []) {
+    const mode = sel.catchCluster?.modeId ? modeById.get(sel.catchCluster.modeId) : undefined;
+    for (const mem of mode?.members ?? []) moving.add(mem.partId);
+  }
+  return new Set(
+    report.mates.filter((m) => freed.has(m.id) && (moving.has(m.partAId) || moving.has(m.partBId))).map((m) => m.id)
+  );
 }
