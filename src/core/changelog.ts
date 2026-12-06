@@ -6,11 +6,21 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '0.25.3';
+export const APP_VERSION = '0.25.4';
 export const GIT_BRANCH: string =
   typeof __GIT_BRANCH__ !== 'undefined' ? __GIT_BRANCH__ : 'feat/generalized-simulation';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '0.25.4',
+    date: '2026-12-06',
+    branch: 'chore/pre-push-tests',
+    title: 'Testele rulează înainte de fiecare push pe master',
+    changes: [
+      'Push-ul pe master publică site-ul, așa că hook-ul .githooks/pre-push rulează mai întâi toate testele (inclusiv cele de simulare, care au nevoie de biblioteca LDraw locală) și oprește push-ul dacă un test pică.',
+      'Push-ul pe alte ramuri nu rulează testele. Hook-ul se activează automat la npm install (git config core.hooksPath .githooks).',
+    ],
+  },
   {
     version: '0.25.3',
     date: '2026-12-06',

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Pushing master deploys the site (deploy-cpanel.yml), so the full test suite runs first.
+# The simulation tests need the local LDraw library (public/ldraw, not in git).
+# Skip once with: git push --no-verify
+pushes_master=false
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$remote_ref" = "refs/heads/master" ] && pushes_master=true
+done
+[ "$pushes_master" = true ] || exit 0
+
+if [ ! -d public/ldraw/parts ]; then
+  echo "pre-push: public/ldraw is missing, so the simulation tests cannot run. Push stopped." >&2
+  exit 1
+fi
+echo "pre-push: master deploys the site; running the tests..."
+npm test --silent || { echo "pre-push: tests failed. Push stopped." >&2; exit 1; }
